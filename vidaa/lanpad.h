@@ -1,0 +1,34 @@
+/* vidaa/lanpad.h - LAN-only model. Only the UI thread owns Model. */
+#pragma once
+#include "remote.h"
+#include "runtime.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+
+typedef struct {
+    bool english, paired;
+    Pair pair;
+} Profile;
+
+typedef enum { HOME, SCANNING, ADDRESS, ACCOUNT, PIN, LINKING, CONNECTING, PLAYING, LOGIN, VERIFYING, FORGET } Page;
+typedef enum { HINT, NO_REPLY, ASLEEP, NETWORK, INVALID, FAILED, LINKED, OFFLINE, NO_VIDEO, NO_STORE,
+               NO_DECODER, TRY_PIN, LINK_TEMP, CLEARED, FOUND, CANNOT_SAVE, AWAKE, WRONG_HOST, CHECK_PAIR, WOKE } Notice;
+
+typedef struct {
+    Profile settings;
+    Pair target;
+    Page page;
+    Notice notice;
+    int focus;
+    char digits[21];
+    uint32_t started;
+    bool redraw, quit, checking, waking, storage_error;
+} Model;
+
+bool lp_account(const char *decimal, uint8_t account[8]);
+bool lp_load(Profile *profile);
+bool lp_save(const Profile *profile);
+void lp_key(Model *model, LpKey key);
+void lp_tick(Model *model);
+void lp_draw(const Model *model, uint32_t *pixels, int width, int height);

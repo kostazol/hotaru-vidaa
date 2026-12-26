@@ -1,0 +1,207 @@
+/* vidaa/model.c - remote-first, single-console LAN workflow. */
+#include "lanpad.h"
+#include <string.h>
+#include <stdlib.h>
+
+static void page(Model *m, Page next, Notice note) {
+    if (m->checking) {
+        search_end();
+        m->checking = false;
+    }
+    m->page = next;
+    m->notice = note;
+    m->started = lp_time();
+    memset(m->digits, 0, sizeof m->digits);
+    m->focus = 0;
+    m->redraw = true;
+}
+
+static void cancel(Model *m) {
+    search_end();
+    remote_stop();
+    memset(&m->target, 0, sizeof m->target);
+    page(m, HOME, HINT);
+}
+
+static void submit(Model *m) {
+    const char *s = m->digits;
+    size_t n = strlen(s);
+    m->notice = INVALID;
+    if (m->page == ADDRESS && lp_private(s)) {
+        memset(&m->target, 0, sizeof m->target);
+        strcpy(m->target.ip, s);
+        page(m, ACCOUNT, HINT);
+        /* An address can still pair if discovery replies are filtered by the LAN. */
+        m->checking = search_begin(m->target.ip);
+    } else if (m->page == ACCOUNT && lp_account(s, m->target.account)) {
+        page(m, PIN, HINT);
+    } else if (m->page == PIN && n == 8) {
+        if (remote_link(&m->target, (uint32_t)strtoul(s, NULL, 10))) page(m, LINKING, HINT);
+        else page(m, PIN, FAILED);
+    } else if (m->page == LOGIN && n == 4) {
+        remote_login(s);
+        page(m, CONNECTING, HINT);
+    }
+}
+
+static void type_digit(Model *m, char ch) {
+    size_t n = strlen(m->digits);
+    size_t max = m->page == ADDRESS ? 15 : m->page == ACCOUNT ? 20 : m->page == LOGIN ? 4 : 8;
+    if (n < max) {
+        m->digits[n] = ch;
+        m->digits[n+1] = 0;
+        m->notice = HINT;
+        if (n+1 == max) m->focus = 12;
+    }
+}
+
+static void keyboard(Model *m, LpKey key) {
+    if (key >= LP_0 && key <= LP_9) {
+        type_digit(m, '0' + key - LP_0);
+        return;
+    }
+    int f = m->focus;
+    if (key == LP_UP) m->focus = f >= 3 ? f-3 : 12;
+    if (key == LP_DOWN) m->focus = f >= 12 ? 0 : f >= 9 ? 12 : f+3;
+    if (key == LP_LEFT) m->focus = (f+12)%13;
+    if (key == LP_RIGHT) m->focus = (f+1)%13;
+    if (key != LP_OK) return;
+    if (f == 12) submit(m);
+    else if (f == 11) {
+        size_t n = strlen(m->digits);
+        if (n) m->digits[n-1] = 0;
+        m->notice = HINT;
+    } else if (f == 9 && m->page != ADDRESS) {
+        memset(m->digits, 0, sizeof m->digits);
+        m->notice = HINT;
+    } else type_digit(m, "123456789.0"[f]);
+}
+
+static void home(Model *m, LpKey key) {
+    bool paired = m->settings.paired;
+    int count = paired ? 5 : 3;
+    if (key == LP_UP || key == LP_LEFT) m->focus = (m->focus + count - 1) % count;
+    if (key == LP_DOWN || key == LP_RIGHT) m->focus = (m->focus + 1) % count;
+    if (key != LP_OK) return;
+    if (paired && (m->focus == 0 || m->focus == 1)) {
+        m->waking = m->focus == 1;
+        if (search_begin(m->settings.pair.ip)) page(m, VERIFYING, HINT);
+        else m->notice = NETWORK;
+        return;
+    }
+    switch (m->focus) {
+        case 0:
+            if (search_begin(NULL)) page(m, SCANNING, HINT);
+            else m->notice = NETWORK;
+            break;
+        case 1:
+        case 4:
+            memset(&m->target, 0, sizeof m->target);
+            page(m, ADDRESS, HINT);
+            break;
+        case 2:
+            m->settings.english = !m->settings.english;
+            m->notice = !m->storage_error && lp_save(&m->settings) ? HINT : NO_STORE;
+            break;
+        case 3: page(m, FORGET, HINT); break;
+    }
+}
+
+void lp_key(Model *m, LpKey key) {
+    if (key == LP_NONE) return;
+    if (key == LP_HOME || (key == LP_BACK && m->page == HOME)) {
+        cancel(m);
+        m->quit = true;
+        return;
+    }
+    if (key == LP_BACK) {
+        if (m->page == PIN) page(m, ACCOUNT, HINT);
+        else if (m->page == ACCOUNT) {
+            page(m, ADDRESS, HINT);
+            strcpy(m->digits, m->target.ip);
+            m->focus = 12;
+        } else cancel(m);
+        return;
+    }
+    if (m->page == PLAYING) return;
+    m->redraw = true;
+    if (m->page == HOME) home(m, key);
+    else if (m->page == FORGET) {
+        if (key != LP_OK) {
+            if (key >= LP_UP && key <= LP_RIGHT) m->focus ^= 1;
+        } else if (!m->focus) cancel(m);
+        else {
+            Profile empty = {.english = m->settings.english};
+            bool removed = lp_save(&empty);
+            if (removed || !getenv("LANPAD_DATA_DIR")) m->settings = empty;
+            page(m, HOME, removed ? CLEARED : CANNOT_SAVE);
+        }
+    } else if (m->page == ADDRESS || m->page == ACCOUNT || m->page == PIN || m->page == LOGIN)
+        keyboard(m, key);
+}
+
+void lp_tick(Model *m) {
+    uint32_t elapsed = lp_time() - m->started;
+    if (m->page == VERIFYING) {
+        char reply[16];
+        Result r = search_poll(reply);
+        if (r == WAIT && elapsed < 3200) return;
+        search_end();
+        const Pair *p = &m->settings.pair;
+        if (r != READY && r != STANDBY) page(m, HOME, OFFLINE);
+        else if (!search_matches(p->mac)) page(m, HOME, WRONG_HOST);
+        else if (m->waking) {
+            if (r == READY) page(m, HOME, AWAKE);
+            else if (remote_wake(p)) page(m, HOME, WOKE);
+            else {
+                page(m, HOME, NETWORK);
+                m->focus = 1;
+            }
+        } else if (r == STANDBY) {
+            page(m, HOME, ASLEEP);
+            m->focus = 1;
+        } else {
+            Result connect = remote_connect(p);
+            if (connect == WAIT) page(m, CONNECTING, HINT);
+            else page(m, HOME, connect == VIDEO_FAIL ? NO_DECODER : OFFLINE);
+        }
+    } else if (m->page == ACCOUNT && m->checking) {
+        char reply[16];
+        Result r = search_poll(reply);
+        if (r == WAIT && elapsed < 3200) return;
+        search_end();
+        m->checking = false;
+        if (m->notice == HINT) {
+            if (r == STANDBY) m->notice = ASLEEP;
+            if (r == READY) m->notice = FOUND;
+            m->redraw = true;
+        }
+    } else if (m->page == SCANNING) {
+        Result r = search_poll(m->target.ip);
+        if (r == WAIT && elapsed < 3200) return;
+        search_end();
+        if (r == READY) page(m, ACCOUNT, FOUND);
+        else {
+            page(m, HOME, r == IO_ERROR ? NETWORK : r == STANDBY ? ASLEEP : NO_REPLY);
+            m->focus = 1;
+        }
+    } else if (m->page == LINKING || m->page == CONNECTING || m->page == LOGIN || m->page == PLAYING) {
+        Result r = remote_poll(&m->target);
+        if (r == WAIT && (m->page == PLAYING || elapsed < (m->page == LOGIN ? 60000u : 30000u))) return;
+        if (r == PAIRED) {
+            remote_stop();
+            m->settings.pair = m->target;
+            m->settings.paired = true;
+            memset(&m->target, 0, sizeof m->target);
+            m->storage_error = !lp_save(&m->settings);
+            page(m, HOME, m->storage_error ? LINK_TEMP : LINKED);
+        } else if (r == LIVE) page(m, PLAYING, HINT);
+        else if (r == LOGIN_PIN || r == BAD_LOGIN_PIN) page(m, LOGIN, r == BAD_LOGIN_PIN ? TRY_PIN : HINT);
+        else {
+            remote_stop();
+            if (m->page == LINKING) page(m, PIN, FAILED);
+            else if (m->page == CONNECTING && r == REQUEST_FAILED) page(m, HOME, CHECK_PAIR);
+            else page(m, HOME, r == VIDEO_FAIL ? NO_VIDEO : OFFLINE);
+        }
+    }
+}

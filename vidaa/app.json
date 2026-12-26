@@ -1,0 +1,7 @@
+{
+  "name": "PS Remote Play",
+  "package": "tv.kraster.lanpad",
+  "id": "99010404",
+  "version": "0.1.0",
+  "register": "KrasterLanPad"
+}

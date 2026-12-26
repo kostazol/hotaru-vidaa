@@ -1,0 +1,559 @@
+/* vidaa/test_model.c - Menu, pairing, settings and loopback discovery without a console.
+ * cc -std=c11 -O2 -Wall -Wextra -Werror vidaa/test_model.c vidaa/model.c vidaa/settings.c -o test_model */
+#define _POSIX_C_SOURCE 200809L
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include "lanpad.h"
+#include <arpa/inet.h>
+#include <assert.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define HOST    "10.98.76.54"
+#define READY_5 "HTTP/1.1 200 Ok\r\nhost-type:PS5\r\ndevice-discovery-protocol-version:00030010\r\n"
+#define REST_5  "HTTP/1.1 620 Server Standby\nDEVICE-DISCOVERY-PROTOCOL-VERSION: 00030010\nHost-Type: ps5\n"
+#define HOST_ID "host-id:010203040506\n"
+#define OTHER_ID "host-id:010203040507\n"
+#define RECORD_SIZE 68
+#define FILE_V1 "lanpad.v1"
+#define STORAGE "LANPAD_DATA_DIR"
+
+/* Bind both ends to ephemeral loopback ports. Substitute only transport addresses, keeping the
+ * real nonblocking datagrams, packet lengths, source filtering and parser. No LAN traffic. */
+static struct sockaddr_in peer, client;
+static int server;
+static const char *from_ip = HOST;
+static unsigned from_port = 9302;
+static bool send_failed, report_truncated;
+
+static void local_socket(int fd, struct sockaddr_in *addr) {
+    *addr = (struct sockaddr_in){ .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    assert(bind(fd, (struct sockaddr *)addr, sizeof(*addr)) == 0);
+    socklen_t len = sizeof(*addr);
+    assert(getsockname(fd, (struct sockaddr *)addr, &len) == 0 && addr->sin_port);
+}
+
+static int local_bind(int fd, const struct sockaddr *addr, socklen_t len) {
+    const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
+    assert(len == sizeof(*in) && in->sin_family == AF_INET && ntohs(in->sin_port) == 9303);
+    local_socket(fd, &client);
+    return 0;
+}
+
+static ssize_t local_send(int fd, const void *buf, size_t size, int flags, const struct sockaddr *addr, socklen_t len) {
+    const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
+    assert(len == sizeof(*in) && in->sin_family == AF_INET && ntohs(in->sin_port) == 9302);
+    assert(in->sin_addr.s_addr == INADDR_BROADCAST || in->sin_addr.s_addr == inet_addr(HOST));
+    if (send_failed) return -1;
+    assert(peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    return sendto(fd, buf, size, flags, (struct sockaddr *)&peer, sizeof(peer));
+}
+
+static ssize_t local_recv(int fd, void *buf, size_t size, int flags, struct sockaddr *addr, socklen_t *len) {
+    ssize_t n = recvfrom(fd, buf, size, flags, addr, len);
+    if (n >= 0) {
+        struct sockaddr_in *in = (struct sockaddr_in *)addr;
+        assert(in->sin_addr.s_addr == peer.sin_addr.s_addr && in->sin_port == peer.sin_port);
+        in->sin_addr.s_addr = inet_addr(from_ip);
+        in->sin_port = htons(from_port);
+        /* Some WSL loopback interfaces discard oversized datagrams before delivery. */
+        if (report_truncated) {
+            assert(flags & MSG_TRUNC);
+            return (ssize_t)size + 1;
+        }
+    }
+    return n;
+}
+
+#define bind     local_bind
+#define sendto   local_send
+#define recvfrom local_recv
+#include "search.c"
+#undef recvfrom
+#undef sendto
+#undef bind
+
+static void await_datagram(int fd) {
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    assert(poll(&p, 1, 2000) == 1 && (p.revents & POLLIN));
+}
+
+static void expect_search(void) {
+    char data[256] = { 0 };
+    await_datagram(server);
+    ssize_t n = recv(server, data, sizeof(data) - 1, MSG_DONTWAIT);
+    assert(n > 0 && !strncmp(data, "SRCH * HTTP/1.1", 15));
+    assert(strstr(data, "device-discovery-protocol-version:00030010"));
+}
+
+static void reply(const char *data, size_t len) {
+    assert(client.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    assert(sendto(server, data, len, 0, (struct sockaddr *)&client, sizeof(client)) == (ssize_t)len);
+    await_datagram(g_socket);
+}
+
+static void discovery_test(void) {
+    char ip[16] = { 0 };
+    char good[] = READY_5, rest[] = REST_5, empty[] = "\n";
+    char ps4[] = READY_5 "host-type:PS4\n";
+    char other[] = "HTTP/1.1 200 OK\nhost-type:PS5\ndevice-discovery-protocol-version:00020020\n";
+    char error[] = "HTTP/1.1 503 Busy\ndevice-discovery-protocol-version:00030010\n";
+    char duplicate[] = READY_5 HOST_ID HOST_ID, invalid[] = READY_5 "host-id:01020304050x\n";
+    char upper[] = READY_5 "Host-ID:01AB23CD45EF\r\n", zero[] = READY_5 "host-id:000000000000\n";
+    const uint8_t mac[6] = { 1, 0xab, 0x23, 0xcd, 0x45, 0xef };
+    assert(classify(duplicate) == WAIT && classify(invalid) == WAIT);
+    assert(classify(zero) == READY && !search_matches((uint8_t[6]){ 0 }));
+    assert(classify(upper) == READY && search_matches(mac));
+    assert(classify(good) == READY && classify(rest) == STANDBY);
+    assert(!search_matches(mac));
+    assert(classify(empty) == WAIT && classify(ps4) == WAIT && classify(other) == WAIT && classify(error) == WAIT);
+    assert(!search_begin("192.0.2.10") && search_poll(ip) == IO_ERROR);
+    assert(search_begin(HOST) && search_poll(ip) == WAIT);
+    expect_search();
+    assert(g_attempts == 1);
+    g_last -= 750;
+    assert(search_poll(ip) == WAIT && g_attempts == 2);
+    expect_search();
+    g_last -= 750;
+    assert(search_poll(ip) == WAIT && g_attempts == 3);
+    expect_search();
+    g_last -= 750;
+    from_port = 9303;
+    reply(READY_5, sizeof(READY_5));
+    assert(search_poll(ip) == WAIT && g_attempts == 3);
+    from_port = 9302;
+    from_ip = "10.98.76.55";
+    reply(READY_5, sizeof(READY_5));
+    assert(search_poll(ip) == WAIT && !*ip);
+    from_ip = HOST;
+    report_truncated = true;
+    reply(READY_5, sizeof(READY_5));
+    assert(search_poll(ip) == WAIT && !*ip);
+    report_truncated = false;
+    reply(READY_5 "\0tail", sizeof(READY_5 "\0tail"));
+    assert(search_poll(ip) == WAIT && !*ip);
+    reply(READY_5, sizeof(READY_5));
+    assert(search_poll(ip) == READY && !strcmp(ip, HOST));
+    search_end();
+    search_end();
+    assert(search_poll(ip) == IO_ERROR);
+
+    Model m = { 0 };
+    lp_key(&m, LP_OK);
+    assert(m.page == SCANNING);
+    lp_tick(&m);
+    expect_search();
+    from_ip = "192.0.2.20";
+    reply(READY_5, strlen(READY_5));
+    lp_tick(&m);
+    assert(m.page == SCANNING);
+    from_ip = HOST;
+    reply(REST_5, strlen(REST_5));
+    lp_tick(&m);
+    assert(m.page == HOME && m.notice == ASLEEP && m.focus == 1 && g_socket == -1);
+    lp_key(&m, LP_LEFT);
+    lp_key(&m, LP_OK);
+    m.started = lp_time() - 3200;
+    lp_tick(&m);
+    expect_search();
+    assert(m.page == HOME && m.notice == NO_REPLY && m.focus == 1 && g_socket == -1);
+    lp_key(&m, LP_UP);
+    lp_key(&m, LP_OK);
+    send_failed = true;
+    lp_tick(&m);
+    send_failed = false;
+    assert(m.notice == NETWORK && m.page == HOME && g_socket == -1);
+    lp_key(&m, LP_UP);
+    lp_key(&m, LP_OK);
+    lp_key(&m, LP_BACK);
+    assert(m.page == HOME && g_socket == -1);
+    lp_key(&m, LP_OK);
+    lp_tick(&m);
+    expect_search();
+    reply(READY_5, strlen(READY_5));
+    lp_tick(&m);
+    assert(m.page == ACCOUNT && m.notice == FOUND && !strcmp(m.target.ip, HOST) && g_socket == -1);
+}
+
+/* The console backend is the only simulated part of the pairing and login paths. */
+static Result next_result, connect_result;
+static bool allow_link, allow_wake, active;
+static int login_count, wake_count, connect_count;
+static const Pair paired = { .ip = HOST, .account = { 2, 1 }, .registration = { 0x4a }, .key = { 0x57 },
+                             .mac = { 1, 2, 3, 4, 5, 6 } };
+_Static_assert(sizeof(Pair) == 62, "unexpected saved pair layout");
+
+bool remote_link(const Pair *p, uint32_t pin) {
+    assert(!active && !strcmp(p->ip, HOST) && !memcmp(p->account, paired.account, 8) && pin == 1234567);
+    active = allow_link;
+    return active;
+}
+
+Result remote_connect(const Pair *p) {
+    assert(!active && !memcmp(p, &paired, sizeof(paired)));
+    connect_count++;
+    active = connect_result == WAIT;
+    return connect_result;
+}
+
+bool remote_wake(const Pair *p) {
+    assert(!active && !memcmp(p, &paired, sizeof(paired)));
+    wake_count++;
+    return allow_wake;
+}
+
+Result remote_poll(Pair *p) {
+    assert(active);
+    Result r = next_result;
+    if (r == PAIRED) *p = paired;
+    next_result = WAIT;
+    return r;
+}
+
+void remote_login(const char *pin) {
+    assert(active && !strcmp(pin, "0429"));
+    login_count++;
+}
+
+void remote_stop(void) { active = false; }
+
+static void choose(Model *m, int index) {
+    for (int i = 0; i < 13 && m->focus != index; i++) lp_key(m, LP_RIGHT);
+    assert(m->focus == index);
+    lp_key(m, LP_OK);
+}
+
+static void type(Model *m, const char *s) {
+    for (; *s; s++) {
+        if (*s == '.') choose(m, 9);
+        else lp_key(m, (LpKey)(LP_0 + *s - '0'));
+    }
+}
+
+static void check_unicast(Model *m, const char *response) {
+    assert(g_dest.sin_addr.s_addr == inet_addr(HOST));
+    lp_tick(m);
+    expect_search();
+    if (response) reply(response, strlen(response));
+    else m->started = lp_time() - 10000;
+    lp_tick(m);
+    assert(g_socket == -1);
+}
+
+static void verified_action(Model *m, bool wake, const char *response) {
+    int calls = wake_count + connect_count;
+    choose(m, wake ? 1 : 0);
+    assert(m->page == VERIFYING && !active && wake_count + connect_count == calls);
+    check_unicast(m, response);
+}
+
+static void identity_test(Model *m) {
+    verified_action(m, false, READY_5 OTHER_ID);
+    assert(m->page == HOME && m->notice == WRONG_HOST);
+    verified_action(m, true, REST_5 OTHER_ID);
+    assert(m->page == HOME && m->notice == WRONG_HOST);
+    verified_action(m, true, REST_5);
+    assert(m->page == HOME && m->notice == WRONG_HOST);
+    verified_action(m, false, NULL);
+    assert(m->page == HOME && m->notice == OFFLINE);
+    verified_action(m, true, NULL);
+    assert(m->page == HOME && m->notice == OFFLINE);
+    verified_action(m, true, READY_5 HOST_ID);
+    assert(m->page == HOME && m->notice == AWAKE);
+    verified_action(m, false, REST_5 HOST_ID);
+    assert(m->page == HOME && m->notice == ASLEEP);
+    choose(m, 1);
+    assert(m->page == VERIFYING);
+    lp_key(m, LP_BACK);
+    assert(m->page == HOME && g_socket == -1);
+    assert(!wake_count && !connect_count && !active);
+    verified_action(m, true, REST_5 HOST_ID);
+    assert(m->page == HOME && m->notice == NETWORK && wake_count == 1);
+    allow_wake = true;
+    verified_action(m, true, REST_5 HOST_ID);
+    assert(m->page == HOME && m->notice == WOKE && wake_count == 2 && !connect_count);
+}
+
+static void manual_search_test(void) {
+    Model m = { 0 };
+    choose(&m, 1);
+    type(&m, HOST);
+    choose(&m, 12);
+    assert(m.page == ACCOUNT && m.checking);
+    type(&m, "25");
+    check_unicast(&m, READY_5 HOST_ID);
+    assert(m.page == ACCOUNT && !m.checking && m.notice == FOUND && !strcmp(m.digits, "25"));
+    lp_key(&m, LP_BACK);
+    lp_key(&m, LP_OK);
+    assert(m.page == ACCOUNT && m.checking);
+    check_unicast(&m, REST_5 HOST_ID);
+    assert(m.page == ACCOUNT && !m.checking && m.notice == ASLEEP);
+    lp_key(&m, LP_BACK);
+    lp_key(&m, LP_OK);
+    check_unicast(&m, NULL);
+    assert(m.page == ACCOUNT && !m.checking);
+    type(&m, "258");
+    choose(&m, 12);
+    assert(m.page == PIN);
+}
+
+static void input_test(void) {
+    uint8_t account[8];
+    assert(lp_private("10.1.2.3") && lp_private("172.16.0.1") && lp_private("172.31.1.1") && lp_private("192.168.9.9"));
+    assert(!lp_private("172.15.0.1") && !lp_private("172.32.0.1") && !lp_private("127.0.0.1"));
+    assert(!lp_private("192.0.2.1") && !lp_private("10.1.2.256") && !lp_private("10.0.0.1:9302"));
+    assert(!lp_account("", account) && !lp_account("0", account) && !lp_account("-1", account));
+    assert(!lp_account(" 258", account) && !lp_account("18446744073709551616", account));
+    assert(lp_account("18446744073709551615", account));
+    for (int i = 0; i < 8; i++) assert(account[i] == 255);
+    assert(lp_account("258", account) && !memcmp(account, paired.account, 8));
+}
+
+static void enter_pair(Model *m) {
+    choose(m, 1);
+    assert(m->page == ADDRESS && m->focus == 0);
+    lp_key(m, LP_UP);
+    assert(m->focus == 12);
+    lp_key(m, LP_DOWN);
+    assert(m->focus == 0);
+    choose(m, 0);
+    choose(m, 10);
+    choose(m, 9);
+    assert(!strcmp(m->digits, "10."));
+    choose(m, 11);
+    choose(m, 12);
+    assert(m->page == ADDRESS && m->notice == INVALID);
+    type(m, ".98.76.54");
+    choose(m, 12);
+    assert(m->page == ACCOUNT && m->checking && !strcmp(m->target.ip, HOST));
+    lp_key(m, LP_BACK);
+    assert(m->page == ADDRESS && !strcmp(m->digits, HOST) && m->focus == 12 && !m->checking && g_socket == -1);
+    lp_key(m, LP_OK);
+    type(m, "184467440737095516160");
+    assert(strlen(m->digits) == 20 && m->focus == 12);
+    lp_key(m, LP_OK);
+    assert(m->page == ACCOUNT && m->notice == INVALID);
+    choose(m, 9);
+    assert(!*m->digits);
+    type(m, "258");
+    choose(m, 12);
+    assert(m->page == PIN);
+    lp_key(m, LP_BACK);
+    assert(m->page == ACCOUNT);
+    type(m, "258");
+    choose(m, 12);
+    type(m, "012");
+    choose(m, 12);
+    assert(m->page == PIN && m->notice == INVALID);
+    type(m, "345679");
+    assert(!strcmp(m->digits, "01234567") && m->focus == 12);
+    lp_key(m, LP_OK);
+    assert(!*m->digits);
+}
+
+static void check_persisted_pair(void) {
+    /* Only the endpoint, account ID and pairing material are retained. No PIN or runtime fields. */
+    int dir = open(getenv(STORAGE), O_DIRECTORY | O_RDONLY);
+    assert(dir >= 0);
+    int file = openat(dir, FILE_V1, O_RDONLY | O_NOFOLLOW);
+    unsigned char data[RECORD_SIZE + 1];
+    assert(file >= 0 && read(file, data, sizeof(data)) == RECORD_SIZE);
+    assert(!memcmp(data, "LP01\1\1", 6) && !memcmp(data + 6, &paired, sizeof(paired)));
+    assert(!close(file) && !close(dir));
+}
+
+static void model_test(void) {
+    Model m = { 0 };
+    lp_key(&m, LP_NONE);
+    assert(!m.redraw);
+    lp_key(&m, LP_LEFT);
+    assert(m.focus == 2);
+    lp_key(&m, LP_OK);
+    assert(m.settings.english && m.notice == HINT);
+    enter_pair(&m);
+    assert(m.page == PIN && m.notice == FAILED && !active);
+    allow_link = true;
+    type(&m, "01234567");
+    lp_key(&m, LP_OK);
+    next_result = DENIED;
+    lp_tick(&m);
+    assert(m.page == PIN && m.notice == FAILED && !active);
+    type(&m, "01234567");
+    lp_key(&m, LP_OK);
+    assert(m.page == LINKING && active);
+    m.started = lp_time() - 30000;
+    lp_tick(&m);
+    assert(m.page == PIN && !active && !m.settings.paired);
+    type(&m, "01234567");
+    lp_key(&m, LP_OK);
+    next_result = PAIRED;
+    lp_tick(&m);
+    assert(m.page == HOME && m.notice == LINKED && m.settings.paired && !active && !*m.target.ip);
+    m = (Model){ 0 };
+    assert(lp_load(&m.settings) && m.settings.english && m.settings.paired);
+    identity_test(&m);
+    choose(&m, 4);
+    assert(m.page == ADDRESS && m.settings.paired);
+    lp_key(&m, LP_BACK);
+    assert(m.page == HOME && m.settings.paired);
+    connect_result = VIDEO_FAIL;
+    verified_action(&m, false, READY_5 HOST_ID);
+    assert(m.page == HOME && m.notice == NO_DECODER);
+    connect_result = WAIT;
+    verified_action(&m, false, READY_5 HOST_ID);
+    next_result = REQUEST_FAILED;
+    lp_tick(&m);
+    assert(m.page == HOME && m.notice == CHECK_PAIR && !active && m.settings.paired);
+    check_persisted_pair();
+    verified_action(&m, false, READY_5 HOST_ID);
+    assert(m.page == CONNECTING && active);
+    m.started = lp_time() - 30000;
+    lp_tick(&m);
+    assert(m.page == HOME && m.notice == OFFLINE && !active);
+    verified_action(&m, false, READY_5 HOST_ID);
+    next_result = LOGIN_PIN;
+    lp_tick(&m);
+    assert(m.page == LOGIN);
+    m.started = lp_time() - 60000;
+    lp_tick(&m);
+    assert(m.page == HOME && m.notice == OFFLINE && !active);
+    verified_action(&m, false, READY_5 HOST_ID);
+    next_result = LOGIN_PIN;
+    lp_tick(&m);
+    type(&m, "04");
+    choose(&m, 12);
+    assert(m.page == LOGIN && m.notice == INVALID && !login_count);
+    type(&m, "29");
+    lp_key(&m, LP_OK);
+    assert(m.page == CONNECTING && !*m.digits && login_count == 1);
+    next_result = BAD_LOGIN_PIN;
+    lp_tick(&m);
+    assert(m.page == LOGIN && m.notice == TRY_PIN && !*m.digits);
+    type(&m, "0429");
+    lp_key(&m, LP_OK);
+    assert(m.page == CONNECTING && !*m.digits && login_count == 2);
+    next_result = LIVE;
+    lp_tick(&m);
+    assert(m.page == PLAYING);
+    check_persisted_pair();
+    m.started = lp_time() - 120000;
+    lp_tick(&m);
+    lp_key(&m, LP_OK);
+    assert(m.page == PLAYING && active);
+    lp_key(&m, LP_BACK);
+    assert(m.page == HOME && !active && !m.quit);
+    verified_action(&m, false, READY_5 HOST_ID);
+    next_result = VIDEO_FAIL;
+    lp_tick(&m);
+    assert(m.page == HOME && m.notice == NO_VIDEO && !active);
+    choose(&m, 3);
+    assert(m.page == FORGET && m.focus == 0);
+    lp_key(&m, LP_OK);
+    assert(m.page == HOME && m.settings.paired);
+    choose(&m, 3);
+    lp_key(&m, LP_LEFT);
+    lp_key(&m, LP_OK);
+    assert(m.page == HOME && m.notice == CLEARED && !m.settings.paired);
+    assert(lp_load(&m.settings) && m.settings.english && !m.settings.paired);
+    lp_key(&m, LP_BACK);
+    assert(m.quit);
+}
+
+static void storage_test(const char *tmp) {
+    Profile p = { .paired = true, .pair = paired };
+    Profile loaded;
+    int dir = open(tmp, O_DIRECTORY | O_RDONLY);
+    assert(dir >= 0);
+    assert(!setenv(STORAGE, "relative", 1) && !lp_save(&p) && !lp_load(&loaded));
+    assert(!setenv(STORAGE, tmp, 1));
+    assert(!fchmod(dir, 0755) && !lp_save(&p) && !lp_load(&loaded));
+    assert(!fchmod(dir, 0700));
+    char link[128];
+    snprintf(link, sizeof(link), "%s/alias", tmp);
+    assert(!symlink(tmp, link) && !setenv(STORAGE, link, 1));
+    assert(!lp_load(&loaded) && !lp_save(&p));
+    assert(!unlink(link) && !setenv(STORAGE, tmp, 1));
+    int fd = openat(dir, FILE_V1, O_RDWR);
+    struct stat s;
+    assert(fd >= 0 && !fstat(fd, &s) && (s.st_mode & 0777) == 0600 && s.st_size == RECORD_SIZE);
+    unsigned char raw[RECORD_SIZE];
+    assert(read(fd, raw, sizeof(raw)) == sizeof(raw) && !memcmp(raw, "LP01", 4) && raw[4] == 1);
+    for (size_t i = 5; i < sizeof(raw); i++) assert(raw[i] == 0);
+    assert(!fchmod(fd, 0644) && !lp_load(&loaded));
+    assert(!fchmod(fd, 0600));
+    assert(pwrite(fd, "BAD!", 4, 0) == 4 && !lp_load(&loaded));
+    Model m = { 0 };
+    m.storage_error = !lp_load(&m.settings);
+    assert(m.storage_error);
+    choose(&m, 2);
+    assert(m.settings.english && m.notice == NO_STORE && m.storage_error);
+    int previous = openat(dir, FILE_V1, O_RDONLY);
+    struct stat after;
+    assert(previous >= 0 && !fstat(previous, &after) && after.st_ino == s.st_ino);
+    assert(read(previous, raw, sizeof(raw)) == sizeof(raw) && !memcmp(raw, "BAD!", 4));
+    assert(!close(previous));
+    enter_pair(&m);
+    next_result = PAIRED;
+    lp_tick(&m);
+    assert(!m.storage_error && m.notice == LINKED && lp_load(&loaded) && loaded.paired);
+    choose(&m, 2);
+    assert(!m.settings.english && m.notice == HINT && lp_load(&loaded) && !loaded.english && loaded.paired);
+    assert(!close(fd));
+    fd = openat(dir, FILE_V1, O_RDWR);
+    assert(fd >= 0);
+    assert(!ftruncate(fd, 4) && !lp_load(&loaded));
+    assert(!close(fd) && !unlinkat(dir, FILE_V1, 0));
+    assert(!symlinkat("missing", dir, FILE_V1) && !lp_load(&loaded));
+    assert(lp_save(&p) && lp_load(&loaded) && loaded.paired && !memcmp(&loaded.pair, &paired, sizeof(paired)));
+    assert(fstatat(dir, "missing", &s, 0) < 0 && errno == ENOENT);
+    fd = openat(dir, FILE_V1, O_RDWR);
+    Pair zero = { 0 };
+    assert(fd >= 0 && pwrite(fd, "\0", 1, 5) == 1 && lp_load(&loaded) && !loaded.paired);
+    assert(!memcmp(&loaded.pair, &zero, sizeof(zero)));
+    assert(pwrite(fd, "\1", 1, 5) == 1);
+    assert(pwrite(fd, zero.mac, 6, RECORD_SIZE - 6) == 6 && !lp_load(&loaded));
+    assert(pwrite(fd, paired.mac, 6, RECORD_SIZE - 6) == 6 && lp_load(&loaded) && loaded.paired);
+    assert(pwrite(fd, "192.0.2.1", 10, 6) == 10 && !lp_load(&loaded) && !loaded.paired);
+    assert(!close(fd) && !unlinkat(dir, FILE_V1, 0) && !close(dir));
+}
+
+static void volatile_test(void) {
+    Model m = { 0 };
+    choose(&m, 2);
+    assert(m.notice == NO_STORE);
+    enter_pair(&m);
+    next_result = PAIRED;
+    lp_tick(&m);
+    assert(m.notice == LINK_TEMP && m.settings.paired);
+    verified_action(&m, false, READY_5 HOST_ID);
+    assert(active);
+    lp_key(&m, LP_HOME);
+    assert(m.quit && !active && !*m.digits);
+}
+
+int main(void) {
+    char tmp[] = "/tmp/lanpad-model-XXXXXX";
+    assert(mkdtemp(tmp) && !setenv(STORAGE, tmp, 1));
+    Profile p;
+    assert(lp_load(&p) && !p.paired && !p.english);
+    server = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    assert(server >= 0);
+    local_socket(server, &peer);
+    input_test();
+    discovery_test();
+    manual_search_test();
+    model_test();
+    storage_test(tmp);
+    assert(!rmdir(tmp) && !unsetenv(STORAGE));
+    volatile_test();
+    assert(!close(server));
+    puts("PASS: loopback discovery and host ID, remote keys, mock pairing/wake/login, timeouts and private storage");
+    return 0;
+}

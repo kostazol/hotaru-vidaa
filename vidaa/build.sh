@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# vidaa/build.sh - build the real backend only. Run deps.sh first.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH=1704067200
+out=out/vidaa
+source vidaa/check_inputs.sh
+mkdir -p "$out"
+python3 -B vidaa/resources.py
+# shellcheck source=/dev/null
+source "$work/env.sh"
+boost="$work/boost"
+if [[ ! -f $boost/usr/include/boost/shared_ptr.hpp ]]; then
+    pkg="$work/downloads/libboost1.83-dev_1.83.0-2.1ubuntu3.3_amd64.deb"
+    if [[ ! -f $pkg ]]; then
+        curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            "https://archive.ubuntu.com/ubuntu/pool/main/b/boost1.83/$(basename "$pkg")" -o "$pkg"
+    fi
+    echo "f91181c40f856b875bc7b809bb7a52d5dea1ff2260bd335f5ed971a61c1189c5  $pkg" | sha256sum -c -
+    dpkg-deb -x "$pkg" "$boost"
+fi
+mkdir -p "$deps/licenses"
+cp vidaa/boost-license.txt "$deps/licenses/boost.txt"
+flags=(-Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -fvisibility=hidden -fno-ident
+       -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffile-prefix-map="$work"=. -ffile-prefix-map="$PWD"=.)
+# Only upstream's feeder sees the SDL compatibility header.
+"$CC" -std=c11 "${flags[@]}" -Ividaa/compat -c src/media/feeder.c -o "$out/feeder.o"
+objects=("$out/feeder.o")
+for src in vidaa/{main,display,model,draw,settings,pad,search,remote,media,hotaru_queue}.c; do
+    obj="$out/$(basename "$src" .c).o"
+    "$CC" -std=gnu11 "$src" -c -o "$obj" "${flags[@]}" -I"$out" -isystem "$deps/include"
+    objects+=("$obj")
+done
+"$CXX" -std=c++14 -fno-sized-deallocation -isystem "$boost/usr/include" "${flags[@]}" \
+    -c vidaa/lifecycle.cpp -o "$out/lifecycle.o"
+read -r -a libs < "$deps/link.txt"
+"$CXX" "${objects[@]}" "$out/lifecycle.o" -Wl,--build-id=none,--gc-sections,-z,relro,-z,now -o "$out/lanpad" "${libs[@]//@STAGING@/$deps}"
+"${CROSS_COMPILE}strip" "$out/lanpad"
+"$READELF" -h "$out/lanpad" | grep 'hard-float ABI'
+"$READELF" -l "$out/lanpad" | grep '/lib/ld-linux-armhf.so.3'
+"$READELF" -d "$out/lanpad" | grep NEEDED
+"$READELF" -V "$out/lanpad" | grep -Eo '(GLIBCXX|CXXABI|GLIBC)_[0-9.]+' | sort -Vu | tail -10
+if grep -aFq -e "$work" -e "$PWD" "$out/lanpad"; then echo 'Private build path in ELF' >&2; exit 1; fi
+if [[ -n ${QEMU_ARM:-} ]]; then
+    "$QEMU_ARM" -L "$SYSROOT/usr/arm-linux-gnueabihf" "$out/lanpad" --version
+fi
+sha256sum "$out/lanpad"

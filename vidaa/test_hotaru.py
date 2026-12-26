@@ -1,0 +1,115 @@
+"""Exercise review and import checks in throwaway repositories without a network."""
+import json
+from pathlib import Path
+import re
+import tempfile
+import unittest
+
+import hotaru
+
+
+class AdapterTests(unittest.TestCase):
+    def test_upstream_headers_stay_in_their_adapters(self):
+        root = hotaru.ROOT / "vidaa"
+        includes = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)', re.MULTILINE)
+        for path in root.rglob("*"):
+            if path.suffix not in {".c", ".h", ".cpp"} or path.name.startswith("test_"):
+                continue
+            for name in includes.findall(path.read_text(encoding="utf-8")):
+                if "src/" in name:
+                    self.assertEqual((path.name, name), ("hotaru_queue.c", "../src/media/feeder.h"))
+                if "chiaki/" in name:
+                    self.assertEqual(path.name, "remote.c")
+                self.assertNotEqual(Path(name).name, "SDL.h", path.name)
+
+    def test_chiaki_notice_follows_the_gitlink(self):
+        revision = hotaru.manifest(hotaru.ROOT)["inputs"]["chiaki-ng"]
+        notices = (hotaru.ROOT / "vidaa/THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        self.assertIn("chiaki-ng " + revision[:7], notices)
+
+
+def commit(root, subject, *parents):
+    tree = hotaru.git(root, "write-tree").strip().decode()
+    return hotaru.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                      "-c", "commit.gpgsign=false", "commit-tree", tree, "-m", subject, *parents).strip().decode()
+
+
+class HotaruTests(unittest.TestCase):
+    def setUp(self):
+        area = tempfile.TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        self.root = Path(area.name)
+        self.lib = self.root / "chiaki-ng"
+        hotaru.git(self.root, "init", "-q")
+        self.lib.mkdir()
+        hotaru.git(self.lib, "init", "-q")
+        first = commit(self.lib, "library")
+        hotaru.git(self.lib, "update-ref", "HEAD", first)
+        self.pin(first)
+        self.feeder = self.root / "src/media/feeder.c"
+        self.feeder.parent.mkdir(parents=True)
+        for name in hotaru.DIRECT:
+            if name != "chiaki-ng":
+                (self.root / name).write_bytes(b"fixture\n")
+        self.git("add", "src", "LICENSE")
+        self.base = commit(self.root, "base")
+        self.data = {"reviewed": self.base, "inputs": {
+            name: self.git("rev-parse", ":" + name).decode().strip() for name in hotaru.DIRECT
+        }}
+        (self.root / "vidaa").mkdir()
+        (self.root / "vidaa/hotaru.json").write_text(json.dumps(self.data))
+
+    def git(self, *args):
+        return hotaru.git(self.root, *args)
+
+    def pin(self, oid):
+        self.git("update-index", "--add", "--cacheinfo", "160000", oid, "chiaki-ng")
+
+    def test_check_files_and_index(self):
+        pins = hotaru.manifest(self.root)["inputs"]
+        self.feeder.write_bytes(b"fixture\r\n")
+        hotaru.check(self.root, pins)
+        self.feeder.write_bytes(b"edited")
+        with self.assertRaisesRegex(ValueError, "Local change"):
+            hotaru.check(self.root, pins)
+        self.git("add", "src")
+        self.feeder.write_bytes(b"fixture\n")
+        with self.assertRaisesRegex(ValueError, "index"):
+            hotaru.check(self.root, pins)
+
+    def test_submodule_and_index_must_both_match(self):
+        second = commit(self.lib, "update")
+        hotaru.git(self.lib, "update-ref", "HEAD", second)
+        with self.assertRaisesRegex(ValueError, "Initialize"):
+            hotaru.check(self.root, self.data["inputs"])
+        self.pin(second)
+        with self.assertRaisesRegex(ValueError, "index"):
+            hotaru.check(self.root, self.data["inputs"])
+        self.data["inputs"]["chiaki-ng"] = second
+        hotaru.check(self.root, self.data["inputs"])
+
+    def test_report_tracks_deletions_new_modules_and_deferred_updates(self):
+        self.feeder.rename(self.root / "src/new queue.c")
+        (self.root / "src/chiaki").mkdir()
+        (self.root / "src/chiaki/session_real.c").write_bytes(b"new")
+        self.git("add", "-A", "src")
+        self.pin("3" * 40)
+        tip = commit(self.root, "upstream update", "-p", self.base)
+        index = self.git("write-tree")
+        text = hotaru.report(self.root, self.data, tip)
+        for expected in ["upstream update", "DIRECT", "D 'src/media/feeder.c'", "UNCLASSIFIED",
+                         "A 'src/new queue.c'", "test_remote.c", "MISSING", "PIN chiaki-ng"]:
+            self.assertIn(expected, text)
+        self.assertEqual(self.git("write-tree"), index)
+        self.assertEqual(hotaru.manifest(self.root), self.data)
+        deferred = hotaru.report(self.root, self.data, tip, since=tip)
+        self.assertIn("No new commits", deferred)
+        self.assertIn("PIN chiaki-ng", deferred)
+        with self.assertRaisesRegex(ValueError, "does not descend"):
+            hotaru.report(self.root, self.data, self.base, since=tip)
+
+    def test_incomplete_pins_are_rejected(self):
+        del self.data["inputs"]["LICENSE"]
+        (self.root / "vidaa/hotaru.json").write_text(json.dumps(self.data))
+        with self.assertRaisesRegex(ValueError, "direct inputs"):
+            hotaru.manifest(self.root)

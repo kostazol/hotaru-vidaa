@@ -1,0 +1,30 @@
+# SHA256 and HTTPS URL for the private build directory. Debian buster cross, Ubuntu noble host.
+dc83a98ed9965fbf3a27cbb5de9369c02ac920805be86f9a56661393d8f666c6 https://archive.debian.org/debian/pool/main/b/binutils/binutils-arm-linux-gnueabihf_2.31.1-16_amd64.deb
+97017bbefac6556df27f3416a66433e2ec58d5a81a7c9a183cbb0117a2ac2dff https://archive.debian.org/debian/pool/main/c/cross-toolchain-base/libc6-armhf-cross_2.28-7cross1_all.deb
+bafee4752190d38d500b7a95e55754e9592feaaf08f294582916360846eb0f65 https://archive.debian.org/debian/pool/main/c/cross-toolchain-base/libc6-dev-armhf-cross_2.28-7cross1_all.deb
+d94f33019c06a30df56b7656e0a0d463478bb283faf5b0314ca2c3c5f94c286d https://archive.debian.org/debian/pool/main/c/cross-toolchain-base/linux-libc-dev-armhf-cross_4.19.20-1cross1_all.deb
+704cc809f1fac68d638a764a8b693cd5dce853208c18671f9bf0c82a7f64b70c https://archive.debian.org/debian/pool/main/g/gcc-8-cross/cpp-8-arm-linux-gnueabihf_8.3.0-2cross1_amd64.deb
+ada7a62c879c1ce549c48ad03b71a057a55c6643f89823f328da6c68585af7bc https://archive.debian.org/debian/pool/main/g/gcc-8-cross/g++-8-arm-linux-gnueabihf_8.3.0-2cross1_amd64.deb
+60515abd23d66b8450adc9f14bf2a07477c8402eff9ab5f004e2587d4e613d0e https://archive.debian.org/debian/pool/main/g/gcc-8-cross/gcc-8-arm-linux-gnueabihf_8.3.0-2cross1_amd64.deb
+71ea23e1584503627071f51cd7776a3ba782dbe8735f89c0c864091b37de46b8 https://archive.debian.org/debian/pool/main/g/gcc-8-cross/libgcc-8-dev-armhf-cross_8.3.0-2cross1_all.deb
+6ab8cb0e9014d077bb573bcf49bacbdd6521ae0ca09118a78c45dc0ca31de976 https://archive.debian.org/debian/pool/main/g/gcc-8-cross/libgcc1-armhf-cross_8.3.0-2cross1_all.deb
+ed056272dc684c36e1d966c947f2f3723068d42809a68a0b737f2301e980c524 https://archive.debian.org/debian/pool/main/g/gcc-8-cross/libstdc++-8-dev-armhf-cross_8.3.0-2cross1_all.deb
+8676bc3bbdb790af34c423fc875bf572f54074cac02b122a390bcf7f739c160a https://archive.debian.org/debian/pool/main/g/gcc-8-cross/libstdc++6-armhf-cross_8.3.0-2cross1_all.deb
+d51e27d3fcba9bd0fe5f3303b61d08ebbd1a3bc57c40d467338b34f5d4ee762f https://archive.debian.org/debian/pool/main/i/isl/libisl19_0.20-2_amd64.deb
+61fc3d4e34671d05f097e4aee5c03223b66de4fcbc76887ad1dbc55885c3965b https://archive.debian.org/debian/pool/main/p/pkg-config/pkg-config_0.29-6_amd64.deb
+4b0a7f8c0daf27b26b46997d994ae5d1ee7a3d11dfcda9f7627bb1462c162295 https://archive.ubuntu.com/ubuntu/pool/main/c/cmake/cmake_3.28.3-1build7_amd64.deb
+20a3b644211ce82f35c24f1f5052199adeb0ac159978a8740fd6c0959611557f https://archive.ubuntu.com/ubuntu/pool/main/c/cmake/cmake-data_3.28.3-1build7_all.deb
+90f7f4692ac6b2ce1755c0f2e67f9655e288d764ef9d70dba7c3f7ae8b8a5b4b https://archive.ubuntu.com/ubuntu/pool/main/liba/libarchive/libarchive13t64_3.7.2-2_amd64.deb
+8efea5b75952f3ad1c40e6b5b31de687c297ea29f87f8b63efebb55e13467211 https://archive.ubuntu.com/ubuntu/pool/main/libj/libjsoncpp/libjsoncpp25_1.9.5-6build1_amd64.deb
+e9ee69963ff1a56378b9c5ffdd21ea0feaec9647c522349b7612b25103490528 https://archive.ubuntu.com/ubuntu/pool/main/r/rhash/librhash0_1.4.3-3build1_amd64.deb
+c7a9e8d23c0d0752dd280fedd9ab4286f4371d1ead26cdab831c4d75ee363249 https://archive.ubuntu.com/ubuntu/pool/universe/p/protobuf/protobuf-compiler_3.21.12-8.2build1_amd64.deb
+a2594bf74e2ba5b15347e37084a66908376d0e7c87d439f548aad9d85121d80f https://archive.ubuntu.com/ubuntu/pool/main/p/protobuf/libprotoc32t64_3.21.12-8.2build1_amd64.deb
+2e6875c5467e4d4e823886c91caccfa972ad7b4166531a3a48ebf0561850391a https://archive.ubuntu.com/ubuntu/pool/main/p/protobuf/libprotobuf32t64_3.21.12-8.2build1_amd64.deb
+80a2f8b9991b65410da7f1d6af93b22812ce3f68278395a7867e1db38e1f736c https://archive.ubuntu.com/ubuntu/pool/universe/p/protobuf/python3-protobuf_3.21.12-8.2build1_amd64.deb
+
+# Target libraries follow the upstream webOS build. No target system libraries are downloaded from the TV.
+83c7329fe52c850677d75e5d0b0ca245309b97e8ecbcfdc1dfdc4ab9fac35b39 https://github.com/openssl/openssl/releases/download/openssl-3.2.1/openssl-3.2.1.tar.gz
+c9b32b4253be5ae63d1ff16eea06b94b5f0f2951b7a02aceef58e3a3ce49c51f https://github.com/xiph/opus/releases/download/v1.4/opus-1.4.tar.gz
+024d302a3aadcbf9f78735320a6d5aedf8b77876c8ac8bbb95081ca55054c7eb https://github.com/json-c/json-c/archive/json-c-0.17-20230812.tar.gz
+c57f3e78f9d2e97d62c0f50dc88cbed7e8c883d0364cae605a35595931301beb https://github.com/miniupnp/miniupnp/archive/refs/tags/miniupnpc_2_2_7.tar.gz
+92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz
