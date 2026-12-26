@@ -9,7 +9,7 @@
 
 static void *fake_library(const char *, int);
 static void *fake_symbol(void *, const char *);
-#define LANPAD_MEDIA_TEST
+#define HOTARU_MEDIA_TEST
 #define dlopen fake_library
 #define dlsym  fake_symbol
 #include "media.c"
@@ -42,7 +42,7 @@ static status_t deinitialize(void) {
 static status_t open_decoder(const void *request, handle_t *decoder) {
     const char *name = NULL;
     memcpy(&name, request, sizeof(name));
-    assert(strcmp(name, "LanPad") == 0);
+    assert(strcmp(name, "Hotaru") == 0);
     *decoder = DECODER;
     return g_test.busy ? 9 : 0;
 }

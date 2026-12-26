@@ -100,7 +100,7 @@ template <typename Func> bool resolve(void *lib, Func &out, const char *name) {
 }
 
 bool load(Manager &sdk) {
-#if !defined(LANPAD_LIFECYCLE_TEST) && (!defined(__arm__) || !defined(__ARM_PCS_VFP))
+#if !defined(HOTARU_LIFECYCLE_TEST) && (!defined(__arm__) || !defined(__ARM_PCS_VFP))
     return false;
 #endif
     const int flags = RTLD_NOW | RTLD_GLOBAL;

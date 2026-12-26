@@ -1,4 +1,4 @@
-/* vidaa/lanpad.h - LAN-only model. Only the UI thread owns Model. */
+/* vidaa/hotaru.h - LAN-only model. Only the UI thread owns Model. */
 #pragma once
 #include "remote.h"
 #include "runtime.h"
@@ -26,9 +26,9 @@ typedef struct {
     bool redraw, quit, checking, waking, storage_error;
 } Model;
 
-bool lp_account(const char *decimal, uint8_t account[8]);
-bool lp_load(Profile *profile);
-bool lp_save(const Profile *profile);
-void lp_key(Model *model, LpKey key);
-void lp_tick(Model *model);
-void lp_draw(const Model *model, uint32_t *pixels, int width, int height);
+bool vidaa_account(const char *decimal, uint8_t account[8]);
+bool vidaa_load(Profile *profile);
+bool vidaa_save(const Profile *profile);
+void vidaa_key(Model *model, VidaaKey key);
+void vidaa_tick(Model *model);
+void vidaa_draw(const Model *model, uint32_t *pixels, int width, int height);

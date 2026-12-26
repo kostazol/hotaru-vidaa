@@ -30,7 +30,7 @@ class PackageTests(unittest.TestCase):
         self.inputs = self.root / "out/vidaa"
         self.inputs.mkdir(parents=True)
         self.app = dict(name="PS Remote Play", id="99123876", version="1.2.3",
-                        package="tv.example.lanpad", register="ExampleLanPad")
+                        package="tv.example.hotaru", register="ExampleHotaru")
         (self.root / "vidaa").mkdir()
         (self.root / "vidaa/app.json").write_text(json.dumps(self.app))
         (self.root / "LICENSE").write_text("Fixture license")
@@ -45,19 +45,29 @@ class PackageTests(unittest.TestCase):
         self.elf[:7] = b"\x7fELF\x01\x01\x01"
         struct.pack_into("<HH", self.elf, 16, 2, 40)
         struct.pack_into("<I", self.elf, 36, 0x05000400)
-        self.elf += b"PS Remote Play/1.2.3\0ExampleLanPad\0"
-        (self.inputs / "lanpad").write_bytes(self.elf)
-        self.base = "APPS/pkgs/tv.example.lanpad"
+        self.elf += b"PS Remote Play/1.2.3\0ExampleHotaru\0"
+        (self.inputs / "hotaru").write_bytes(self.elf)
+        self.base = "APPS/pkgs/tv.example.hotaru"
         self.central = "APPS/pkgs/appconfigs/99123876_config.json"
+
+    def test_vidaa_package_identity(self):
+        app = package.read_app(package.ROOT)
+        self.assertEqual(app["name"], "PS Remote Play")
+        self.assertEqual(app["package"], "tv.kraster.hotaru")
+        self.assertEqual(app["register"], "KrasterHotaru")
+        self.assertEqual(app["id"], "99010404")
+        self.assertEqual(package.START, "start_hotaru.sh")
+        self.assertEqual(package.launcher(app["package"]).splitlines()[-1],
+                         b"exec /APPS/pkgs/tv.kraster.hotaru/hotaru")
 
     def test_build_reproducible_with_licenses(self):
         (self.inputs / "private.key").write_text("never include")
         validator = os.getenv("VIDAA_TEST_VALIDATOR")
         result = package.package(self.root, validator)
-        self.assertEqual(result.name, "UNSIGNED--tv.example.lanpad_1.2.3_mtk9655.ipk")
+        self.assertEqual(result.name, "UNSIGNED--tv.example.hotaru_1.2.3_mtk9655.ipk")
         before = result.read_bytes()
         (self.inputs / "private.key").write_text("still private")
-        os.utime(self.inputs / "lanpad", (1000000000, 1000000000))
+        os.utime(self.inputs / "hotaru", (1000000000, 1000000000))
         self.assertEqual(package.package(self.root).read_bytes(), before)
         control, files = package.package_entries(self.root, self.app)
         self.assertEqual(files[self.base + "/licenses/opus.txt"].data, b"License")
@@ -94,13 +104,13 @@ class PackageTests(unittest.TestCase):
         script = files[self.base + "/" + config["Main"]]
         self.assertEqual(script.mode, 0o755)
         self.assertTrue(script.data.startswith(b"#!/bin/sh\n"))
-        self.assertTrue(script.data.endswith(b"exec /APPS/pkgs/tv.example.lanpad/lanpad\n"))
-        self.assertNotIn(b"LANPAD_DATA_DIR=", script.data)
-        self.assertEqual(files[self.base + "/lanpad"], package.Entry(bytes(self.elf), 0o755))
+        self.assertTrue(script.data.endswith(b"exec /APPS/pkgs/tv.example.hotaru/hotaru\n"))
+        self.assertNotIn(b"HOTARU_DATA_DIR=", script.data)
+        self.assertEqual(files[self.base + "/hotaru"], package.Entry(bytes(self.elf), 0o755))
 
     def test_elf_identity_and_abi(self):
         for data in [b"bad", self.elf.replace(b"1.2.3", b"1.2.30"), self.elf.replace(b"Example", b"Wrong"),
-                     self.elf.replace(b"PS Remote Play", b"LanPad")]:
+                     self.elf.replace(b"PS Remote Play", b"Hotaru")]:
             with self.assertRaises(ValueError):
                 package.check_elf(data, self.app)
         for offset in [4, 5, 16, 18, 37, 39]:

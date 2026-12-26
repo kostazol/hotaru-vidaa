@@ -128,7 +128,7 @@ static bool bind_symbol(void *library, const char *name, void *slot) {
 }
 
 static bool load_video(void) {
-#ifndef LANPAD_MEDIA_TEST
+#ifndef HOTARU_MEDIA_TEST
     if (sizeof(void *) != 4 || access("/dev/binder", R_OK | W_OK) != 0) return false;
 #endif
     if (!g_system) g_system = dlopen("/vendor/lib/utopia/libmi.so", RTLD_NOW | RTLD_GLOBAL);
@@ -193,7 +193,7 @@ static bool start_video(void) {
     const struct {
         const char *name;
         uint32_t type;
-    } request = { "LanPad", 2 };
+    } request = { "Hotaru", 2 };
     handle_t decoder = 0;
     if (!accepted(g_mi.open(&request, &decoder)) || !decoder) return false;
     g_session.decoder = decoder;

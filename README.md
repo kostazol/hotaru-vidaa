@@ -27,7 +27,7 @@ QEMU_ARM=qemu-arm-static bash vidaa/test.sh
 python3 -B vidaa/package.py
 ```
 
-The [VIDAA sources](vidaa/) and [application metadata](vidaa/app.json) are separate from the LG build. The internal package name `tv.kraster.lanpad` and storage format are kept stable across the change of display name.
+The [VIDAA sources](vidaa/) and [application metadata](vidaa/app.json) are separate from the LG build. The VIDAA package is `tv.kraster.hotaru`.
 
 ## Upstream and licensing
 

@@ -17,7 +17,7 @@ static ChiakiRegist g_reg;
 static ChiakiSession g_session;
 static ChiakiOpusDecoder g_decoder;
 static ChiakiAudioSink g_sink;
-static LpMediaQueue *g_queue;
+static VidaaMediaQueue *g_queue;
 static bool g_registering, g_active, g_stereo;
 static Pair g_new;
 static atomic_int g_result;
@@ -43,7 +43,7 @@ static void registered(ChiakiRegistEvent *e, void *unused) {
 }
 
 bool remote_link(const Pair *p, uint32_t pin) {
-    if (g_registering || g_active || !lp_private(p->ip) || pin > 99999999) return false;
+    if (g_registering || g_active || !vidaa_private(p->ip) || pin > 99999999) return false;
     g_new = *p;
     ChiakiRegistInfo info = {.host = g_new.ip, .pin = pin, .target = CHIAKI_TARGET_PS5_1};
     memcpy(info.psn_account_id, p->account, sizeof p->account);
@@ -53,7 +53,7 @@ bool remote_link(const Pair *p, uint32_t pin) {
 }
 
 bool remote_wake(const Pair *p) {
-    if (!lp_private(p->ip) || g_active || g_registering) return false;
+    if (!vidaa_private(p->ip) || g_active || g_registering) return false;
     char hex[17] = {0}, *end;
     memcpy(hex, p->registration, sizeof p->registration);
     errno = 0;
@@ -85,8 +85,8 @@ static void pcm(int16_t *samples, size_t frames, void *unused) {
     if (g_stereo) media_audio(samples, frames);
 }
 
-static void play_audio(LpAudioType type, uint8_t *bytes, size_t len) {
-    if (type == LP_AUDIO_HEADER) {
+static void play_audio(VidaaAudioType type, uint8_t *bytes, size_t len) {
+    if (type == VIDAA_AUDIO_HEADER) {
         ChiakiAudioHeader header;
         if (len != sizeof header) return;
         memcpy(&header, bytes, len);
@@ -96,18 +96,18 @@ static void play_audio(LpAudioType type, uint8_t *bytes, size_t len) {
 
 static void play_video(const uint8_t *bytes, size_t len, uint32_t arrival) {
     if (media_video(bytes, len, arrival)) {
-        atomic_store(&g_last_video, lp_time());
+        atomic_store(&g_last_video, vidaa_time());
         g_drops = 0;
     } else if (++g_drops >= 12) atomic_store(&g_result, VIDEO_FAIL);
 }
 
 static void audio_header(ChiakiAudioHeader *h, void *user) {
     (void)user;
-    hotaru_queue_audio(g_queue, LP_AUDIO_HEADER, h, sizeof *h);
+    hotaru_queue_audio(g_queue, VIDAA_AUDIO_HEADER, h, sizeof *h);
 }
 static void audio_frame(uint8_t *buf, size_t len, void *user) {
     (void)user;
-    hotaru_queue_audio(g_queue, LP_AUDIO_FRAME, buf, len);
+    hotaru_queue_audio(g_queue, VIDAA_AUDIO_FRAME, buf, len);
 }
 static bool video_frame(uint8_t *buf, size_t len, int32_t lost, bool repaired, void *user) {
     (void)lost;
@@ -124,7 +124,7 @@ static void release_media(void) {
 }
 
 Result remote_connect(const Pair *p) {
-    if (g_registering || g_active || !lp_private(p->ip)) return IO_ERROR;
+    if (g_registering || g_active || !vidaa_private(p->ip)) return IO_ERROR;
     if (!media_open()) return VIDEO_FAIL;
     g_stereo = g_live = false;
     g_drops = 0;
@@ -167,14 +167,14 @@ Result remote_poll(Pair *target) {
     if (r == PAIRED) *target = g_new;
     if (r == LIVE) {
         g_live = true;
-        atomic_store(&g_last_video, lp_time());
+        atomic_store(&g_last_video, vidaa_time());
     }
     uint32_t last = atomic_load(&g_last_video);
-    if (r == WAIT && g_live && lp_time() - last > 5000) return VIDEO_FAIL;
+    if (r == WAIT && g_live && vidaa_time() - last > 5000) return VIDEO_FAIL;
     return r;
 }
 
-void remote_pad(const LpPad *p) {
+void remote_pad(const VidaaPad *p) {
     if (!g_active) return;
     ChiakiControllerState state;
     chiaki_controller_state_set_idle(&state);

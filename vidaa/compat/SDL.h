@@ -12,7 +12,7 @@ typedef struct {
     void *user;
 } SDL_Thread;
 
-#define SDL_GetTicks lp_time
+#define SDL_GetTicks vidaa_time
 #define SDL_LockMutex pthread_mutex_lock
 #define SDL_UnlockMutex pthread_mutex_unlock
 #define SDL_CondWait pthread_cond_wait
@@ -38,7 +38,7 @@ static inline void SDL_DestroyCond(SDL_cond *c) {
     pthread_cond_destroy(c);
     free(c);
 }
-static inline void *lp_worker(void *arg) {
+static inline void *vidaa_worker(void *arg) {
     SDL_Thread *t = arg;
     t->run(t->user);
     return NULL;
@@ -49,7 +49,7 @@ static inline SDL_Thread *SDL_CreateThread(int (*run)(void *), const char *name,
     if (!t) return NULL;
     t->run = run;
     t->user = arg;
-    if (!pthread_create(&t->id, NULL, lp_worker, t)) return t;
+    if (!pthread_create(&t->id, NULL, vidaa_worker, t)) return t;
     free(t);
     return NULL;
 }

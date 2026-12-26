@@ -1,6 +1,6 @@
 /* vidaa/main.c - native TV lifecycle and a read-only discovery probe. */
 #define _DEFAULT_SOURCE
-#include "lanpad.h"
+#include "hotaru.h"
 #include "display.h"
 #include "lifecycle.h"
 #include "version.h"
@@ -19,13 +19,13 @@ static void stop_requested(int sig) {
 static int probe(const char *ip) {
     if (!search_begin(ip)) return 2;
     char address[16];
-    uint32_t begin = lp_time();
+    uint32_t begin = vidaa_time();
     Result r;
     do {
         r = search_poll(address);
         if (r != WAIT) break;
         usleep(10000);
-    } while (lp_time()-begin < 3200);
+    } while (vidaa_time()-begin < 3200);
     search_end();
     puts(r == READY ? "PS5 ready" : r == STANDBY ? "PS5 standby" : r == IO_ERROR ? "Network error" : "No reply");
     return r == READY || r == STANDBY ? 0 : 1;
@@ -33,27 +33,27 @@ static int probe(const char *ip) {
 
 static int run(void) {
     Model m = {.redraw = true};
-    m.storage_error = !lp_load(&m.settings);
-    if (m.storage_error && getenv("LANPAD_DATA_DIR")) m.notice = NO_STORE;
-    if (!lifecycle_register(LP_REGISTER)) return 10;
+    m.storage_error = !vidaa_load(&m.settings);
+    if (m.storage_error && getenv("HOTARU_DATA_DIR")) m.notice = NO_STORE;
+    if (!lifecycle_register(VIDAA_REGISTER)) return 10;
     if (!display_open()) return 11;
     bool started = false, focus = true;
     while (!g_stop && !lifecycle_destroyed() && !m.quit) {
         if (lifecycle_focused()) {
             if (!focus) m.redraw = true;
             focus = true;
-            LpPad pad;
+            VidaaPad pad;
             bool playing = m.page == PLAYING;
-            LpKey key = pad_poll(playing, &pad);
+            VidaaKey key = pad_poll(playing, &pad);
             if (playing) remote_pad(&pad);
-            lp_key(&m, key);
+            vidaa_key(&m, key);
         } else if (focus) {
             focus = false;
-            remote_pad(&(LpPad){0});
+            remote_pad(&(VidaaPad){0});
             pad_close();
         }
         if (m.quit) break;
-        lp_tick(&m);
+        vidaa_tick(&m);
         if (m.redraw && focus) {
             if (!display_present(&m)) return 12;
             m.redraw = false;
@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
     signal(SIGINT, stop_requested);
     if (!remote_init()) return 3;
     if (argc == 2 && !strcmp(argv[1], "--version")) {
-        puts(LP_VERSION);
+        puts(VIDAA_VERSION);
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "--probe")) return probe(argv[2]);

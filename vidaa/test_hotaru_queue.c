@@ -24,9 +24,9 @@ typedef struct {
 static Track g_audio, g_video;
 
 /* The SDL compatibility layer timestamps accepted packets with this clock. */
-uint32_t lp_time(void) { return atomic_load(&g_time); }
+uint32_t vidaa_time(void) { return atomic_load(&g_time); }
 
-static void consume(Track *track, const uint8_t *data, size_t size, LpAudioType type, uint32_t arrival) {
+static void consume(Track *track, const uint8_t *data, size_t size, VidaaAudioType type, uint32_t arrival) {
     pthread_mutex_lock(&g_lock);
     if (!track->entered) {
         track->worker = pthread_self();
@@ -41,25 +41,25 @@ static void consume(Track *track, const uint8_t *data, size_t size, LpAudioType 
     assert(size == (index == 1 ? (video ? VIDEO_LIMIT : AUDIO_LIMIT) : 2));
     assert(data[0] == index && data[size - 1] == (video ? 0x65 : 0x55));
     if (video) assert(arrival == UINT32_MAX - 2u + index);
-    else assert(type == (index == 0 ? LP_AUDIO_HEADER : LP_AUDIO_FRAME));
+    else assert(type == (index == 0 ? VIDAA_AUDIO_HEADER : VIDAA_AUDIO_FRAME));
     pthread_cond_broadcast(&g_changed);
     pthread_mutex_unlock(&g_lock);
 }
 
 static void video(const uint8_t *data, size_t size, uint32_t arrival) {
-    consume(&g_video, data, size, LP_AUDIO_FRAME, arrival);
+    consume(&g_video, data, size, VIDAA_AUDIO_FRAME, arrival);
 }
 
-static void audio(LpAudioType type, uint8_t *data, size_t size) { consume(&g_audio, data, size, type, 0); }
+static void audio(VidaaAudioType type, uint8_t *data, size_t size) { consume(&g_audio, data, size, type, 0); }
 
-static void submit(LpMediaQueue *queue, Track *track, unsigned index) {
+static void submit(VidaaMediaQueue *queue, Track *track, unsigned index) {
     bool is_video = track == &g_video;
     size_t size = index == 1 ? (is_video ? VIDEO_LIMIT : AUDIO_LIMIT) : 2;
     g_packet[0] = (uint8_t)index;
     g_packet[size - 1] = is_video ? 0x65 : 0x55;
     atomic_store(&g_time, UINT32_MAX - 2u + index);
     if (is_video) assert(hotaru_queue_video(queue, g_packet, size));
-    else assert(hotaru_queue_audio(queue, index ? LP_AUDIO_FRAME : LP_AUDIO_HEADER, g_packet, size));
+    else assert(hotaru_queue_audio(queue, index ? VIDAA_AUDIO_FRAME : VIDAA_AUDIO_HEADER, g_packet, size));
     /* A successful submission must own a copy even if the worker has not read it yet. */
     g_packet[0] = g_packet[size - 1] = 0xff;
     atomic_store(&g_time, 42);
@@ -76,14 +76,14 @@ static void release_and_wait(Track *track, unsigned count) {
 
 static void check_session(void) {
     g_video = g_audio = (Track){ 0 };
-    LpMediaQueue *queue = hotaru_queue_start(video, audio);
+    VidaaMediaQueue *queue = hotaru_queue_start(video, audio);
     assert(queue);
     assert(!hotaru_queue_video(queue, NULL, 0));
     assert(!hotaru_queue_video(queue, g_packet, 0));
     assert(!hotaru_queue_video(queue, NULL, 1));
-    assert(!hotaru_queue_audio(queue, LP_AUDIO_HEADER, NULL, 1));
+    assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_HEADER, NULL, 1));
     assert(!hotaru_queue_video(queue, g_packet, VIDEO_LIMIT + 1));
-    assert(!hotaru_queue_audio(queue, LP_AUDIO_FRAME, g_packet, AUDIO_LIMIT + 1));
+    assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_FRAME, g_packet, AUDIO_LIMIT + 1));
 
     submit(queue, &g_video, 0);
     submit(queue, &g_audio, 0);
@@ -96,7 +96,7 @@ static void check_session(void) {
     for (unsigned i = 1; i < 6; i++) submit(queue, &g_video, i);
     assert(!hotaru_queue_video(queue, g_packet, 2));
     for (unsigned i = 1; i < 10; i++) submit(queue, &g_audio, i);
-    assert(!hotaru_queue_audio(queue, LP_AUDIO_FRAME, g_packet, 2));
+    assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_FRAME, g_packet, 2));
     release_and_wait(&g_audio, 10);
     assert(!hotaru_queue_video(queue, g_packet, 2));
     release_and_wait(&g_video, 6);

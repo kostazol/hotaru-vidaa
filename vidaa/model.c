@@ -1,5 +1,5 @@
 /* vidaa/model.c - remote-first, single-console LAN workflow. */
-#include "lanpad.h"
+#include "hotaru.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -10,7 +10,7 @@ static void page(Model *m, Page next, Notice note) {
     }
     m->page = next;
     m->notice = note;
-    m->started = lp_time();
+    m->started = vidaa_time();
     memset(m->digits, 0, sizeof m->digits);
     m->focus = 0;
     m->redraw = true;
@@ -27,13 +27,13 @@ static void submit(Model *m) {
     const char *s = m->digits;
     size_t n = strlen(s);
     m->notice = INVALID;
-    if (m->page == ADDRESS && lp_private(s)) {
+    if (m->page == ADDRESS && vidaa_private(s)) {
         memset(&m->target, 0, sizeof m->target);
         strcpy(m->target.ip, s);
         page(m, ACCOUNT, HINT);
         /* An address can still pair if discovery replies are filtered by the LAN. */
         m->checking = search_begin(m->target.ip);
-    } else if (m->page == ACCOUNT && lp_account(s, m->target.account)) {
+    } else if (m->page == ACCOUNT && vidaa_account(s, m->target.account)) {
         page(m, PIN, HINT);
     } else if (m->page == PIN && n == 8) {
         if (remote_link(&m->target, (uint32_t)strtoul(s, NULL, 10))) page(m, LINKING, HINT);
@@ -55,17 +55,17 @@ static void type_digit(Model *m, char ch) {
     }
 }
 
-static void keyboard(Model *m, LpKey key) {
-    if (key >= LP_0 && key <= LP_9) {
-        type_digit(m, '0' + key - LP_0);
+static void keyboard(Model *m, VidaaKey key) {
+    if (key >= VIDAA_0 && key <= VIDAA_9) {
+        type_digit(m, '0' + key - VIDAA_0);
         return;
     }
     int f = m->focus;
-    if (key == LP_UP) m->focus = f >= 3 ? f-3 : 12;
-    if (key == LP_DOWN) m->focus = f >= 12 ? 0 : f >= 9 ? 12 : f+3;
-    if (key == LP_LEFT) m->focus = (f+12)%13;
-    if (key == LP_RIGHT) m->focus = (f+1)%13;
-    if (key != LP_OK) return;
+    if (key == VIDAA_UP) m->focus = f >= 3 ? f-3 : 12;
+    if (key == VIDAA_DOWN) m->focus = f >= 12 ? 0 : f >= 9 ? 12 : f+3;
+    if (key == VIDAA_LEFT) m->focus = (f+12)%13;
+    if (key == VIDAA_RIGHT) m->focus = (f+1)%13;
+    if (key != VIDAA_OK) return;
     if (f == 12) submit(m);
     else if (f == 11) {
         size_t n = strlen(m->digits);
@@ -77,12 +77,12 @@ static void keyboard(Model *m, LpKey key) {
     } else type_digit(m, "123456789.0"[f]);
 }
 
-static void home(Model *m, LpKey key) {
+static void home(Model *m, VidaaKey key) {
     bool paired = m->settings.paired;
     int count = paired ? 5 : 3;
-    if (key == LP_UP || key == LP_LEFT) m->focus = (m->focus + count - 1) % count;
-    if (key == LP_DOWN || key == LP_RIGHT) m->focus = (m->focus + 1) % count;
-    if (key != LP_OK) return;
+    if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus + count - 1) % count;
+    if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus + 1) % count;
+    if (key != VIDAA_OK) return;
     if (paired && (m->focus == 0 || m->focus == 1)) {
         m->waking = m->focus == 1;
         if (search_begin(m->settings.pair.ip)) page(m, VERIFYING, HINT);
@@ -101,20 +101,20 @@ static void home(Model *m, LpKey key) {
             break;
         case 2:
             m->settings.english = !m->settings.english;
-            m->notice = !m->storage_error && lp_save(&m->settings) ? HINT : NO_STORE;
+            m->notice = !m->storage_error && vidaa_save(&m->settings) ? HINT : NO_STORE;
             break;
         case 3: page(m, FORGET, HINT); break;
     }
 }
 
-void lp_key(Model *m, LpKey key) {
-    if (key == LP_NONE) return;
-    if (key == LP_HOME || (key == LP_BACK && m->page == HOME)) {
+void vidaa_key(Model *m, VidaaKey key) {
+    if (key == VIDAA_NONE) return;
+    if (key == VIDAA_HOME || (key == VIDAA_BACK && m->page == HOME)) {
         cancel(m);
         m->quit = true;
         return;
     }
-    if (key == LP_BACK) {
+    if (key == VIDAA_BACK) {
         if (m->page == PIN) page(m, ACCOUNT, HINT);
         else if (m->page == ACCOUNT) {
             page(m, ADDRESS, HINT);
@@ -127,21 +127,21 @@ void lp_key(Model *m, LpKey key) {
     m->redraw = true;
     if (m->page == HOME) home(m, key);
     else if (m->page == FORGET) {
-        if (key != LP_OK) {
-            if (key >= LP_UP && key <= LP_RIGHT) m->focus ^= 1;
+        if (key != VIDAA_OK) {
+            if (key >= VIDAA_UP && key <= VIDAA_RIGHT) m->focus ^= 1;
         } else if (!m->focus) cancel(m);
         else {
             Profile empty = {.english = m->settings.english};
-            bool removed = lp_save(&empty);
-            if (removed || !getenv("LANPAD_DATA_DIR")) m->settings = empty;
+            bool removed = vidaa_save(&empty);
+            if (removed || !getenv("HOTARU_DATA_DIR")) m->settings = empty;
             page(m, HOME, removed ? CLEARED : CANNOT_SAVE);
         }
     } else if (m->page == ADDRESS || m->page == ACCOUNT || m->page == PIN || m->page == LOGIN)
         keyboard(m, key);
 }
 
-void lp_tick(Model *m) {
-    uint32_t elapsed = lp_time() - m->started;
+void vidaa_tick(Model *m) {
+    uint32_t elapsed = vidaa_time() - m->started;
     if (m->page == VERIFYING) {
         char reply[16];
         Result r = search_poll(reply);
@@ -193,7 +193,7 @@ void lp_tick(Model *m) {
             m->settings.pair = m->target;
             m->settings.paired = true;
             memset(&m->target, 0, sizeof m->target);
-            m->storage_error = !lp_save(&m->settings);
+            m->storage_error = !vidaa_save(&m->settings);
             page(m, HOME, m->storage_error ? LINK_TEMP : LINKED);
         } else if (r == LIVE) page(m, PLAYING, HINT);
         else if (r == LOGIN_PIN || r == BAD_LOGIN_PIN) page(m, LOGIN, r == BAD_LOGIN_PIN ? TRY_PIN : HINT);

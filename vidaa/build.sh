@@ -34,14 +34,14 @@ done
 "$CXX" -std=c++14 -fno-sized-deallocation -isystem "$boost/usr/include" "${flags[@]}" \
     -c vidaa/lifecycle.cpp -o "$out/lifecycle.o"
 read -r -a libs < "$deps/link.txt"
-"$CXX" "${objects[@]}" "$out/lifecycle.o" -Wl,--build-id=none,--gc-sections,-z,relro,-z,now -o "$out/lanpad" "${libs[@]//@STAGING@/$deps}"
-"${CROSS_COMPILE}strip" "$out/lanpad"
-"$READELF" -h "$out/lanpad" | grep 'hard-float ABI'
-"$READELF" -l "$out/lanpad" | grep '/lib/ld-linux-armhf.so.3'
-"$READELF" -d "$out/lanpad" | grep NEEDED
-"$READELF" -V "$out/lanpad" | grep -Eo '(GLIBCXX|CXXABI|GLIBC)_[0-9.]+' | sort -Vu | tail -10
-if grep -aFq -e "$work" -e "$PWD" "$out/lanpad"; then echo 'Private build path in ELF' >&2; exit 1; fi
+"$CXX" "${objects[@]}" "$out/lifecycle.o" -Wl,--build-id=none,--gc-sections,-z,relro,-z,now -o "$out/hotaru" "${libs[@]//@STAGING@/$deps}"
+"${CROSS_COMPILE}strip" "$out/hotaru"
+"$READELF" -h "$out/hotaru" | grep 'hard-float ABI'
+"$READELF" -l "$out/hotaru" | grep '/lib/ld-linux-armhf.so.3'
+"$READELF" -d "$out/hotaru" | grep NEEDED
+"$READELF" -V "$out/hotaru" | grep -Eo '(GLIBCXX|CXXABI|GLIBC)_[0-9.]+' | sort -Vu | tail -10
+if grep -aFq -e "$work" -e "$PWD" "$out/hotaru"; then echo 'Private build path in ELF' >&2; exit 1; fi
 if [[ -n ${QEMU_ARM:-} ]]; then
-    "$QEMU_ARM" -L "$SYSROOT/usr/arm-linux-gnueabihf" "$out/lanpad" --version
+    "$QEMU_ARM" -L "$SYSROOT/usr/arm-linux-gnueabihf" "$out/hotaru" --version
 fi
-sha256sum "$out/lanpad"
+sha256sum "$out/hotaru"

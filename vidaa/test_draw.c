@@ -1,5 +1,5 @@
 /* vidaa/test_draw.c - render every UI state and verify text bounds, alpha and focus. */
-#include "lanpad.h"
+#include "hotaru.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +25,7 @@ int main(int argc, char **argv) {
                 m.page = p;
                 m.focus = 0;
                 strcpy(m.digits, "18446744073709551615");
-                lp_draw(&m, pixels, w, h);
+                vidaa_draw(&m, pixels, w, h);
                 if (p == PLAYING) {
                     for (int i = 0; i < w*h; i++) assert(!pixels[i]);
                 }
@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
                     for (int i = 0; i <= 12; ++i) {
                         m.focus = i;
                         m.digits[0] = 0;
-                        lp_draw(&m, pixels, w, h);
+                        vidaa_draw(&m, pixels, w, h);
                         int y = i == 12 ? 515 : 168+(i/3)*86;
                         int x = i == 12 ? 820 : 816+(i%3)*137;
                         assert(pixels[(y*w/1280)*w + x*w/1280] == 0xff81f5ce);
@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
             for (Notice n = HINT; n <= WOKE; ++n) {
                 m.notice = n;
                 m.focus = (int)n % 5;
-                lp_draw(&m, pixels, w, h);
+                vidaa_draw(&m, pixels, w, h);
                 if (argc > 1 && n == HINT) dump(en ? "paired-en" : "paired-ru", pixels, w, h);
             }
         }

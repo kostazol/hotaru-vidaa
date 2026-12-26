@@ -1,6 +1,6 @@
 /* vidaa/settings.c - one versioned, fixed-length record in an operator-provided private directory. */
 #define _POSIX_C_SOURCE 200809L
-#include "lanpad.h"
+#include "hotaru.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -11,20 +11,20 @@
 #include <time.h>
 #include <unistd.h>
 
-uint32_t lp_time(void) {
+uint32_t vidaa_time(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint32_t)ts.tv_sec * 1000u + ts.tv_nsec / 1000000;
 }
 
-bool lp_private(const char *ip) {
+bool vidaa_private(const char *ip) {
     struct in_addr addr;
     if (inet_pton(AF_INET, ip, &addr) != 1) return false;
     uint32_t a = ntohl(addr.s_addr);
     return (a >> 24) == 10 || (a >> 20) == 0xac1 || (a >> 16) == 0xc0a8;
 }
 
-bool lp_account(const char *decimal, uint8_t account[8]) {
+bool vidaa_account(const char *decimal, uint8_t account[8]) {
     if (!*decimal || strspn(decimal, "0123456789") != strlen(decimal)) return false;
     errno = 0;
     uint64_t id = strtoull(decimal, NULL, 10);
@@ -34,7 +34,7 @@ bool lp_account(const char *decimal, uint8_t account[8]) {
 }
 
 static int private_dir(void) {
-    const char *path = getenv("LANPAD_DATA_DIR");
+    const char *path = getenv("HOTARU_DATA_DIR");
     if (!path || path[0] != '/') return -1;
     int d = open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
     struct stat s;
@@ -43,7 +43,7 @@ static int private_dir(void) {
     return -1;
 }
 
-#define RECORD "lanpad.v1"
+#define RECORD "hotaru.v1"
 _Static_assert(sizeof(Pair) == 62, "persistent record uses byte arrays only");
 typedef struct {
     char magic[4];
@@ -51,7 +51,7 @@ typedef struct {
     Pair pair;
 } Record;
 
-bool lp_load(Profile *p) {
+bool vidaa_load(Profile *p) {
     *p = (Profile){0};
     int d = private_dir();
     if (d < 0) return false;
@@ -62,8 +62,8 @@ bool lp_load(Profile *p) {
     Record r;
     struct stat s;
     bool ok = !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_uid == geteuid() && (s.st_mode & 0777) == 0600 &&
-              s.st_size == sizeof(r) && read(fd, &r, sizeof r) == sizeof r && !memcmp(r.magic, "LP01", 4) &&
-              r.english <= 1 && r.paired <= 1 && (!r.paired || (!r.pair.ip[15] && lp_private(r.pair.ip) &&
+              s.st_size == sizeof(r) && read(fd, &r, sizeof r) == sizeof r && !memcmp(r.magic, "HT01", 4) &&
+              r.english <= 1 && r.paired <= 1 && (!r.paired || (!r.pair.ip[15] && vidaa_private(r.pair.ip) &&
               memcmp(r.pair.mac, (uint8_t[6]){0}, 6)));
     close(fd);
     if (ok) {
@@ -74,13 +74,13 @@ bool lp_load(Profile *p) {
     return ok;
 }
 
-bool lp_save(const Profile *p) {
+bool vidaa_save(const Profile *p) {
     int d = private_dir();
     if (d < 0) return false;
-    Record r = {.magic = "LP01", .english = p->english, .paired = p->paired};
+    Record r = {.magic = "HT01", .english = p->english, .paired = p->paired};
     if (p->paired) r.pair = p->pair;
     char tmp[64];
-    snprintf(tmp, sizeof tmp, ".lanpad-%ld-%u", (long)getpid(), lp_time());
+    snprintf(tmp, sizeof tmp, ".hotaru-%ld-%u", (long)getpid(), vidaa_time());
     int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     bool ok = fd >= 0;
     if (ok) {

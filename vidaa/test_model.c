@@ -4,7 +4,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
-#include "lanpad.h"
+#include "hotaru.h"
 #include <arpa/inet.h>
 #include <assert.h>
 #include <fcntl.h>
@@ -22,8 +22,8 @@
 #define HOST_ID "host-id:010203040506\n"
 #define OTHER_ID "host-id:010203040507\n"
 #define RECORD_SIZE 68
-#define FILE_V1 "lanpad.v1"
-#define STORAGE "LANPAD_DATA_DIR"
+#define FILE_V1 "hotaru.v1"
+#define STORAGE "HOTARU_DATA_DIR"
 
 /* Bind both ends to ephemeral loopback ports. Substitute only transport addresses, keeping the
  * real nonblocking datagrams, packet lengths, source filtering and parser. No LAN traffic. */
@@ -146,39 +146,39 @@ static void discovery_test(void) {
     assert(search_poll(ip) == IO_ERROR);
 
     Model m = { 0 };
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == SCANNING);
-    lp_tick(&m);
+    vidaa_tick(&m);
     expect_search();
     from_ip = "192.0.2.20";
     reply(READY_5, strlen(READY_5));
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == SCANNING);
     from_ip = HOST;
     reply(REST_5, strlen(REST_5));
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == HOME && m.notice == ASLEEP && m.focus == 1 && g_socket == -1);
-    lp_key(&m, LP_LEFT);
-    lp_key(&m, LP_OK);
-    m.started = lp_time() - 3200;
-    lp_tick(&m);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_OK);
+    m.started = vidaa_time() - 3200;
+    vidaa_tick(&m);
     expect_search();
     assert(m.page == HOME && m.notice == NO_REPLY && m.focus == 1 && g_socket == -1);
-    lp_key(&m, LP_UP);
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_UP);
+    vidaa_key(&m, VIDAA_OK);
     send_failed = true;
-    lp_tick(&m);
+    vidaa_tick(&m);
     send_failed = false;
     assert(m.notice == NETWORK && m.page == HOME && g_socket == -1);
-    lp_key(&m, LP_UP);
-    lp_key(&m, LP_OK);
-    lp_key(&m, LP_BACK);
+    vidaa_key(&m, VIDAA_UP);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_BACK);
     assert(m.page == HOME && g_socket == -1);
-    lp_key(&m, LP_OK);
-    lp_tick(&m);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_tick(&m);
     expect_search();
     reply(READY_5, strlen(READY_5));
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == ACCOUNT && m.notice == FOUND && !strcmp(m.target.ip, HOST) && g_socket == -1);
 }
 
@@ -225,25 +225,25 @@ void remote_login(const char *pin) {
 void remote_stop(void) { active = false; }
 
 static void choose(Model *m, int index) {
-    for (int i = 0; i < 13 && m->focus != index; i++) lp_key(m, LP_RIGHT);
+    for (int i = 0; i < 13 && m->focus != index; i++) vidaa_key(m, VIDAA_RIGHT);
     assert(m->focus == index);
-    lp_key(m, LP_OK);
+    vidaa_key(m, VIDAA_OK);
 }
 
 static void type(Model *m, const char *s) {
     for (; *s; s++) {
         if (*s == '.') choose(m, 9);
-        else lp_key(m, (LpKey)(LP_0 + *s - '0'));
+        else vidaa_key(m, (VidaaKey)(VIDAA_0 + *s - '0'));
     }
 }
 
 static void check_unicast(Model *m, const char *response) {
     assert(g_dest.sin_addr.s_addr == inet_addr(HOST));
-    lp_tick(m);
+    vidaa_tick(m);
     expect_search();
     if (response) reply(response, strlen(response));
-    else m->started = lp_time() - 10000;
-    lp_tick(m);
+    else m->started = vidaa_time() - 10000;
+    vidaa_tick(m);
     assert(g_socket == -1);
 }
 
@@ -271,7 +271,7 @@ static void identity_test(Model *m) {
     assert(m->page == HOME && m->notice == ASLEEP);
     choose(m, 1);
     assert(m->page == VERIFYING);
-    lp_key(m, LP_BACK);
+    vidaa_key(m, VIDAA_BACK);
     assert(m->page == HOME && g_socket == -1);
     assert(!wake_count && !connect_count && !active);
     verified_action(m, true, REST_5 HOST_ID);
@@ -290,13 +290,13 @@ static void manual_search_test(void) {
     type(&m, "25");
     check_unicast(&m, READY_5 HOST_ID);
     assert(m.page == ACCOUNT && !m.checking && m.notice == FOUND && !strcmp(m.digits, "25"));
-    lp_key(&m, LP_BACK);
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == ACCOUNT && m.checking);
     check_unicast(&m, REST_5 HOST_ID);
     assert(m.page == ACCOUNT && !m.checking && m.notice == ASLEEP);
-    lp_key(&m, LP_BACK);
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_OK);
     check_unicast(&m, NULL);
     assert(m.page == ACCOUNT && !m.checking);
     type(&m, "258");
@@ -306,22 +306,22 @@ static void manual_search_test(void) {
 
 static void input_test(void) {
     uint8_t account[8];
-    assert(lp_private("10.1.2.3") && lp_private("172.16.0.1") && lp_private("172.31.1.1") && lp_private("192.168.9.9"));
-    assert(!lp_private("172.15.0.1") && !lp_private("172.32.0.1") && !lp_private("127.0.0.1"));
-    assert(!lp_private("192.0.2.1") && !lp_private("10.1.2.256") && !lp_private("10.0.0.1:9302"));
-    assert(!lp_account("", account) && !lp_account("0", account) && !lp_account("-1", account));
-    assert(!lp_account(" 258", account) && !lp_account("18446744073709551616", account));
-    assert(lp_account("18446744073709551615", account));
+    assert(vidaa_private("10.1.2.3") && vidaa_private("172.16.0.1") && vidaa_private("172.31.1.1") && vidaa_private("192.168.9.9"));
+    assert(!vidaa_private("172.15.0.1") && !vidaa_private("172.32.0.1") && !vidaa_private("127.0.0.1"));
+    assert(!vidaa_private("192.0.2.1") && !vidaa_private("10.1.2.256") && !vidaa_private("10.0.0.1:9302"));
+    assert(!vidaa_account("", account) && !vidaa_account("0", account) && !vidaa_account("-1", account));
+    assert(!vidaa_account(" 258", account) && !vidaa_account("18446744073709551616", account));
+    assert(vidaa_account("18446744073709551615", account));
     for (int i = 0; i < 8; i++) assert(account[i] == 255);
-    assert(lp_account("258", account) && !memcmp(account, paired.account, 8));
+    assert(vidaa_account("258", account) && !memcmp(account, paired.account, 8));
 }
 
 static void enter_pair(Model *m) {
     choose(m, 1);
     assert(m->page == ADDRESS && m->focus == 0);
-    lp_key(m, LP_UP);
+    vidaa_key(m, VIDAA_UP);
     assert(m->focus == 12);
-    lp_key(m, LP_DOWN);
+    vidaa_key(m, VIDAA_DOWN);
     assert(m->focus == 0);
     choose(m, 0);
     choose(m, 10);
@@ -333,19 +333,19 @@ static void enter_pair(Model *m) {
     type(m, ".98.76.54");
     choose(m, 12);
     assert(m->page == ACCOUNT && m->checking && !strcmp(m->target.ip, HOST));
-    lp_key(m, LP_BACK);
+    vidaa_key(m, VIDAA_BACK);
     assert(m->page == ADDRESS && !strcmp(m->digits, HOST) && m->focus == 12 && !m->checking && g_socket == -1);
-    lp_key(m, LP_OK);
+    vidaa_key(m, VIDAA_OK);
     type(m, "184467440737095516160");
     assert(strlen(m->digits) == 20 && m->focus == 12);
-    lp_key(m, LP_OK);
+    vidaa_key(m, VIDAA_OK);
     assert(m->page == ACCOUNT && m->notice == INVALID);
     choose(m, 9);
     assert(!*m->digits);
     type(m, "258");
     choose(m, 12);
     assert(m->page == PIN);
-    lp_key(m, LP_BACK);
+    vidaa_key(m, VIDAA_BACK);
     assert(m->page == ACCOUNT);
     type(m, "258");
     choose(m, 12);
@@ -354,7 +354,7 @@ static void enter_pair(Model *m) {
     assert(m->page == PIN && m->notice == INVALID);
     type(m, "345679");
     assert(!strcmp(m->digits, "01234567") && m->focus == 12);
-    lp_key(m, LP_OK);
+    vidaa_key(m, VIDAA_OK);
     assert(!*m->digits);
 }
 
@@ -365,43 +365,43 @@ static void check_persisted_pair(void) {
     int file = openat(dir, FILE_V1, O_RDONLY | O_NOFOLLOW);
     unsigned char data[RECORD_SIZE + 1];
     assert(file >= 0 && read(file, data, sizeof(data)) == RECORD_SIZE);
-    assert(!memcmp(data, "LP01\1\1", 6) && !memcmp(data + 6, &paired, sizeof(paired)));
+    assert(!memcmp(data, "HT01\1\1", 6) && !memcmp(data + 6, &paired, sizeof(paired)));
     assert(!close(file) && !close(dir));
 }
 
 static void model_test(void) {
     Model m = { 0 };
-    lp_key(&m, LP_NONE);
+    vidaa_key(&m, VIDAA_NONE);
     assert(!m.redraw);
-    lp_key(&m, LP_LEFT);
+    vidaa_key(&m, VIDAA_LEFT);
     assert(m.focus == 2);
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.settings.english && m.notice == HINT);
     enter_pair(&m);
     assert(m.page == PIN && m.notice == FAILED && !active);
     allow_link = true;
     type(&m, "01234567");
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_OK);
     next_result = DENIED;
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == PIN && m.notice == FAILED && !active);
     type(&m, "01234567");
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == LINKING && active);
-    m.started = lp_time() - 30000;
-    lp_tick(&m);
+    m.started = vidaa_time() - 30000;
+    vidaa_tick(&m);
     assert(m.page == PIN && !active && !m.settings.paired);
     type(&m, "01234567");
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_OK);
     next_result = PAIRED;
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == HOME && m.notice == LINKED && m.settings.paired && !active && !*m.target.ip);
     m = (Model){ 0 };
-    assert(lp_load(&m.settings) && m.settings.english && m.settings.paired);
+    assert(vidaa_load(&m.settings) && m.settings.english && m.settings.paired);
     identity_test(&m);
     choose(&m, 4);
     assert(m.page == ADDRESS && m.settings.paired);
-    lp_key(&m, LP_BACK);
+    vidaa_key(&m, VIDAA_BACK);
     assert(m.page == HOME && m.settings.paired);
     connect_result = VIDEO_FAIL;
     verified_action(&m, false, READY_5 HOST_ID);
@@ -409,60 +409,60 @@ static void model_test(void) {
     connect_result = WAIT;
     verified_action(&m, false, READY_5 HOST_ID);
     next_result = REQUEST_FAILED;
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == HOME && m.notice == CHECK_PAIR && !active && m.settings.paired);
     check_persisted_pair();
     verified_action(&m, false, READY_5 HOST_ID);
     assert(m.page == CONNECTING && active);
-    m.started = lp_time() - 30000;
-    lp_tick(&m);
+    m.started = vidaa_time() - 30000;
+    vidaa_tick(&m);
     assert(m.page == HOME && m.notice == OFFLINE && !active);
     verified_action(&m, false, READY_5 HOST_ID);
     next_result = LOGIN_PIN;
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == LOGIN);
-    m.started = lp_time() - 60000;
-    lp_tick(&m);
+    m.started = vidaa_time() - 60000;
+    vidaa_tick(&m);
     assert(m.page == HOME && m.notice == OFFLINE && !active);
     verified_action(&m, false, READY_5 HOST_ID);
     next_result = LOGIN_PIN;
-    lp_tick(&m);
+    vidaa_tick(&m);
     type(&m, "04");
     choose(&m, 12);
     assert(m.page == LOGIN && m.notice == INVALID && !login_count);
     type(&m, "29");
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == CONNECTING && !*m.digits && login_count == 1);
     next_result = BAD_LOGIN_PIN;
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == LOGIN && m.notice == TRY_PIN && !*m.digits);
     type(&m, "0429");
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == CONNECTING && !*m.digits && login_count == 2);
     next_result = LIVE;
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == PLAYING);
     check_persisted_pair();
-    m.started = lp_time() - 120000;
-    lp_tick(&m);
-    lp_key(&m, LP_OK);
+    m.started = vidaa_time() - 120000;
+    vidaa_tick(&m);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == PLAYING && active);
-    lp_key(&m, LP_BACK);
+    vidaa_key(&m, VIDAA_BACK);
     assert(m.page == HOME && !active && !m.quit);
     verified_action(&m, false, READY_5 HOST_ID);
     next_result = VIDEO_FAIL;
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.page == HOME && m.notice == NO_VIDEO && !active);
     choose(&m, 3);
     assert(m.page == FORGET && m.focus == 0);
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == HOME && m.settings.paired);
     choose(&m, 3);
-    lp_key(&m, LP_LEFT);
-    lp_key(&m, LP_OK);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == HOME && m.notice == CLEARED && !m.settings.paired);
-    assert(lp_load(&m.settings) && m.settings.english && !m.settings.paired);
-    lp_key(&m, LP_BACK);
+    assert(vidaa_load(&m.settings) && m.settings.english && !m.settings.paired);
+    vidaa_key(&m, VIDAA_BACK);
     assert(m.quit);
 }
 
@@ -471,26 +471,26 @@ static void storage_test(const char *tmp) {
     Profile loaded;
     int dir = open(tmp, O_DIRECTORY | O_RDONLY);
     assert(dir >= 0);
-    assert(!setenv(STORAGE, "relative", 1) && !lp_save(&p) && !lp_load(&loaded));
+    assert(!setenv(STORAGE, "relative", 1) && !vidaa_save(&p) && !vidaa_load(&loaded));
     assert(!setenv(STORAGE, tmp, 1));
-    assert(!fchmod(dir, 0755) && !lp_save(&p) && !lp_load(&loaded));
+    assert(!fchmod(dir, 0755) && !vidaa_save(&p) && !vidaa_load(&loaded));
     assert(!fchmod(dir, 0700));
     char link[128];
     snprintf(link, sizeof(link), "%s/alias", tmp);
     assert(!symlink(tmp, link) && !setenv(STORAGE, link, 1));
-    assert(!lp_load(&loaded) && !lp_save(&p));
+    assert(!vidaa_load(&loaded) && !vidaa_save(&p));
     assert(!unlink(link) && !setenv(STORAGE, tmp, 1));
     int fd = openat(dir, FILE_V1, O_RDWR);
     struct stat s;
     assert(fd >= 0 && !fstat(fd, &s) && (s.st_mode & 0777) == 0600 && s.st_size == RECORD_SIZE);
     unsigned char raw[RECORD_SIZE];
-    assert(read(fd, raw, sizeof(raw)) == sizeof(raw) && !memcmp(raw, "LP01", 4) && raw[4] == 1);
+    assert(read(fd, raw, sizeof(raw)) == sizeof(raw) && !memcmp(raw, "HT01", 4) && raw[4] == 1);
     for (size_t i = 5; i < sizeof(raw); i++) assert(raw[i] == 0);
-    assert(!fchmod(fd, 0644) && !lp_load(&loaded));
+    assert(!fchmod(fd, 0644) && !vidaa_load(&loaded));
     assert(!fchmod(fd, 0600));
-    assert(pwrite(fd, "BAD!", 4, 0) == 4 && !lp_load(&loaded));
+    assert(pwrite(fd, "BAD!", 4, 0) == 4 && !vidaa_load(&loaded));
     Model m = { 0 };
-    m.storage_error = !lp_load(&m.settings);
+    m.storage_error = !vidaa_load(&m.settings);
     assert(m.storage_error);
     choose(&m, 2);
     assert(m.settings.english && m.notice == NO_STORE && m.storage_error);
@@ -501,26 +501,26 @@ static void storage_test(const char *tmp) {
     assert(!close(previous));
     enter_pair(&m);
     next_result = PAIRED;
-    lp_tick(&m);
-    assert(!m.storage_error && m.notice == LINKED && lp_load(&loaded) && loaded.paired);
+    vidaa_tick(&m);
+    assert(!m.storage_error && m.notice == LINKED && vidaa_load(&loaded) && loaded.paired);
     choose(&m, 2);
-    assert(!m.settings.english && m.notice == HINT && lp_load(&loaded) && !loaded.english && loaded.paired);
+    assert(!m.settings.english && m.notice == HINT && vidaa_load(&loaded) && !loaded.english && loaded.paired);
     assert(!close(fd));
     fd = openat(dir, FILE_V1, O_RDWR);
     assert(fd >= 0);
-    assert(!ftruncate(fd, 4) && !lp_load(&loaded));
+    assert(!ftruncate(fd, 4) && !vidaa_load(&loaded));
     assert(!close(fd) && !unlinkat(dir, FILE_V1, 0));
-    assert(!symlinkat("missing", dir, FILE_V1) && !lp_load(&loaded));
-    assert(lp_save(&p) && lp_load(&loaded) && loaded.paired && !memcmp(&loaded.pair, &paired, sizeof(paired)));
+    assert(!symlinkat("missing", dir, FILE_V1) && !vidaa_load(&loaded));
+    assert(vidaa_save(&p) && vidaa_load(&loaded) && loaded.paired && !memcmp(&loaded.pair, &paired, sizeof(paired)));
     assert(fstatat(dir, "missing", &s, 0) < 0 && errno == ENOENT);
     fd = openat(dir, FILE_V1, O_RDWR);
     Pair zero = { 0 };
-    assert(fd >= 0 && pwrite(fd, "\0", 1, 5) == 1 && lp_load(&loaded) && !loaded.paired);
+    assert(fd >= 0 && pwrite(fd, "\0", 1, 5) == 1 && vidaa_load(&loaded) && !loaded.paired);
     assert(!memcmp(&loaded.pair, &zero, sizeof(zero)));
     assert(pwrite(fd, "\1", 1, 5) == 1);
-    assert(pwrite(fd, zero.mac, 6, RECORD_SIZE - 6) == 6 && !lp_load(&loaded));
-    assert(pwrite(fd, paired.mac, 6, RECORD_SIZE - 6) == 6 && lp_load(&loaded) && loaded.paired);
-    assert(pwrite(fd, "192.0.2.1", 10, 6) == 10 && !lp_load(&loaded) && !loaded.paired);
+    assert(pwrite(fd, zero.mac, 6, RECORD_SIZE - 6) == 6 && !vidaa_load(&loaded));
+    assert(pwrite(fd, paired.mac, 6, RECORD_SIZE - 6) == 6 && vidaa_load(&loaded) && loaded.paired);
+    assert(pwrite(fd, "192.0.2.1", 10, 6) == 10 && !vidaa_load(&loaded) && !loaded.paired);
     assert(!close(fd) && !unlinkat(dir, FILE_V1, 0) && !close(dir));
 }
 
@@ -530,19 +530,19 @@ static void volatile_test(void) {
     assert(m.notice == NO_STORE);
     enter_pair(&m);
     next_result = PAIRED;
-    lp_tick(&m);
+    vidaa_tick(&m);
     assert(m.notice == LINK_TEMP && m.settings.paired);
     verified_action(&m, false, READY_5 HOST_ID);
     assert(active);
-    lp_key(&m, LP_HOME);
+    vidaa_key(&m, VIDAA_HOME);
     assert(m.quit && !active && !*m.digits);
 }
 
 int main(void) {
-    char tmp[] = "/tmp/lanpad-model-XXXXXX";
+    char tmp[] = "/tmp/hotaru-model-XXXXXX";
     assert(mkdtemp(tmp) && !setenv(STORAGE, tmp, 1));
     Profile p;
-    assert(lp_load(&p) && !p.paired && !p.english);
+    assert(vidaa_load(&p) && !p.paired && !p.english);
     server = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     assert(server >= 0);
     local_socket(server, &peer);

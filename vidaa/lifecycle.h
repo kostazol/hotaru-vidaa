@@ -1,6 +1,6 @@
 /* vidaa/lifecycle.h - C interface to the native TV application manager. */
-#ifndef LANPAD_LIFECYCLE_H
-#define LANPAD_LIFECYCLE_H
+#ifndef HOTARU_LIFECYCLE_H
+#define HOTARU_LIFECYCLE_H
 
 #include <stdbool.h>
 

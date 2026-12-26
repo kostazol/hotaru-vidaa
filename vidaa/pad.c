@@ -32,7 +32,7 @@ typedef struct {
 typedef struct {
     bool attached, raw_hid;
     struct input_absinfo axes[ABS_RZ + 1];
-    LpPad state;
+    VidaaPad state;
 } Controller;
 
 static Device g_devices[NODE_LIMIT];
@@ -51,28 +51,28 @@ void pad_close(void) {
     g_next_scan = 0;
 }
 
-static LpKey remote_key(unsigned code) {
-    if (code >= KEY_1 && code <= KEY_9) return (LpKey)(LP_1 + code - KEY_1);
-    if (code >= KEY_NUMERIC_0 && code <= KEY_NUMERIC_9) return (LpKey)(LP_0 + code - KEY_NUMERIC_0);
+static VidaaKey remote_key(unsigned code) {
+    if (code >= KEY_1 && code <= KEY_9) return (VidaaKey)(VIDAA_1 + code - KEY_1);
+    if (code >= KEY_NUMERIC_0 && code <= KEY_NUMERIC_9) return (VidaaKey)(VIDAA_0 + code - KEY_NUMERIC_0);
     switch (code) {
-        case KEY_0: return LP_0;
-        case KEY_UP: return LP_UP;
-        case KEY_DOWN: return LP_DOWN;
-        case KEY_LEFT: return LP_LEFT;
-        case KEY_RIGHT: return LP_RIGHT;
+        case KEY_0: return VIDAA_0;
+        case KEY_UP: return VIDAA_UP;
+        case KEY_DOWN: return VIDAA_DOWN;
+        case KEY_LEFT: return VIDAA_LEFT;
+        case KEY_RIGHT: return VIDAA_RIGHT;
         case KEY_ENTER:
-        case KEY_OK: return LP_OK;
+        case KEY_OK: return VIDAA_OK;
         case KEY_BACK:
         case KEY_ESC:
-        case KEY_BACKSPACE: return LP_BACK;
+        case KEY_BACKSPACE: return VIDAA_BACK;
         case KEY_HOME:
         case KEY_HOMEPAGE:
-        case KEY_EXIT: return LP_HOME;
-        default: return LP_NONE;
+        case KEY_EXIT: return VIDAA_HOME;
+        default: return VIDAA_NONE;
     }
 }
 
-static LpKey button(unsigned code, int value) {
+static VidaaKey button(unsigned code, int value) {
     /* HID order on generic Sony USB/Bluetooth drivers differs from hid-playstation. */
     static const unsigned standard[] = {
         CROSS, CIRCLE, 0, TRIANGLE, SQUARE, 0, L1, R1, L2, R2, SHARE, OPTIONS, PS, L3, R3
@@ -87,44 +87,44 @@ static LpKey button(unsigned code, int value) {
     else if (code >= BTN_DPAD_UP && code <= BTN_DPAD_RIGHT)
         mask = dpad[code - BTN_DPAD_UP];
     else
-        return LP_NONE;
+        return VIDAA_NONE;
 
-    LpPad *pad = &g_pad.state;
+    VidaaPad *pad = &g_pad.state;
     if (mask == L2 || mask == R2) {
         int axis = g_pad.raw_hid ? (mask == L2 ? ABS_RX : ABS_RY) : (mask == L2 ? ABS_Z : ABS_RZ);
         if (g_pad.axes[axis].maximum == g_pad.axes[axis].minimum)
             *(mask == L2 ? &pad->l2 : &pad->r2) = value ? 255 : 0;
-        return LP_NONE;
+        return VIDAA_NONE;
     }
     unsigned pressed = value ? mask & ~pad->buttons : 0;
     pad->buttons = value ? pad->buttons | mask : pad->buttons & ~mask;
     switch (pressed) {
-        case CROSS: return LP_OK;
-        case CIRCLE: return LP_BACK;
-        case UP: return LP_UP;
-        case DOWN: return LP_DOWN;
-        case LEFT: return LP_LEFT;
-        case RIGHT: return LP_RIGHT;
-        default: return LP_NONE;
+        case CROSS: return VIDAA_OK;
+        case CIRCLE: return VIDAA_BACK;
+        case UP: return VIDAA_UP;
+        case DOWN: return VIDAA_DOWN;
+        case LEFT: return VIDAA_LEFT;
+        case RIGHT: return VIDAA_RIGHT;
+        default: return VIDAA_NONE;
     }
 }
 
-static LpKey axis(unsigned code, int value) {
-    LpPad *pad = &g_pad.state;
+static VidaaKey axis(unsigned code, int value) {
+    VidaaPad *pad = &g_pad.state;
     if (code == ABS_HAT0X || code == ABS_HAT0Y) {
         bool x = code == ABS_HAT0X;
         unsigned direction = value < 0 ? (x ? LEFT : UP) : (x ? RIGHT : DOWN);
         unsigned old = pad->buttons;
         pad->buttons &= ~(x ? LEFT | RIGHT : UP | DOWN);
-        if (!value) return LP_NONE;
+        if (!value) return VIDAA_NONE;
         pad->buttons |= direction;
-        if (old & direction) return LP_NONE;
-        return value < 0 ? (x ? LP_LEFT : LP_UP) : (x ? LP_RIGHT : LP_DOWN);
+        if (old & direction) return VIDAA_NONE;
+        return value < 0 ? (x ? VIDAA_LEFT : VIDAA_UP) : (x ? VIDAA_RIGHT : VIDAA_DOWN);
     }
-    if (code > ABS_RZ) return LP_NONE;
+    if (code > ABS_RZ) return VIDAA_NONE;
     const struct input_absinfo *a = &g_pad.axes[code];
     int64_t range = (int64_t)a->maximum - a->minimum;
-    if (range <= 0) return LP_NONE;
+    if (range <= 0) return VIDAA_NONE;
     if (value < a->minimum) value = a->minimum;
     if (value > a->maximum) value = a->maximum;
     int64_t offset = (int64_t)value - a->minimum;
@@ -134,16 +134,16 @@ static LpKey axis(unsigned code, int value) {
     }
     if (code == ABS_Z || code == ABS_RZ) {
         *(code == ABS_Z ? &pad->l2 : &pad->r2) = (uint8_t)(offset * 255 / range);
-        return LP_NONE;
+        return VIDAA_NONE;
     }
     int16_t *stick = code == ABS_X ? &pad->lx : code == ABS_Y ? &pad->ly : code == ABS_RX ? &pad->rx : &pad->ry;
     int old = *stick;
     int scaled = (int)(offset * 65535 / range) - 32768;
     *stick = scaled > -2048 && scaled < 2048 ? 0 : (int16_t)scaled;
-    if (code != ABS_X && code != ABS_Y) return LP_NONE;
-    if (*stick < -NAV_LEVEL && old >= -NAV_LEVEL) return code == ABS_X ? LP_LEFT : LP_UP;
-    if (*stick > NAV_LEVEL && old <= NAV_LEVEL) return code == ABS_X ? LP_RIGHT : LP_DOWN;
-    return LP_NONE;
+    if (code != ABS_X && code != ABS_Y) return VIDAA_NONE;
+    if (*stick < -NAV_LEVEL && old >= -NAV_LEVEL) return code == ABS_X ? VIDAA_LEFT : VIDAA_UP;
+    if (*stick > NAV_LEVEL && old <= NAV_LEVEL) return code == ABS_X ? VIDAA_RIGHT : VIDAA_DOWN;
+    return VIDAA_NONE;
 }
 
 static bool identify(Device *dev, int fd) {
@@ -183,45 +183,45 @@ static void scan(void) {
     }
 }
 
-static LpKey drain(Device *dev, bool streaming) {
+static VidaaKey drain(Device *dev, bool streaming) {
     /* Bound work even if a device floods its queue. Read one remote key at a time to preserve digits. */
-    LpKey result = LP_NONE;
+    VidaaKey result = VIDAA_NONE;
     for (int batch = 0; batch < 4; batch++) {
         struct input_event events[64];
         ssize_t bytes = read(dev->fd, events, dev->gamepad ? sizeof(events) : sizeof(events[0]));
         if (bytes < 0 && (errno == EAGAIN || errno == EINTR)) break;
         if (bytes <= 0 || bytes % sizeof(events[0])) {
             detach(dev);
-            return LP_NONE;
+            return VIDAA_NONE;
         }
         for (size_t i = 0; i < (size_t)bytes / sizeof(events[0]); i++) {
             struct input_event e = events[i];
             if (e.type == EV_SYN && e.code == SYN_DROPPED) {
                 detach(dev);
-                return LP_NONE;
+                return VIDAA_NONE;
             }
             if (dev->gamepad) {
-                LpKey key = LP_NONE;
+                VidaaKey key = VIDAA_NONE;
                 if (e.type == EV_KEY) key = button(e.code, e.value);
                 if (e.type == EV_ABS) key = axis(e.code, e.value);
-                if (!streaming && result == LP_NONE) result = key;
+                if (!streaming && result == VIDAA_NONE) result = key;
             } else if (e.type == EV_KEY) {
-                LpKey key = remote_key(e.code);
-                if (streaming && key != LP_BACK && key != LP_HOME) continue;
-                if (key && (e.value == 1 || (e.value == 2 && key >= LP_UP && key <= LP_RIGHT))) return key;
+                VidaaKey key = remote_key(e.code);
+                if (streaming && key != VIDAA_BACK && key != VIDAA_HOME) continue;
+                if (key && (e.value == 1 || (e.value == 2 && key >= VIDAA_UP && key <= VIDAA_RIGHT))) return key;
             }
         }
     }
     return result;
 }
 
-LpKey pad_poll(bool streaming, LpPad *state) {
+VidaaKey pad_poll(bool streaming, VidaaPad *state) {
     scan();
-    LpKey key = LP_NONE;
+    VidaaKey key = VIDAA_NONE;
     for (int i = 0; i < NODE_LIMIT; i++) {
         Device *dev = &g_devices[i];
         if (!dev->active || (key && !dev->gamepad)) continue;
-        LpKey next = drain(dev, streaming);
+        VidaaKey next = drain(dev, streaming);
         if (!key) key = next;
     }
     *state = g_pad.state;

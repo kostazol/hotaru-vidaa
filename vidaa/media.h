@@ -1,6 +1,6 @@
 /* vidaa/media.h - single-session VIDAA video and PCM output. */
-#ifndef LANPAD_MEDIA_H
-#define LANPAD_MEDIA_H
+#ifndef HOTARU_MEDIA_H
+#define HOTARU_MEDIA_H
 
 #include <stdbool.h>
 #include <stddef.h>

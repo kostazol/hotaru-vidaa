@@ -23,5 +23,5 @@ bool remote_wake(const Pair *pair);
 Result remote_connect(const Pair *pair);
 Result remote_poll(Pair *target);
 void remote_login(const char *pin);
-void remote_pad(const LpPad *state);
+void remote_pad(const VidaaPad *state);
 void remote_stop(void);

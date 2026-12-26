@@ -57,7 +57,7 @@ static struct {
     unsigned count;
 } nodes[NODE_LIMIT];
 static time_t seconds;
-static LpPad state;
+static VidaaPad state;
 
 static int fake_clock(clockid_t id, struct timespec *ts) {
     assert(id == CLOCK_MONOTONIC);
@@ -136,7 +136,7 @@ static void attach(int n, bool raw) {
     }
     for (int i = ABS_X; i <= ABS_RZ; i++) SET(nodes[n].axes, i);
     seconds++;
-    assert(pad_poll(false, &state) == LP_NONE && nodes[n].opened);
+    assert(pad_poll(false, &state) == VIDAA_NONE && nodes[n].opened);
     neutral();
 }
 
@@ -152,7 +152,7 @@ static void remote_test(void) {
     nodes[SENSORS].present = true;
     SET(nodes[SENSORS].axes, ABS_X);
     SET(nodes[SENSORS].axes, ABS_Y);
-    assert(pad_poll(false, &state) == LP_NONE);
+    assert(pad_poll(false, &state) == VIDAA_NONE);
     assert(nodes[REMOTE].opened && !nodes[KEYBOARD].opened && !nodes[SENSORS].opened);
     emit(REMOTE, EV_KEY, KEY_UP, 1);
     emit(REMOTE, EV_KEY, KEY_DOWN, 2);
@@ -164,29 +164,29 @@ static void remote_test(void) {
     emit(REMOTE, EV_KEY, KEY_0, 1);
     emit(REMOTE, EV_KEY, KEY_NUMERIC_9, 1);
     emit(REMOTE, EV_KEY, KEY_BACKSPACE, 1);
-    LpKey expected[] = { LP_UP, LP_DOWN, LP_LEFT, LP_RIGHT, LP_OK, LP_1, LP_0, LP_9, LP_BACK };
+    VidaaKey expected[] = { VIDAA_UP, VIDAA_DOWN, VIDAA_LEFT, VIDAA_RIGHT, VIDAA_OK, VIDAA_1, VIDAA_0, VIDAA_9, VIDAA_BACK };
     for (size_t i = 0; i < sizeof(expected) / sizeof(*expected); i++) assert(pad_poll(false, &state) == expected[i]);
     emit(REMOTE, EV_KEY, KEY_ENTER, 1);
     emit(REMOTE, EV_KEY, KEY_BACK, 1);
     emit(REMOTE, EV_KEY, KEY_HOMEPAGE, 1);
-    assert(pad_poll(true, &state) == LP_BACK);
-    assert(pad_poll(true, &state) == LP_HOME);
+    assert(pad_poll(true, &state) == VIDAA_BACK);
+    assert(pad_poll(true, &state) == VIDAA_HOME);
     neutral();
 }
 
 static void standard_test(void) {
     attach(GAME, false);
     emit(GAME, EV_KEY, BTN_SOUTH, 1);
-    assert(pad_poll(false, &state) == LP_OK && state.buttons == CROSS);
+    assert(pad_poll(false, &state) == VIDAA_OK && state.buttons == CROSS);
     emit(GAME, EV_KEY, BTN_SOUTH, 0);
     emit(GAME, EV_KEY, BTN_EAST, 1);
-    assert(pad_poll(false, &state) == LP_BACK);
+    assert(pad_poll(false, &state) == VIDAA_BACK);
     emit(GAME, EV_KEY, BTN_EAST, 0);
     emit(GAME, EV_ABS, ABS_HAT0Y, -1);
-    assert(pad_poll(false, &state) == LP_UP && state.buttons == UP);
+    assert(pad_poll(false, &state) == VIDAA_UP && state.buttons == UP);
     emit(GAME, EV_ABS, ABS_HAT0Y, 0);
     emit(GAME, EV_ABS, ABS_X, 255);
-    assert(pad_poll(false, &state) == LP_RIGHT && state.lx == INT16_MAX);
+    assert(pad_poll(false, &state) == VIDAA_RIGHT && state.lx == INT16_MAX);
     emit(GAME, EV_ABS, ABS_Y, 0);
     emit(GAME, EV_ABS, ABS_RX, 0);
     emit(GAME, EV_ABS, ABS_RY, 255);
@@ -197,13 +197,13 @@ static void standard_test(void) {
     emit(GAME, EV_KEY, BTN_EAST, 1);
     emit(GAME, EV_KEY, BTN_MODE, 1);
     emit(GAME, EV_KEY, BTN_DPAD_LEFT, 1);
-    assert(pad_poll(true, &state) == LP_NONE);
+    assert(pad_poll(true, &state) == VIDAA_NONE);
     assert(state.buttons == (CIRCLE | OPTIONS | PS | LEFT));
     assert(state.l2 == 127 && state.r2 == 255);
     assert(state.ly == INT16_MIN && state.rx == INT16_MIN && state.ry == INT16_MAX);
-    assert(pad_poll(true, &state) == LP_NONE && state.buttons == (CIRCLE | OPTIONS | PS | LEFT));
+    assert(pad_poll(true, &state) == VIDAA_NONE && state.buttons == (CIRCLE | OPTIONS | PS | LEFT));
     nodes[GAME].present = false;
-    assert(pad_poll(true, &state) == LP_NONE && !nodes[GAME].opened);
+    assert(pad_poll(true, &state) == VIDAA_NONE && !nodes[GAME].opened);
     neutral();
 }
 
@@ -216,14 +216,14 @@ static void raw_test(void) {
     emit(RECONNECTED, EV_ABS, ABS_RY, 55);
     emit(RECONNECTED, EV_ABS, ABS_Z, 255);
     emit(RECONNECTED, EV_ABS, ABS_RZ, 0);
-    assert(pad_poll(true, &state) == LP_NONE);
+    assert(pad_poll(true, &state) == VIDAA_NONE);
     assert(state.buttons == (CROSS | TOUCH | OPTIONS));
     assert(state.rx == INT16_MAX && state.ry == INT16_MIN && state.l2 == 245 && state.r2 == 55);
     emit(RECONNECTED, EV_SYN, SYN_DROPPED, 0);
-    assert(pad_poll(true, &state) == LP_NONE && !nodes[RECONNECTED].opened);
+    assert(pad_poll(true, &state) == VIDAA_NONE && !nodes[RECONNECTED].opened);
     neutral();
     seconds++;
-    assert(pad_poll(false, &state) == LP_NONE && nodes[RECONNECTED].opened);
+    assert(pad_poll(false, &state) == VIDAA_NONE && nodes[RECONNECTED].opened);
     neutral();
 }
 

@@ -116,11 +116,11 @@ int main(void) {
     e.type = CHIAKI_EVENT_CONNECTED;
     g_session.event_cb(&e, NULL);
     assert(remote_poll(&p) == LIVE);
-    remote_pad(&(LpPad){.buttons=1, .rx=53, .l2=16});
+    remote_pad(&(VidaaPad){.buttons=1, .rx=53, .l2=16});
     assert(g_session.controller_state.buttons == CHIAKI_CONTROLLER_BUTTON_CROSS);
     assert(g_session.controller_state.right_x == 53 && g_session.controller_state.l2_state == 16);
     send_media();
-    atomic_store(&g_last_video, lp_time() - 6000);
+    atomic_store(&g_last_video, vidaa_time() - 6000);
     assert(remote_poll(&p) == VIDEO_FAIL);
     remote_stop();
     assert(!opened && !g_queue);

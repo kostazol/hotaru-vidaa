@@ -15,7 +15,7 @@ compile_queue_test() {
 }
 compile_queue_test cc ""
 cc -std=c11 "${common[@]}" vidaa/test_model.c vidaa/model.c vidaa/settings.c -o "$tests/model"
-cc -std=c11 "${common[@]}" -I"$out" -DLANPAD_LAYOUT_TEST vidaa/test_draw.c vidaa/draw.c -o "$tests/draw"
+cc -std=c11 "${common[@]}" -I"$out" -DHOTARU_LAYOUT_TEST vidaa/test_draw.c vidaa/draw.c -o "$tests/draw"
 for unit in media display pad; do
     cc -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit"
 done
@@ -44,8 +44,8 @@ for unit in media display pad; do
     "$CC" -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit-arm"
 done
 for unit in queue model display media pad lifecycle session; do "${qemu[@]}" "$tests/$unit-arm"; done
-"${qemu[@]}" "$out/lanpad" --version
+"${qemu[@]}" "$out/hotaru" --version
 rc=0
-"${qemu[@]}" "$out/lanpad" || rc=$?
+"${qemu[@]}" "$out/hotaru" || rc=$?
 [[ $rc == 10 ]] || { echo "Expected no TV runtime, got $rc"; exit 1; }
 echo "PASS: ARM executable handles missing AppManager"

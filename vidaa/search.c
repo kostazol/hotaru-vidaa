@@ -31,7 +31,7 @@ bool search_begin(const char *ip) {
     search_end();
     g_id[0] = 0;
     g_dest = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(9302), .sin_addr.s_addr = INADDR_BROADCAST};
-    if (ip && (!lp_private(ip) || inet_pton(AF_INET, ip, &g_dest.sin_addr) != 1)) return false;
+    if (ip && (!vidaa_private(ip) || inet_pton(AF_INET, ip, &g_dest.sin_addr) != 1)) return false;
     g_socket = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (g_socket < 0) return false;
     int yes = 1;
@@ -73,11 +73,11 @@ static Result classify(char *data) {
 Result search_poll(char out[16]) {
     const char packet[] = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n";
     if (g_socket < 0) return IO_ERROR;
-    if (g_attempts < 3 && (!g_attempts || lp_time() - g_last >= 750)) {
+    if (g_attempts < 3 && (!g_attempts || vidaa_time() - g_last >= 750)) {
         if (sendto(g_socket, packet, sizeof packet, 0, (struct sockaddr *)&g_dest, sizeof g_dest) < 0)
             return IO_ERROR;
         ++g_attempts;
-        g_last = lp_time();
+        g_last = vidaa_time();
     }
     for (int i = 0; i < 8; ++i) {
         char data[2048], addr[16];
@@ -87,7 +87,7 @@ Result search_poll(char out[16]) {
         if (n < 0) return errno == EAGAIN || errno == EINTR ? WAIT : IO_ERROR;
         if (!n || (size_t)n >= sizeof data || from.sin_port != g_dest.sin_port ||
             (g_dest.sin_addr.s_addr != INADDR_BROADCAST && from.sin_addr.s_addr != g_dest.sin_addr.s_addr) ||
-            !inet_ntop(AF_INET, &from.sin_addr, addr, sizeof addr) || !lp_private(addr)) continue;
+            !inet_ntop(AF_INET, &from.sin_addr, addr, sizeof addr) || !vidaa_private(addr)) continue;
         if (!data[n-1]) --n;
         if (memchr(data, 0, n)) continue;
         data[n] = 0;

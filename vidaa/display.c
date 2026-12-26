@@ -68,7 +68,7 @@ bool display_open(void) {
     int (*create)(void **) = dlsym(lib, "DirectFBCreate");
     if (!major || !minor || *major != 1 || *minor != 4 || !init || !create || !option) return false;
     int argc = 1;
-    char program[] = "lanpad";
+    char program[] = "hotaru";
     char *args[] = {program, NULL}, **argv = args;
     if (init(&argc, &argv) || option("module-dir", "/basic/lib/directfb/directfb-1.4-0")) return false;
     void *p = NULL;
@@ -105,7 +105,7 @@ bool display_open(void) {
 
 bool display_present(const Model *m) {
     if (m->page == PLAYING) return !g_window->opacity(g_window, 0);
-    lp_draw(m, g_image, g_w, g_h);
+    vidaa_draw(m, g_image, g_w, g_h);
     void *frame = NULL;
     int pitch = 0;
     if (g_surface->lock(g_surface, WRITE_ONLY, &frame, &pitch)) return false;

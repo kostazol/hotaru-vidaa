@@ -72,7 +72,7 @@ static void *fake_sym(void *lib, const char *name) {
     if (!strcmp(name, "DirectFBCreate")) return create;
     return NULL;
 }
-void lp_draw(const Model *m, uint32_t *pixels, int x, int y) {
+void vidaa_draw(const Model *m, uint32_t *pixels, int x, int y) {
     assert(m->page == HOME && x == w && y == h);
     for (int i = 0; i < x*y; ++i) pixels[i] = (uint32_t)(i+1);
 }

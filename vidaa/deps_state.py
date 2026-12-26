@@ -90,7 +90,7 @@ def main():
     write.add_argument("key")
     write.add_argument("snapshot", type=Path)
     args = parser.parse_args()
-    out = Path(os.environ.get("LANPAD_DEPS_OUT") or ROOT / "out/vidaa-deps")
+    out = Path(os.environ.get("HOTARU_DEPS_OUT") or ROOT / "out/vidaa-deps")
     try:
         if args.action == "key":
             print(build_key(ROOT))

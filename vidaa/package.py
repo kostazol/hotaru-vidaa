@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCH = "mtk9655"
-START = "start_lanpad.sh"
+START = "start_hotaru.sh"
 AR_MAGIC = b"!<arch>\n"
 MAX_IPK = 32 * 1024 * 1024
 LICENSES = {name + ".txt" for name in (
@@ -69,14 +69,14 @@ def check_elf(elf, app):
 
 
 def launcher(package):
-    # LANPAD_DATA_DIR is inherited only when provisioned by the runtime.
+    # HOTARU_DATA_DIR is inherited only when provisioned by the runtime.
     return (
         "#!/bin/sh\n"
         "umask 077\n"
         "export LD_LIBRARY_PATH=/basic/lib/directfb:/basic/lib:/basic:/usr/local/lib:/lib:"
         "/vendor/lib:/vendor/lib/appipc:/vendor/lib/utopia:/vendor/lib/utopia/mi_ipc_client:"
         "/vendor/lib/aipq:/opt/mmlib:/opt/hisenseUI/lib\n"
-        f"exec /APPS/pkgs/{package}/lanpad\n"
+        f"exec /APPS/pkgs/{package}/hotaru\n"
     ).encode()
 
 
@@ -86,7 +86,7 @@ def json_bytes(obj):
 
 def package_entries(root, app):
     build = root / "out/vidaa"
-    binary = read_file(build / "lanpad")
+    binary = read_file(build / "hotaru")
     check_elf(binary, app)
     icon = read_file(build / "icon.png")
     if not icon.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 140, 140)):
@@ -119,7 +119,7 @@ def package_entries(root, app):
         f"APPS/pkgs/appconfigs/{app['id']}_config.json": Entry(config, 0o751, 314),
         f"{base}/packageinfo.json": Entry(json_bytes(info)),
         f"{base}/{START}": Entry(launcher(pkg), 0o755),
-        f"{base}/lanpad": Entry(binary, 0o755),
+        f"{base}/hotaru": Entry(binary, 0o755),
         f"{base}/icon.png": Entry(icon),
         f"{base}/LICENSE": Entry(read_file(root / "LICENSE")),
         f"{base}/THIRD_PARTY_NOTICES.md": Entry(read_file(root / "vidaa/THIRD_PARTY_NOTICES.md")),

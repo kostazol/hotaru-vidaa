@@ -8,7 +8,7 @@
 
 static void *fake_open(const char *, int);
 static void *fake_export(void *, const char *);
-#define LANPAD_LIFECYCLE_TEST
+#define HOTARU_LIFECYCLE_TEST
 #define dlopen fake_open
 #define dlsym  fake_export
 #include "lifecycle.cpp"
@@ -78,7 +78,7 @@ void *get_client() {
 
 int attach(void *client, const Text &name, Events &events) {
     g_fake.expect(12);
-    assert(client == &g_fake && events && events->application_name() == name && name == "LanPadTest");
+    assert(client == &g_fake && events && events->application_name() == name && name == "HotaruTest");
     if (g_fake.fault == Fault::exception) throw 7;
     if (g_fake.fault == Fault::rejected) return 701;
     g_fake.callbacks = events;
@@ -87,7 +87,7 @@ int attach(void *client, const Text &name, Events &events) {
 }
 
 int notify(void *client, const Text &name, int status) {
-    assert(client == &g_fake && name == "LanPadTest");
+    assert(client == &g_fake && name == "HotaruTest");
     if (status == 1) {
         ++g_fake.starts;
         return g_fake.fault == Fault::start ? 9 : 0;
@@ -99,7 +99,7 @@ int notify(void *client, const Text &name, int status) {
 }
 
 int stop(void *client, const Text &name, const Text &reason) {
-    assert(client == &g_fake && name == "LanPadTest" && reason == "exitByUser");
+    assert(client == &g_fake && name == "HotaruTest" && reason == "exitByUser");
     ++g_fake.exits;
     g_fake.callbacks->destroy(name, {});
     return 0;
@@ -140,13 +140,13 @@ int main() {
     for (auto fault : { Fault::runtime, Fault::missing, Fault::transport, Fault::server, Fault::client,
                         Fault::rejected, Fault::destroyed, Fault::exception }) {
         reset(fault);
-        assert(!lifecycle_register("LanPadTest"));
+        assert(!lifecycle_register("HotaruTest"));
         assert(!lifecycle_started());
         lifecycle_stop();
         assert(!g_fake.starts && !g_fake.stops && !g_fake.exits);
     }
     reset(Fault::none);
-    assert(lifecycle_register("LanPadTest") && !lifecycle_register("LanPadTest"));
+    assert(lifecycle_register("HotaruTest") && !lifecycle_register("HotaruTest"));
     assert(!g_fake.starts && !lifecycle_destroyed());
     assert(g_fake.callbacks->running({}, {}) == 1 && g_fake.callbacks->resources_ready() == 1);
     assert(lifecycle_started() && !lifecycle_started() && g_fake.starts == 1);
@@ -162,19 +162,19 @@ int main() {
     assert(lifecycle_destroyed() && g_fake.stops == 1 && g_fake.exits == 1);
 
     reset(Fault::none);
-    assert(lifecycle_register("LanPadTest"));
+    assert(lifecycle_register("HotaruTest"));
     g_fake.callbacks->destroy_extended({}, {});
     assert(lifecycle_destroyed() && !lifecycle_started());
     lifecycle_stop();
     assert(!g_fake.stops && !g_fake.exits);
 
     reset(Fault::start);
-    assert(lifecycle_register("LanPadTest") && !lifecycle_started());
+    assert(lifecycle_register("HotaruTest") && !lifecycle_started());
     lifecycle_stop();
     assert(g_fake.stops == 1 && g_fake.exits == 1);
 
     reset(Fault::stop);
-    assert(lifecycle_register("LanPadTest"));
+    assert(lifecycle_register("HotaruTest"));
     lifecycle_stop();
     assert(g_fake.stops == 1 && !g_fake.exits);
     std::puts("VIDAA fake AppManager lifecycle checks passed");

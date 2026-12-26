@@ -29,20 +29,20 @@ for name in "${submodules[@]}"; do
     check_source "$chiaki/third-party/$name" "${revisions[$name]}"
 done
 
-out=${LANPAD_DEPS_OUT:-$root/out/vidaa-deps}
-[[ $out == /* ]] || { echo "LANPAD_DEPS_OUT must be absolute" >&2; exit 1; }
+out=${HOTARU_DEPS_OUT:-$root/out/vidaa-deps}
+[[ $out == /* ]] || { echo "HOTARU_DEPS_OUT must be absolute" >&2; exit 1; }
 mkdir -p "$out"
 exec 9> "$out/.build.lock"
 flock -n 9 || { echo "Output is in use" >&2; exit 1; }
-if [[ -n ${LANPAD_WORK:-} ]]; then
-    work=$LANPAD_WORK
+if [[ -n ${HOTARU_WORK:-} ]]; then
+    work=$HOTARU_WORK
 elif [[ -s $out/work-dir ]]; then
     read -r work < "$out/work-dir"
 else
-    work=$(mktemp -d /tmp/lanpad-deps.XXXXXXXX)
+    work=$(mktemp -d /tmp/hotaru-deps.XXXXXXXX)
 fi
 [[ $work =~ ^/[a-zA-Z0-9._/-]+$ && $work != */../* && $work != */.. ]] || {
-    echo "Use an absolute LANPAD_WORK without special characters" >&2; exit 1
+    echo "Use an absolute HOTARU_WORK without special characters" >&2; exit 1
 }
 # Accept a cache root, a legacy workspace or the versioned work-dir written below.
 if [[ $work =~ /sets/[a-f0-9]{64}$ ]]; then work=${work%/sets/*}; fi

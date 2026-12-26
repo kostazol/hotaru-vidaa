@@ -1,5 +1,5 @@
 /* vidaa/draw.c - software UI. All geometry uses a 1280x720 design grid. */
-#include "lanpad.h"
+#include "hotaru.h"
 #include "version.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,7 +51,7 @@ static void text(int x, int baseline, int width, int font, unsigned color, const
     int limit = px(width), len = measure(s, font);
     while (font > BODY && len > limit) len = measure(s, --font);
     int left = px(x) + (center ? (limit-len)/2 : 0);
-#ifdef LANPAD_LAYOUT_TEST
+#ifdef HOTARU_LAYOUT_TEST
     if (len > limit || left < 0 || left + len > g_w) {
         fprintf(stderr, "Overflow %d/%d: %s\n", len, limit, s);
         abort();
@@ -172,7 +172,7 @@ static void form(const Model *m, bool english) {
     button(790, 507, 393, 68, m->focus == 12, pin || m->page == LOGIN ? TR("Подтвердить", "Confirm") : TR("Далее", "Next"));
 }
 
-void lp_draw(const Model *m, uint32_t *pixels, int width, int height) {
+void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     bool english = m->settings.english;
     g_pixels = pixels;
     g_w = width;
@@ -186,7 +186,7 @@ void lp_draw(const Model *m, uint32_t *pixels, int width, int height) {
     box(90, 53, 10, 30, 3, FOCUS);
     box(117, 60, 10, 10, 5, INK);
     box(130, 70, 10, 10, 5, INK);
-    text(155, 78, 640, TITLE, INK, LP_NAME, false);
+    text(155, 78, 640, TITLE, INK, VIDAA_NAME, false);
     text(890, 76, 310, BODY, MUTED, TR("Для VIDAA", "For VIDAA"), true);
     box(80, 110, 1120, 2, 0, TILE);
     if (m->page == HOME) home(m, english);

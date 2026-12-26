@@ -3,5 +3,5 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-uint32_t lp_time(void);
-bool lp_private(const char *ip);
+uint32_t vidaa_time(void);
+bool vidaa_private(const char *ip);

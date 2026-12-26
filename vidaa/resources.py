@@ -11,9 +11,9 @@ font_dir = Path("/usr/share/fonts/truetype/dejavu")
 notice = Path("/usr/share/doc/fonts-dejavu-core/copyright").read_text()
 (out / "font-license.txt").write_text(notice.split("Files: debian/")[0])
 (out / "version.h").write_text(
-    f'#define LP_NAME "{app["name"]}"\n'
-    f'#define LP_VERSION LP_NAME "/{app["version"]}"\n'
-    f'#define LP_REGISTER "{app["register"]}"\n'
+    f'#define VIDAA_NAME "{app["name"]}"\n'
+    f'#define VIDAA_VERSION VIDAA_NAME "/{app["version"]}"\n'
+    f'#define VIDAA_REGISTER "{app["register"]}"\n'
 )
 
 # A split directional pad and four action buttons. No platform branding.
