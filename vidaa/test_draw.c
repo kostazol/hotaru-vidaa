@@ -21,6 +21,7 @@ int main(int argc, char **argv) {
         assert(pixels);
         for (int en = 0; en < 2; ++en) {
             Model m = {.settings.english = en};
+            m.searched = 506;
             for (Page p = HOME; p <= FORGET; p++) {
                 m.page = p;
                 m.focus = 0;

@@ -131,6 +131,11 @@ static void home(const Model *m, bool english) {
     gamepad();
     text(80, 196, 570, HERO, INK, paired ? TR("Ваша PS5", "Your PS5") : TR("Подключить PS5", "Connect PS5"), false);
     const char *status = paired && m->notice == HINT ? m->settings.pair.ip : notes[m->notice][english];
+    char summary[128];
+    if (m->notice == NO_REPLY && m->searched) {
+        snprintf(summary, sizeof summary, TR("Нет ответа. Запросов по IP: %u", "No reply. Direct requests: %u"), m->searched);
+        status = summary;
+    }
     if (paired && m->notice == ASLEEP) status = TR("PS5 в режиме покоя. Разбудите консоль.", "Your PS5 is in rest mode. Select Wake PS5.");
     text(80, 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
     for (int i = 0; i < (paired ? 5 : 3); i++) {
@@ -204,7 +209,14 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
                           m->page == LINKING ? TR("Сопряжение с PS5...", "Pairing with PS5...") :
                           TR("Подключение...", "Connecting...");
         text(80, 330, 1120, HERO, FOCUS, msg, true);
-        text(80, 404, 1120, LABEL, MUTED, TR("Назад для отмены", "Press Back to cancel"), true);
+        char progress[160];
+        const char *hint = TR("Назад для отмены", "Press Back to cancel");
+        if (m->page == SCANNING && m->searched) {
+            snprintf(progress, sizeof progress, TR("Адресных запросов: %u     Назад для отмены",
+                                                   "Direct requests: %u     Press Back to cancel"), m->searched);
+            hint = progress;
+        }
+        text(80, 404, 1120, LABEL, MUTED, hint, true);
     } else form(m, english);
     box(80, 629, 1120, 2, 0, TILE);
     text(80, 673, 1120, BODY, MUTED, m->page == HOME ?

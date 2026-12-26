@@ -14,6 +14,8 @@ typedef enum {
 
 bool search_begin(const char *ip);
 Result search_poll(char out[16]);
+/* Number of individual SRCH datagrams accepted by the local socket during auto-discovery. */
+unsigned search_direct_count(void);
 bool search_matches(const uint8_t mac[6]);
 void search_end(void);
 

@@ -23,6 +23,7 @@ typedef struct {
     int focus;
     char digits[21];
     uint32_t started;
+    unsigned searched;
     bool redraw, quit, checking, waking, storage_error;
 } Model;
 

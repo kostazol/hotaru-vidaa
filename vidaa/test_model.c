@@ -1,5 +1,6 @@
 /* vidaa/test_model.c - Menu, pairing, settings and loopback discovery without a console.
  * cc -std=c11 -O2 -Wall -Wextra -Werror vidaa/test_model.c vidaa/model.c vidaa/settings.c -o test_model */
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #ifdef NDEBUG
 #undef NDEBUG
@@ -7,12 +8,15 @@
 #include "hotaru.h"
 #include <arpa/inet.h>
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -32,6 +36,35 @@ static int server;
 static const char *from_ip = HOST;
 static unsigned from_port = 9302;
 static bool send_failed, report_truncated;
+static bool fake_lan, drop_broadcast, ports_busy;
+static unsigned broad, subnet, directed;
+static bool visited[256];
+
+/* Restrict every test to a synthetic LAN. Even a broadcast goes only to loopback. */
+static int local_ioctl(int fd, unsigned long op, void *arg) {
+    assert(fd >= 0);
+    if (!fake_lan) return -1;
+    struct sockaddr_in ip = { .sin_family = AF_INET };
+    if (op == SIOCGIFCONF) {
+        struct ifconf *list = arg;
+        struct ifreq it = { .ifr_name = "testlan" };
+        ip.sin_addr.s_addr = inet_addr("10.98.76.8");
+        memcpy(&it.ifr_addr, &ip, sizeof ip);
+        assert(list->ifc_len >= (int)sizeof it);
+        memcpy(list->ifc_req, &it, sizeof it);
+        list->ifc_len = sizeof it;
+        return 0;
+    }
+    struct ifreq *it = arg;
+    assert(!strcmp(it->ifr_name, "testlan"));
+    if (op == SIOCGIFFLAGS) it->ifr_flags = IFF_UP | IFF_BROADCAST;
+    else {
+        assert(op == SIOCGIFNETMASK);
+        ip.sin_addr.s_addr = inet_addr("255.255.255.0");
+        memcpy(&it->ifr_netmask, &ip, sizeof ip);
+    }
+    return 0;
+}
 
 static void local_socket(int fd, struct sockaddr_in *addr) {
     *addr = (struct sockaddr_in){ .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
@@ -42,7 +75,13 @@ static void local_socket(int fd, struct sockaddr_in *addr) {
 
 static int local_bind(int fd, const struct sockaddr *addr, socklen_t len) {
     const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
-    assert(len == sizeof(*in) && in->sin_family == AF_INET && ntohs(in->sin_port) == 9303);
+    assert(len == sizeof(*in) && in->sin_family == AF_INET);
+    if (ports_busy && in->sin_port) {
+        assert(ntohs(in->sin_port) >= 9303 && ntohs(in->sin_port) <= 9319);
+        errno = EADDRINUSE;
+        return -1;
+    }
+    assert(ntohs(in->sin_port) == (ports_busy ? 0 : 9303));
     local_socket(fd, &client);
     return 0;
 }
@@ -50,6 +89,24 @@ static int local_bind(int fd, const struct sockaddr *addr, socklen_t len) {
 static ssize_t local_send(int fd, const void *buf, size_t size, int flags, const struct sockaddr *addr, socklen_t len) {
     const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
     assert(len == sizeof(*in) && in->sin_family == AF_INET && ntohs(in->sin_port) == 9302);
+    const char expected[] = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n";
+    assert(size == sizeof expected && !memcmp(buf, expected, size));
+    if (fake_lan) {
+        if (in->sin_addr.s_addr == INADDR_BROADCAST) ++broad;
+        else if (in->sin_addr.s_addr == inet_addr("10.98.76.255")) ++subnet;
+        else {
+            uint32_t addr4 = ntohl(in->sin_addr.s_addr);
+            unsigned last = addr4 & 255;
+            assert((addr4 >> 8) == 0x0a624c && last && last < 255 && last != 8);
+            assert((flags & MSG_DONTROUTE) && !visited[last]);
+            visited[last] = true;
+            ++directed;
+            if (last == 3) { errno = EHOSTUNREACH; return -1; }
+            if (in->sin_addr.s_addr != inet_addr(HOST)) return (ssize_t)size;
+            return sendto(fd, buf, size, 0, (struct sockaddr *)&peer, sizeof(peer));
+        }
+        return drop_broadcast ? -1 : (ssize_t)size;
+    }
     assert(in->sin_addr.s_addr == INADDR_BROADCAST || in->sin_addr.s_addr == inet_addr(HOST));
     if (send_failed) return -1;
     assert(peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
@@ -75,7 +132,9 @@ static ssize_t local_recv(int fd, void *buf, size_t size, int flags, struct sock
 #define bind     local_bind
 #define sendto   local_send
 #define recvfrom local_recv
+#define ioctl    local_ioctl
 #include "search.c"
+#undef ioctl
 #undef recvfrom
 #undef sendto
 #undef bind
@@ -97,6 +156,91 @@ static void reply(const char *data, size_t len) {
     assert(client.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
     assert(sendto(server, data, len, 0, (struct sockaddr *)&client, sizeof(client)) == (ssize_t)len);
     await_datagram(g_socket);
+}
+
+static void subnet_test(void) {
+    unsigned flags = IFF_UP | IFF_BROADCAST;
+    const uint32_t tv = 0x0a624c08, mask = 0xffffff00;
+    add_lan(tv, mask, IFF_UP);
+    add_lan(tv, mask, flags | IFF_LOOPBACK);
+    add_lan(tv, mask, flags | IFF_POINTOPOINT);
+    add_lan(tv, 0x00ff0000, flags);
+    add_lan(tv, 0xfffffffe, flags);
+    add_lan(tv, 0xffffffff, flags);
+    add_lan(tv, 0, flags);
+    add_lan(0xc0000201, mask, flags);
+    assert(!g_auto.count);
+    add_lan(tv, 0xffff0000, flags);
+    add_lan(tv, 0xffff0000, flags);
+    assert(g_auto.count == 1 && g_auto.networks[0].broadcast == 0x0a62ffff);
+    assert(g_auto.networks[0].next == 0x0a624c01 && g_auto.networks[0].end == 0x0a624cff);
+    add_lan(0xc0a80213, 0xfffffff0, flags);
+    assert(g_auto.count == 2 && g_auto.networks[1].next == 0xc0a80211 && g_auto.networks[1].end == 0xc0a8021f);
+    fake_lan = true;
+    Model m = { 0 };
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_tick(&m);
+    assert(m.page == SCANNING && broad == 1 && subnet == 1 && !directed);
+    reply(READY_5 HOST_ID, sizeof(READY_5 HOST_ID));
+    vidaa_tick(&m);
+    assert(m.page == ACCOUNT && !strcmp(m.target.ip, HOST) && !directed && g_socket == -1);
+
+    /* No broadcast answer. Deliver the reply several batches after its request. */
+    m = (Model){0};
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_tick(&m);
+    assert(!directed);
+    g_auto.started -= 1200;
+    for (int i = 0; i < 17; ++i) {
+        g_auto.last_batch -= 12;
+        unsigned previous = directed;
+        vidaa_tick(&m);
+        assert(directed - previous <= 4 && m.page == SCANNING);
+    }
+    assert(visited[54] && visited[64] && !visited[8] && m.searched == directed - 1);
+    expect_search();
+    from_ip = "10.98.76.27";
+    reply(REST_5 HOST_ID, sizeof(REST_5 HOST_ID));
+    vidaa_tick(&m);
+    assert(m.page == SCANNING && !strcmp(m.target.ip, from_ip));
+    from_ip = HOST;
+    reply(READY_5 HOST_ID, sizeof(READY_5 HOST_ID));
+    unsigned sent = directed;
+    vidaa_tick(&m);
+    assert(m.page == ACCOUNT && m.notice == FOUND && !strcmp(m.target.ip, HOST));
+    assert(directed == sent && g_socket == -1);
+
+    /* A failed broadcast must not prevent direct discovery on the same socket. */
+    memset(visited, 0, sizeof visited);
+    directed = 0;
+    drop_broadcast = ports_busy = true;
+    m = (Model){0};
+    vidaa_key(&m, VIDAA_OK);
+    for (int i = 0; i < 72; ++i) {
+        g_auto.last_batch -= 12;
+        vidaa_tick(&m);
+        assert(m.page == SCANNING);
+    }
+    expect_search();
+    assert(directed == 253 && m.searched == 252 && !visited[0] && !visited[8] && !visited[255]);
+    m.started = vidaa_time() - 4800;
+    vidaa_tick(&m);
+    assert(m.page == HOME && m.notice == NO_REPLY && m.focus == 1 && g_socket == -1);
+
+    memset(visited, 0, sizeof visited);
+    drop_broadcast = ports_busy = false;
+    m = (Model){0};
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_tick(&m);
+    g_auto.started -= 1200;
+    g_auto.last_batch -= 12;
+    vidaa_tick(&m);
+    assert(m.searched);
+    vidaa_key(&m, VIDAA_BACK);
+    sent = directed;
+    vidaa_tick(&m);
+    assert(m.page == HOME && directed == sent && g_socket == -1);
+    fake_lan = false;
 }
 
 static void discovery_test(void) {
@@ -157,10 +301,14 @@ static void discovery_test(void) {
     from_ip = HOST;
     reply(REST_5, strlen(REST_5));
     vidaa_tick(&m);
-    assert(m.page == HOME && m.notice == ASLEEP && m.focus == 1 && g_socket == -1);
-    vidaa_key(&m, VIDAA_LEFT);
+    assert(m.page == SCANNING && !strcmp(m.target.ip, HOST));
+    m.started = vidaa_time() - 4800;
+    vidaa_tick(&m);
+    assert(m.page == ACCOUNT && m.notice == ASLEEP && !strcmp(m.target.ip, HOST) && g_socket == -1);
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_BACK);
     vidaa_key(&m, VIDAA_OK);
-    m.started = vidaa_time() - 3200;
+    m.started = vidaa_time() - 4800;
     vidaa_tick(&m);
     expect_search();
     assert(m.page == HOME && m.notice == NO_REPLY && m.focus == 1 && g_socket == -1);
@@ -570,6 +718,7 @@ int main(void) {
     assert(server >= 0);
     local_socket(server, &peer);
     input_test();
+    subnet_test();
     discovery_test();
     manual_search_test();
     model_test();

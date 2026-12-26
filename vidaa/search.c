@@ -1,20 +1,82 @@
-/* vidaa/search.c - nonblocking PS5 discovery. No login, wake-up or address sweeps. */
+/* vidaa/search.c - nonblocking local PS5 discovery. Only send DDP SRCH, never pair or wake. */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "remote.h"
 #include "runtime.h"
 #include <arpa/inet.h>
 #include <errno.h>
+#include <net/if.h>
 #include <stdio.h>
 #include <strings.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 
 static int g_socket = -1;
 static struct sockaddr_in g_dest;
 static uint32_t g_last;
 static unsigned g_attempts;
 static char g_id[13];
+
+/* One active search, owned by the UI thread. Keep g_dest fixed so a late reply from
+ * an earlier address is still accepted. Interface math below uses host byte order. */
+enum { LAN_LIMIT = 2, DIRECT_DELAY_MS = 1100, BATCH = 4, BATCH_MS = 12 };
+typedef struct {
+    uint32_t broadcast, next, end;
+} Lan;
+
+static struct {
+    Lan networks[LAN_LIMIT];
+    uint32_t self[16], started, last_batch;
+    unsigned count, local_count, sent, index;
+    bool broadcast, broadcast_sent;
+} g_auto;
+
+unsigned search_direct_count(void) { return g_auto.sent; }
+
+static bool private_address(uint32_t address) {
+    struct in_addr ip = { .s_addr = htonl(address) };
+    char text[INET_ADDRSTRLEN];
+    return inet_ntop(AF_INET, &ip, text, sizeof text) && vidaa_private(text);
+}
+
+static void add_lan(uint32_t ip, uint32_t mask, unsigned flags) {
+    const unsigned required = IFF_UP | IFF_BROADCAST;
+    if (g_auto.count == LAN_LIMIT || (flags & required) != required ||
+        (flags & (IFF_LOOPBACK | IFF_POINTOPOINT))) return;
+    uint32_t hosts = ~mask, network = ip & mask, broadcast = ip | hosts;
+    if (hosts < 3 || (hosts & (hosts + 1)) || ip == network || ip == broadcast ||
+        !private_address(network) || !private_address(broadcast)) return;
+    /* A large home network still gets its own broadcast. Limit individual requests
+     * to the /24 containing the TV, or the real subnet when it is smaller. */
+    uint32_t span = hosts & 255u;
+    for (unsigned i = 0; i < g_auto.count; ++i)
+        if (g_auto.networks[i].broadcast == broadcast) return;
+    g_auto.networks[g_auto.count++] = (Lan){broadcast, (ip & ~span) + 1, ip | span};
+}
+
+static void local_networks(void) {
+    struct ifreq interfaces[sizeof g_auto.self / sizeof *g_auto.self];
+    struct ifconf list = { .ifc_len = sizeof interfaces, .ifc_req = interfaces };
+    if (ioctl(g_socket, SIOCGIFCONF, &list) < 0 || list.ifc_len <= 0 ||
+        (size_t)list.ifc_len > sizeof interfaces || list.ifc_len % sizeof *interfaces) return;
+    for (size_t i = 0; i < list.ifc_len / sizeof *interfaces; ++i) {
+        struct ifreq it = interfaces[i];
+        if (it.ifr_addr.sa_family != AF_INET) continue;
+        struct sockaddr_in addr;
+        memcpy(&addr, &it.ifr_addr, sizeof addr);
+        uint32_t ip = ntohl(addr.sin_addr.s_addr);
+        g_auto.self[g_auto.local_count++] = ip;
+        if (ioctl(g_socket, SIOCGIFFLAGS, &it) < 0) continue;
+        unsigned flags = it.ifr_flags;
+        if (ioctl(g_socket, SIOCGIFNETMASK, &it) < 0 || it.ifr_netmask.sa_family != AF_INET) continue;
+        memcpy(&addr, &it.ifr_netmask, sizeof addr);
+        add_lan(ip, ntohl(addr.sin_addr.s_addr), flags);
+    }
+}
 
 bool search_matches(const uint8_t mac[6]) {
     char expected[13];
@@ -30,19 +92,29 @@ void search_end(void) {
 bool search_begin(const char *ip) {
     search_end();
     g_id[0] = 0;
+    memset(&g_auto, 0, sizeof g_auto);
     g_dest = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(9302), .sin_addr.s_addr = INADDR_BROADCAST};
     if (ip && (!vidaa_private(ip) || inet_pton(AF_INET, ip, &g_dest.sin_addr) != 1)) return false;
     g_socket = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (g_socket < 0) return false;
-    int yes = 1;
-    if (ip || !setsockopt(g_socket, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes)) {
-        for (int port = 9303; port <= 9319; ++port) {
-            struct sockaddr_in local = {.sin_family = AF_INET, .sin_port = htons(port)};
-            if (!bind(g_socket, (struct sockaddr *)&local, sizeof local)) {
-                g_attempts = 0;
-                return true;
-            }
+    if (!ip) {
+        int yes = 1;
+        local_networks();
+        g_auto.broadcast = !setsockopt(g_socket, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
+        if (!g_auto.broadcast && !g_auto.count) {
+            search_end();
+            return false;
         }
+    }
+    /* Match libchiaki: prefer 9303..9319, then ask the kernel for an available port. */
+    for (int port = 9303; ; ++port) {
+        struct sockaddr_in local = {.sin_family = AF_INET, .sin_port = htons(port <= 9319 ? port : 0)};
+        if (!bind(g_socket, (struct sockaddr *)&local, sizeof local)) {
+            g_attempts = 0;
+            g_auto.started = vidaa_time();
+            return true;
+        }
+        if (port > 9319 || errno != EADDRINUSE) break;
     }
     search_end();
     return false;
@@ -70,21 +142,57 @@ static Result classify(char *data) {
     return ps5 ? status : WAIT;
 }
 
-Result search_poll(char out[16]) {
+static bool request(uint32_t address, int flags) {
     const char packet[] = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n";
-    if (g_socket < 0) return IO_ERROR;
-    if (g_attempts < 3 && (!g_attempts || vidaa_time() - g_last >= 750)) {
-        if (sendto(g_socket, packet, sizeof packet, 0, (struct sockaddr *)&g_dest, sizeof g_dest) < 0)
-            return IO_ERROR;
+    struct sockaddr_in dest = g_dest;
+    dest.sin_addr.s_addr = htonl(address);
+    return sendto(g_socket, packet, sizeof packet, flags, (struct sockaddr *)&dest, sizeof dest) == sizeof packet;
+}
+
+static bool is_tv(uint32_t address) {
+    for (unsigned i = 0; i < g_auto.local_count; ++i)
+        if (g_auto.self[i] == address) return true;
+    return false;
+}
+
+static bool send_searches(uint32_t now) {
+    bool automatic = g_dest.sin_addr.s_addr == INADDR_BROADCAST;
+    if (g_attempts < 3 && (!g_attempts || now - g_last >= 750)) {
         ++g_attempts;
-        g_last = vidaa_time();
+        g_last = now;
+        if (!automatic) return request(ntohl(g_dest.sin_addr.s_addr), 0);
+        if (g_auto.broadcast) {
+            g_auto.broadcast_sent |= request(INADDR_BROADCAST, 0);
+            for (unsigned i = 0; i < g_auto.count; ++i)
+                g_auto.broadcast_sent |= request(g_auto.networks[i].broadcast, MSG_DONTROUTE);
+        }
+        if (!g_auto.broadcast_sent && !g_auto.count) return false;
     }
+    if (!automatic || g_auto.index >= g_auto.count ||
+        (g_auto.broadcast_sent && now - g_auto.started < DIRECT_DELAY_MS) ||
+        now - g_auto.last_batch < BATCH_MS) return true;
+    g_auto.last_batch = now;
+    for (unsigned n = 0; n < BATCH && g_auto.index < g_auto.count; ++n) {
+        Lan *lan = &g_auto.networks[g_auto.index];
+        uint32_t ip = lan->next++;
+        if (lan->next == lan->end) ++g_auto.index;
+        if (!is_tv(ip) && request(ip, MSG_DONTROUTE)) ++g_auto.sent;
+    }
+    return g_auto.broadcast_sent || g_auto.sent || g_auto.index < g_auto.count;
+}
+
+Result search_poll(char out[16]) {
+    if (g_socket < 0) return IO_ERROR;
     for (int i = 0; i < 8; ++i) {
         char data[2048], addr[16];
         struct sockaddr_in from;
         socklen_t len = sizeof from;
         ssize_t n = recvfrom(g_socket, data, sizeof data - 1, MSG_TRUNC, (struct sockaddr *)&from, &len);
-        if (n < 0) return errno == EAGAIN || errno == EINTR ? WAIT : IO_ERROR;
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+            if (g_dest.sin_addr.s_addr == INADDR_BROADCAST && errno == ECONNREFUSED) continue;
+            return IO_ERROR;
+        }
         if (!n || (size_t)n >= sizeof data || from.sin_port != g_dest.sin_port ||
             (g_dest.sin_addr.s_addr != INADDR_BROADCAST && from.sin_addr.s_addr != g_dest.sin_addr.s_addr) ||
             !inet_ntop(AF_INET, &from.sin_addr, addr, sizeof addr) || !vidaa_private(addr)) continue;
@@ -97,5 +205,5 @@ Result search_poll(char out[16]) {
             return r;
         }
     }
-    return WAIT;
+    return send_searches(vidaa_time()) ? WAIT : IO_ERROR;
 }

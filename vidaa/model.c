@@ -97,6 +97,8 @@ static void home(Model *m, VidaaKey key) {
     }
     switch (m->focus) {
         case 0:
+            memset(&m->target, 0, sizeof m->target);
+            m->searched = 0;
             if (search_begin(NULL)) page(m, SCANNING, HINT);
             else m->notice = NETWORK;
             break;
@@ -184,11 +186,16 @@ void vidaa_tick(Model *m) {
         }
     } else if (m->page == SCANNING) {
         Result r = search_poll(m->target.ip);
-        if (r == WAIT && elapsed < 3200) return;
+        unsigned sent = search_direct_count();
+        if (sent && (!m->searched || sent / 32 != m->searched / 32)) m->redraw = true;
+        m->searched = sent;
+        /* Keep a standby address, but prefer a ready console if one answers later. */
+        if ((r == WAIT || r == STANDBY) && elapsed < 4800) return;
         search_end();
         if (r == READY) page(m, ACCOUNT, FOUND);
+        else if (*m->target.ip) page(m, ACCOUNT, ASLEEP);
         else {
-            page(m, HOME, r == IO_ERROR ? NETWORK : r == STANDBY ? ASLEEP : NO_REPLY);
+            page(m, HOME, r == IO_ERROR ? NETWORK : NO_REPLY);
             m->focus = 1;
         }
     } else if (m->page == LINKING || m->page == CONNECTING || m->page == LOGIN || m->page == PLAYING) {
