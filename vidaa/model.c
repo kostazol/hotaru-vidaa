@@ -144,8 +144,7 @@ void vidaa_key(Model *m, VidaaKey key) {
             if (removed || !getenv("HOTARU_DATA_DIR")) m->settings = empty;
             page(m, HOME, removed ? CLEARED : CANNOT_SAVE);
         }
-    } else if (m->page == ADDRESS || m->page == ACCOUNT || m->page == PIN || m->page == LOGIN)
-        keyboard(m, key);
+    } else if (vidaa_editing(m->page)) keyboard(m, key);
 }
 
 void vidaa_tick(Model *m) {

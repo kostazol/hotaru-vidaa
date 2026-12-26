@@ -40,15 +40,19 @@ static int run(void) {
     bool started = false, focus = true;
     while (!g_stop && !lifecycle_destroyed() && !m.quit) {
         if (lifecycle_focused()) {
-            if (!focus) m.redraw = true;
+            if (!focus) {
+                display_reset_input();
+                m.redraw = true;
+            }
             focus = true;
             VidaaPad pad;
             bool playing = m.page == PLAYING;
             VidaaKey key = pad_poll(playing, &pad);
             if (playing) remote_pad(&pad);
-            vidaa_key(&m, key);
+            display_input(&m, key);
         } else if (focus) {
             focus = false;
+            display_reset_input();
             remote_pad(&(VidaaPad){0});
             pad_close();
         }

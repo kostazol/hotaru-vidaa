@@ -32,7 +32,7 @@ python3 -B vidaa/hotaru.py report
 | `src/media/feeder.[ch]` | В порте заголовок очереди подключает только `hotaru_queue.c`. Заголовок `compat/SDL.h` доступен только при компиляции `feeder.c`. | `test_hotaru_queue.c` проверяет копирование, порядок, метки времени, переполнение, остановку и повторный запуск. |
 | `chiaki-ng`, сборка библиотек | `deps.sh`, `deps.lock`, совместимость timed join, `remote.c`, лицензии | Сверь вложенные gitlink, заново собери библиотеки, проверь ABI, `test_remote.c` и коды кнопок в `test_pad.c`. |
 | `src/chiaki/*`, `src/app.*` | `remote.c` переводит события в `remote.h`, `search.c` отвечает за поиск, `model.c` за действия пользователя. | `test_remote.c`, `test_model.c`, повторное соединение, отмена, ошибки PIN и другой host-id. |
-| `src/input/*` | `pad.c`, состояние `VidaaPad` и отправка в `remote.c` | `test_pad.c`, отключение контроллера. Коды evdev LG требуют проверки на VIDAA. |
+| `src/input/*` | `pad.c`, состояние `VidaaPad`, отправка в `remote.c` и ввод цифр через окно DirectFB в `display.c` | `test_pad.c` и `test_display.c`. Проверь отключение контроллера, повторы цифр, совпадающие события окна и evdev, возврат фокуса. Коды evdev LG требуют проверки на VIDAA. |
 | `src/media/ndl*`, `pacer*` | Логику времени анализируй отдельно от вызовов LG. Выводом VIDAA владеет `media.c`. | `test_media.c`, `test_hotaru_queue.c`, позднее проверка звука и видео на ТВ. |
 | `src/config/*`, `src/ui/*` | `settings.c`, `model.c`, `draw.c` | `test_model.c` и `test_draw.c`. Сохрани HT01, язык и привязку. Проверь пульт, RU/EN, 720p и 1080p. |
 | `src/main.c`, `src/platform/*` | `main.c`, `lifecycle.cpp`, `display.c` | `test_lifecycle.cpp`, `test_display.c`, возврат фокуса и корректный выход. |

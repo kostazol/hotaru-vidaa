@@ -12,6 +12,10 @@ typedef struct {
 } Profile;
 
 typedef enum { HOME, SCANNING, ADDRESS, ACCOUNT, PIN, LINKING, CONNECTING, PLAYING, LOGIN, VERIFYING, FORGET } Page;
+static inline bool vidaa_editing(Page page) {
+    return page == ADDRESS || page == ACCOUNT || page == PIN || page == LOGIN;
+}
+
 typedef enum { HINT, NO_REPLY, ASLEEP, NETWORK, INVALID, FAILED, LINKED, OFFLINE, NO_VIDEO, NO_STORE,
                NO_DECODER, TRY_PIN, LINK_TEMP, CLEARED, FOUND, CANNOT_SAVE, AWAKE, WRONG_HOST, CHECK_PAIR, WOKE } Notice;
 
