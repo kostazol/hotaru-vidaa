@@ -284,8 +284,15 @@ static void identity_test(Model *m) {
 static void manual_search_test(void) {
     Model m = { 0 };
     choose(&m, 1);
-    type(&m, HOST);
-    choose(&m, 12);
+    /* A remote with digits and OK needs no dedicated dot button. */
+    for (const char *s = HOST; *s; ++s) {
+        if (*s == '.') {
+            assert(m.focus == 9);
+            vidaa_key(&m, VIDAA_OK);
+        } else vidaa_key(&m, (VidaaKey)(VIDAA_0 + *s - '0'));
+    }
+    assert(!strcmp(m.digits, HOST) && m.focus == 12);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == ACCOUNT && m.checking);
     type(&m, "25");
     check_unicast(&m, READY_5 HOST_ID);
@@ -300,11 +307,27 @@ static void manual_search_test(void) {
     check_unicast(&m, NULL);
     assert(m.page == ACCOUNT && !m.checking);
     type(&m, "258");
-    choose(&m, 12);
+    assert(m.focus == 12);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == PIN);
 }
 
 static void input_test(void) {
+    Model m = {.page = ADDRESS};
+    type(&m, "172");
+    vidaa_key(&m, VIDAA_OK);
+    type(&m, "17");
+    vidaa_key(&m, VIDAA_OK);
+    type(&m, "0");
+    vidaa_key(&m, VIDAA_OK);
+    type(&m, "100");
+    assert(m.focus == 12 && !strcmp(m.digits, "172.17.0.100"));
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_OK);
+    assert(!strcmp(m.digits, "172.17.0.10"));
+    vidaa_key(&m, VIDAA_7);
+    assert(m.focus == 12 && !strcmp(m.digits, "172.17.0.107"));
+
     uint8_t account[8];
     assert(vidaa_private("10.1.2.3") && vidaa_private("172.16.0.1") && vidaa_private("172.31.1.1") && vidaa_private("192.168.9.9"));
     assert(!vidaa_private("172.15.0.1") && !vidaa_private("172.32.0.1") && !vidaa_private("127.0.0.1"));

@@ -31,6 +31,12 @@ int main(int argc, char **argv) {
                 }
                 if (argc > 1 && p == HOME) dump(en ? "home-en" : "home-ru", pixels, w, h);
                 if (argc > 1 && p == ACCOUNT) dump(en ? "id-en" : "id-ru", pixels, w, h);
+                if (argc > 1 && p == ADDRESS) {
+                    strcpy(m.digits, "192.0");
+                    m.focus = 9;
+                    vidaa_draw(&m, pixels, w, h);
+                    dump(en ? "address-en" : "address-ru", pixels, w, h);
+                }
                 if (p == ADDRESS || p == ACCOUNT || p == PIN || p == LOGIN) {
                     for (int i = 0; i <= 12; ++i) {
                         m.focus = i;

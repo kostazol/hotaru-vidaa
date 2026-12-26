@@ -163,6 +163,9 @@ static void form(const Model *m, bool english) {
     text(100, 406, 578, TITLE, n ? INK : MUTED, !n ? placeholder : address || account ? m->digits : masked, false);
     if (m->notice != HINT)
         text(80, 488, 644, BODY, m->notice == FOUND ? FOCUS : AMBER, notes[m->notice][english], false);
+    else if (address)
+        text(80, 488, 644, BODY, MUTED,
+             TR("Цифры на пульте, OK после каждой группы.", "Use remote digits and press OK after each group."), false);
     if (m->target.ip[0] && !address) text(80, 552, 615, LABEL, FOCUS, m->target.ip, false);
     for (int i = 0; i < 12; ++i) {
         char digit[2] = {"123456789.0X"[i],0};

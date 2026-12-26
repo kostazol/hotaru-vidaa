@@ -104,7 +104,8 @@ def package_entries(root, app):
 
     start = {
         "Type": "nativeType", "IsNetworkRequired": True, "RegisterName": app["register"],
-        "KeySet": ["0xf000", "0xf001", "0xf002", "0xf003", "0xf00b", "0xf048"],
+        "KeySet": ["0xf000", "0xf001", "0xf002", "0xf003", "0xf00b", "0xf048",
+                   *(hex(ord(digit)) for digit in "0123456789")],
     }
     manifest = {
         "PackageName": pkg, "AppId": app["id"], "Version": app["version"], "Name": app["name"],

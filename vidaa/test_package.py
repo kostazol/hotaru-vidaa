@@ -121,7 +121,8 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(portal["Runtime"], "Native")
         self.assertEqual(portal["StartCfg"]["Type"], "nativeType")
         self.assertEqual(portal["StartCfg"]["RegisterName"], self.app["register"])
-        self.assertEqual(len(portal["StartCfg"]["KeySet"]), 6)
+        navigation = ["0xf000", "0xf001", "0xf002", "0xf003", "0xf00b", "0xf048"]
+        self.assertEqual(portal["StartCfg"]["KeySet"], navigation + [f"0x3{i}" for i in range(10)])
         script = files[self.base + "/" + config["Main"]]
         self.assertEqual(script.mode, 0o755)
         self.assertTrue(script.data.startswith(b"#!/bin/sh\n"))

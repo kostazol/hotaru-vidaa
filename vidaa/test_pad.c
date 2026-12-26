@@ -49,7 +49,7 @@ SAME(TOUCH, TOUCHPAD);
 SAME(PS, PS);
 
 #define SET(bits, code) ((bits)[(code) / 8] |= 1u << ((code) % 8))
-enum { REMOTE = 1, KEYBOARD, SENSORS, GAME, RECONNECTED = 14 };
+enum { REMOTE = 1, KEYBOARD, SENSORS, GAME, DIGITS, NUMPAD, RECONNECTED = 14 };
 static struct {
     bool present, opened;
     unsigned char keys[(KEY_CNT + 7) / 8], axes[(ABS_CNT + 7) / 8];
@@ -174,6 +174,49 @@ static void remote_test(void) {
     neutral();
 }
 
+static void digits_test(void) {
+    const unsigned keypad[] = { KEY_KP0, KEY_KP1, KEY_KP2, KEY_KP3, KEY_KP4,
+                                KEY_KP5, KEY_KP6, KEY_KP7, KEY_KP8, KEY_KP9 };
+    for (unsigned i = 0; i < 10; ++i) {
+        unsigned codes[] = { i ? KEY_1 + i - 1 : KEY_0, KEY_NUMERIC_0 + i, keypad[i] };
+        for (int j = 0; j < 3; ++j) {
+            emit(REMOTE, EV_KEY, codes[j], 1);
+            emit(REMOTE, EV_KEY, codes[j], 2);
+            emit(REMOTE, EV_KEY, codes[j], 0);
+            assert(pad_poll(false, &state) == VIDAA_0 + i);
+            assert(pad_poll(false, &state) == VIDAA_NONE);
+        }
+    }
+    emit(REMOTE, EV_KEY, KEY_KPMINUS, 1);
+    emit(REMOTE, EV_KEY, KEY_KPPLUS, 1);
+    emit(REMOTE, EV_KEY, KEY_KPENTER, 1);
+    emit(REMOTE, EV_KEY, KEY_SELECT, 1);
+    assert(pad_poll(false, &state) == VIDAA_OK);
+    assert(pad_poll(false, &state) == VIDAA_OK);
+
+    /* A remote can expose its number keys separately from the navigation cluster. */
+    nodes[NUMPAD].present = true;
+    for (unsigned i = 0; i < 10; ++i) SET(nodes[NUMPAD].keys, keypad[i]);
+    nodes[DIGITS] = nodes[NUMPAD];
+    SET(nodes[DIGITS].keys, KEY_CHANNELUP);
+    SET(nodes[DIGITS].keys, KEY_CHANNELDOWN);
+    nodes[KEYBOARD] = nodes[DIGITS];
+    SET(nodes[KEYBOARD].keys, KEY_Q);
+    seconds++;
+    emit(DIGITS, EV_KEY, KEY_BACK, 1);
+    emit(DIGITS, EV_KEY, KEY_KP0, 1);
+    emit(DIGITS, EV_KEY, KEY_KP0, 0);
+    emit(DIGITS, EV_KEY, KEY_KP0, 1);
+    assert(pad_poll(false, &state) == VIDAA_0);
+    assert(nodes[DIGITS].opened && !nodes[NUMPAD].opened && !nodes[KEYBOARD].opened);
+    assert(pad_poll(false, &state) == VIDAA_0);
+    emit(DIGITS, EV_KEY, KEY_KP7, 1);
+    emit(REMOTE, EV_KEY, KEY_KP3, 1);
+    assert(pad_poll(true, &state) == VIDAA_NONE);
+    assert(pad_poll(false, &state) == VIDAA_NONE);
+    neutral();
+}
+
 static void standard_test(void) {
     attach(GAME, false);
     emit(GAME, EV_KEY, BTN_SOUTH, 1);
@@ -229,11 +272,12 @@ static void raw_test(void) {
 
 int main(void) {
     remote_test();
+    digits_test();
     standard_test();
     raw_test();
     pad_close();
     pad_close();
     for (int i = 0; i < NODE_LIMIT; i++) assert(!nodes[i].opened);
-    puts("PASS: synthetic evdev remote, keyboard exclusion, standard and raw HID gamepads, hotplug and neutral reset");
+    puts("PASS: evdev remote, three digit layouts, split remote, keyboard exclusion, gamepads and hotplug");
     return 0;
 }

@@ -58,6 +58,12 @@ static void type_digit(Model *m, char ch) {
 static void keyboard(Model *m, VidaaKey key) {
     if (key >= VIDAA_0 && key <= VIDAA_9) {
         type_digit(m, '0' + key - VIDAA_0);
+        /* Physical digit buttons leave OK free for separators and confirmation. */
+        if (m->page == ADDRESS) {
+            unsigned dots = 0;
+            for (const char *p = m->digits; *p; ++p) dots += *p == '.';
+            m->focus = dots < 3 && strlen(m->digits) < 15 ? 9 : 12;
+        } else if (m->page == ACCOUNT) m->focus = 12;
         return;
     }
     int f = m->focus;

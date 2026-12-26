@@ -26,7 +26,7 @@ enum {
 
 typedef struct {
     int fd;
-    bool active, gamepad;
+    bool active, gamepad, digits_only;
 } Device;
 
 typedef struct {
@@ -51,16 +51,33 @@ void pad_close(void) {
     g_next_scan = 0;
 }
 
+/* Linux keypad codes are not contiguous. These codes are independent of VIDAA KeySet tokens. */
+static const unsigned digit_codes[][10] = {
+    { KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9 },
+    { KEY_NUMERIC_0, KEY_NUMERIC_1, KEY_NUMERIC_2, KEY_NUMERIC_3, KEY_NUMERIC_4,
+      KEY_NUMERIC_5, KEY_NUMERIC_6, KEY_NUMERIC_7, KEY_NUMERIC_8, KEY_NUMERIC_9 },
+    { KEY_KP0, KEY_KP1, KEY_KP2, KEY_KP3, KEY_KP4, KEY_KP5, KEY_KP6, KEY_KP7, KEY_KP8, KEY_KP9 }
+};
+
+static bool remote_digits(const unsigned char *keys) {
+    if (!HAS(keys, KEY_TV) && !(HAS(keys, KEY_CHANNELUP) && HAS(keys, KEY_CHANNELDOWN))) return false;
+    for (size_t row = 0; row < sizeof(digit_codes) / sizeof(*digit_codes); ++row) {
+        int i = 0;
+        while (i < 10 && HAS(keys, digit_codes[row][i])) ++i;
+        if (i == 10) return true;
+    }
+    return false;
+}
+
 static VidaaKey remote_key(unsigned code) {
-    if (code >= KEY_1 && code <= KEY_9) return (VidaaKey)(VIDAA_1 + code - KEY_1);
-    if (code >= KEY_NUMERIC_0 && code <= KEY_NUMERIC_9) return (VidaaKey)(VIDAA_0 + code - KEY_NUMERIC_0);
     switch (code) {
-        case KEY_0: return VIDAA_0;
         case KEY_UP: return VIDAA_UP;
         case KEY_DOWN: return VIDAA_DOWN;
         case KEY_LEFT: return VIDAA_LEFT;
         case KEY_RIGHT: return VIDAA_RIGHT;
         case KEY_ENTER:
+        case KEY_KPENTER:
+        case KEY_SELECT:
         case KEY_OK: return VIDAA_OK;
         case KEY_BACK:
         case KEY_ESC:
@@ -68,8 +85,12 @@ static VidaaKey remote_key(unsigned code) {
         case KEY_HOME:
         case KEY_HOMEPAGE:
         case KEY_EXIT: return VIDAA_HOME;
-        default: return VIDAA_NONE;
+        default: break;
     }
+    for (size_t row = 0; row < sizeof(digit_codes) / sizeof(*digit_codes); ++row)
+        for (int i = 0; i < 10; ++i)
+            if (code == digit_codes[row][i]) return (VidaaKey)(VIDAA_0 + i);
+    return VIDAA_NONE;
 }
 
 static VidaaKey button(unsigned code, int value) {
@@ -151,11 +172,11 @@ static bool identify(Device *dev, int fd) {
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) < 0) return false;
     /* Never read an event from a keyboard, including a composite keyboard/gamepad node. */
     if (HAS(keys, KEY_A) || HAS(keys, KEY_Q) || HAS(keys, KEY_Z)) return false;
-    bool remote = HAS(keys, KEY_UP) && HAS(keys, KEY_DOWN) && HAS(keys, KEY_LEFT) && HAS(keys, KEY_RIGHT) &&
-                  (HAS(keys, KEY_ENTER) || HAS(keys, KEY_OK));
+    bool remote = HAS(keys, KEY_UP) && HAS(keys, KEY_DOWN) &&
+                  (HAS(keys, KEY_ENTER) || HAS(keys, KEY_OK) || HAS(keys, KEY_SELECT) || HAS(keys, KEY_KPENTER));
     bool pad = HAS(keys, BTN_SOUTH) && HAS(keys, BTN_EAST) &&
                ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(axes)), axes) >= 0 && HAS(axes, ABS_X) && HAS(axes, ABS_Y);
-    if (!pad && !remote) return false;
+    if (!pad && !remote && !remote_digits(keys)) return false;
     if (pad) {
         if (g_pad.attached) return false;
         g_pad.attached = true;
@@ -164,7 +185,7 @@ static bool identify(Device *dev, int fd) {
             if (HAS(axes, i) && ioctl(fd, EVIOCGABS(i), &g_pad.axes[i]) == 0) axis(i, g_pad.axes[i].value);
         }
     }
-    *dev = (Device){ .fd = fd, .active = true, .gamepad = pad };
+    *dev = (Device){ .fd = fd, .active = true, .gamepad = pad, .digits_only = !pad && !remote };
     return true;
 }
 
@@ -207,6 +228,7 @@ static VidaaKey drain(Device *dev, bool streaming) {
                 if (!streaming && result == VIDAA_NONE) result = key;
             } else if (e.type == EV_KEY) {
                 VidaaKey key = remote_key(e.code);
+                if (dev->digits_only && (key < VIDAA_0 || key > VIDAA_9)) continue;
                 if (streaming && key != VIDAA_BACK && key != VIDAA_HOME) continue;
                 if (key && (e.value == 1 || (e.value == 2 && key >= VIDAA_UP && key <= VIDAA_RIGHT))) return key;
             }
