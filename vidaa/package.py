@@ -106,12 +106,15 @@ def package_entries(root, app):
         "Type": "nativeType", "IsNetworkRequired": True, "RegisterName": app["register"],
         "KeySet": ["0xf000", "0xf001", "0xf002", "0xf003", "0xf00b", "0xf048"],
     }
-    # This profile requests no privileged application level.
-    config = json_bytes({
+    manifest = {
         "PackageName": pkg, "AppId": app["id"], "Version": app["version"], "Name": app["name"],
         "Main": START, "Packaged": True, "Format": 3, "ConfigVersion": 3,
         "Portals": [{"Id": "main", "Runtime": "Native", "StartCfg": start}],
-    })
+    }
+    # The operator assigned this native profile to this package and AppId together.
+    if (pkg, app["id"]) == ("tv.kraster.hotaru", "99010404"):
+        manifest["Permissions"] = {"AccessControl": {"Required": [], "AppLevel": "system_core"}}
+    config = json_bytes(manifest)
     base = f"APPS/pkgs/{pkg}"
     files = {
         base: Entry(None, 0o755),

@@ -60,6 +60,27 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(package.launcher(app["package"]).splitlines()[-1],
                          b"exec /APPS/pkgs/tv.kraster.hotaru/hotaru")
 
+    def test_hotaru_access_control_in_both_installed_configs(self):
+        app = package.read_app(package.ROOT)
+        binary = self.elf.replace(b"1.2.3", app["version"].encode()).replace(b"ExampleHotaru", app["register"].encode())
+        (self.inputs / "hotaru").write_bytes(binary)
+        control, files = package.package_entries(self.root, app)
+        local = files["APPS/pkgs/tv.kraster.hotaru/appconfig.json"]
+        central = files["APPS/pkgs/appconfigs/99010404_config.json"]
+        self.assertEqual((local.mode, local.owner), (0o644, 0))
+        self.assertEqual(central, package.Entry(local.data, 0o751, 314))
+        self.assertEqual(json.loads(local.data).get("Permissions"),
+                         {"AccessControl": {"Required": [], "AppLevel": "system_core"}})
+        package.verify(package.build(control, files), control, files)
+
+    def test_profile_does_not_follow_a_different_identity(self):
+        for field in ("package", "id"):
+            with self.subTest(field=field):
+                app = {**self.app, field: package.read_app(package.ROOT)[field]}
+                _, files = package.package_entries(self.root, app)
+                config = files[f"APPS/pkgs/{app['package']}/appconfig.json"]
+                self.assertNotIn("Permissions", json.loads(config.data))
+
     def test_build_reproducible_with_licenses(self):
         (self.inputs / "private.key").write_text("never include")
         validator = os.getenv("VIDAA_TEST_VALIDATOR")
