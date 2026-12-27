@@ -54,6 +54,7 @@ static int run(void) {
             VidaaPad pad;
             bool playing = m.page == PLAYING;
             VidaaKey key = pad_poll(playing, &pad);
+            pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             if (playing) remote_pad(&pad);
             display_input(&m, key);
         } else if (focus) {

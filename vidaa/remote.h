@@ -1,6 +1,7 @@
 /* VIDAA session boundary. Only remote.c translates libchiaki events to these results. */
 #pragma once
 #include "pad.h"
+#include "quality.h"
 
 typedef struct {
     char ip[16];
@@ -15,6 +16,8 @@ typedef enum {
 typedef struct {
     bool attempted, software, busy;
     uint32_t samples, errors, audio;
+    unsigned height, fps, mbps, delay;
+    uint32_t received, lost, repaired, queue_drops, queue_peak, gap_ms, push_ms, shown, paced_restarts;
     int quit;
     char hardware[27], failure[20];
 } VideoStatus;
@@ -29,7 +32,7 @@ void search_end(void);
 bool remote_init(void);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
-Result remote_connect(const Pair *pair);
+Result remote_connect(const Pair *pair, VideoQuality quality);
 /* UI-thread snapshot. The last session's diagnostics survive remote_stop. */
 VideoStatus remote_video_status(void);
 Result remote_poll(Pair *target);

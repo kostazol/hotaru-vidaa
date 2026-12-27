@@ -147,15 +147,19 @@ static void home(const Model *m, bool english) {
     }
     if (paired && m->notice == ASLEEP) status = TR("PS5 в режиме покоя. Разбудите консоль.", "Your PS5 is in rest mode. Select Wake PS5.");
     text(80, 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
-    int total = paired ? 6 : 4;
+    int total = paired ? 7 : 5;
     for (int i = 0; i < total; i++) {
-        int h = paired ? 46 : 61;
-        const char *label = i == total-1 ? TR("Диагностика (QR)", "Diagnostics (QR)") : controls[i];
-        button(82, 275+i*(h+(paired ? 10 : 16)), 480, h, i == m->focus, label);
+        int h = paired ? 39 : 52;
+        const char *label = i == total-1 ? TR("Диагностика (QR)", "Diagnostics (QR)") :
+            i == total-2 ? TR("Качество игры", "Stream settings") : controls[i];
+        button(82, 275+i*(h+(paired ? 9 : 14)), 480, h, i == m->focus, label);
     }
-    const char *mode = m->video.software ?
-        TR("Резервный режим   /   540p   /   30 кадров/с", "Software fallback   /   540p   /   30 fps") :
-        TR("Локальная сеть   /   720p   /   60 кадров/с", "Local network   /   720p   /   60 fps");
+    char mode[100];
+    snprintf(mode, sizeof mode, "%s  /  %up%u  /  %u Mbps",
+        m->video.attempted ? (m->video.software ? "CPU" : "MI") : TR("Профиль", "Profile"),
+        m->video.attempted && m->video.height ? m->video.height : quality_height(m->settings.quality),
+        m->video.attempted && m->video.fps ? m->video.fps : quality_fps(m->settings.quality),
+        m->video.attempted && m->video.mbps ? m->video.mbps : quality_mbps(m->settings.quality));
     text(647, 562, 540, BODY, MUTED, mode, true);
     if (m->storage_code) {
         snprintf(summary, sizeof summary, TR("Ошибка хранения %d", "Storage error %d"), m->storage_code);
@@ -164,6 +168,29 @@ static void home(const Model *m, bool english) {
         const char *why = *m->video.failure ? m->video.failure : m->video.hardware;
         text(647, 597, 540, BODY, AMBER, why, true);
     }
+}
+
+static void quality_screen(const Model *m, bool english) {
+    VideoQuality q = m->draft_quality;
+    const char *labels[] = {TR("Разрешение", "Resolution"), TR("Частота кадров", "Frame rate"),
+                            TR("Битрейт", "Bitrate"), TR("Сглаживание", "Smooth playback")};
+    char values[4][48];
+    snprintf(values[0], sizeof values[0], "%up", quality_height(q));
+    snprintf(values[1], sizeof values[1], "%u fps", quality_fps(q));
+    snprintf(values[2], sizeof values[2], "%u Mbps", quality_mbps(q));
+    if (quality_delay(q)) snprintf(values[3], sizeof values[3], "%u ms", quality_delay(q));
+    else snprintf(values[3], sizeof values[3], "%s", TR("Выкл.", "Off"));
+    text(80, 175, 1120, TITLE, INK, TR("Качество игры", "Stream settings"), false);
+    for (int i=0; i<4; ++i) {
+        int y = 207 + i*77;
+        text(90, y+41, 490, LABEL, INK, labels[i], false);
+        char choice[80];
+        snprintf(choice, sizeof choice, "<   %.47s   >", values[i]);
+        button(615, y, 560, 62, m->focus == i, choice);
+    }
+    button(615, 523, 560, 64, m->focus == 4, TR("Сохранить", "Save"));
+    text(90, 548, 510, BODY, MUTED, TR("Сглаживание добавляет задержку.", "Smoothing adds input latency."), false);
+    text(90, 577, 510, BODY, MUTED, TR("Выбирайте для своей сети.", "Choose for your network."), false);
 }
 
 static void form(const Model *m, bool english) {
@@ -284,13 +311,13 @@ static void diagnostics(const Model *m, bool english) {
     text(80, 177, 635, TITLE, INK, github ? TR("Черновик GitHub Issue", "GitHub issue draft") :
          TR("Диагностика", "Diagnostics"), false);
     const char *p = m->report;
-    for (int i = 0; i < 9 && *p; ++i) {
+    for (int i = 0; i < 11 && *p; ++i) {
         char line[80];
         size_t n = strcspn(p, "\n");
         if (n >= sizeof line) break;
         memcpy(line, p, n);
         line[n] = 0;
-        text(80, 215 + 28*i, 640, BODY, i < 4 ? FOCUS : INK, line, false);
+        text(80, 210 + 24*i, 640, BODY, i < 6 ? FOCUS : INK, line, false);
         p += n;
         if (*p) ++p;
     }
@@ -365,6 +392,7 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
          m->logging == LOG_ACTIVE ? FOCUS : MUTED, label, true);
     box(80, 110, 1120, 2, 0, TILE);
     if (m->page == HOME) home(m, english);
+    else if (m->page == QUALITY) quality_screen(m, english);
     else if (m->page == DIAGNOSTICS) diagnostics(m, english);
     else if (entry) account_entry(m, english);
     else if (qr) account_qr(m, english);

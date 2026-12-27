@@ -322,19 +322,19 @@ static void *fake_symbol(void *library, const char *symbol) {
 
 static void open_errors(void) {
     g_test.denied = true;
-    assert(!media_open() && !strcmp(media_error(), "binder 13"));
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "binder 13"));
     g_test.denied = false;
     g_test.no_lib = true;
-    assert(!media_open() && !strcmp(media_error(), "libmi"));
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "libmi"));
     g_test.no_lib = false;
     g_test.no_client = true;
-    assert(!media_open() && !strcmp(media_error(), "libmi_client"));
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "libmi_client"));
     g_test.no_client = false;
     g_test.no_resume = true;
-    assert(!media_open() && g_test.init == 0 && !strcmp(media_error(), "MI_MM_Resume"));
+    assert(!media_open(1280,720,60) && g_test.init == 0 && !strcmp(media_error(), "MI_MM_Resume"));
     g_test.no_resume = false;
     g_test.busy = true;
-    assert(!media_open() && !g_test.closed && g_test.deinit == 1);
+    assert(!media_open(1280,720,60) && !g_test.closed && g_test.deinit == 1);
     assert(media_busy() && !strcmp(media_error(), "MM_Open 9"));
     assert(media_open_audio() && media_open_audio() && media_audio(g_samples, 4));
     media_close();
@@ -342,12 +342,12 @@ static void open_errors(void) {
     assert(media_busy() && !strcmp(media_error(), "MM_Open 9"));
     g_test.busy = false;
     g_test.subscription_failure = true;
-    assert(!media_open() && !g_test.unsubscribed && g_test.closed == 1);
+    assert(!media_open(1280,720,60) && !g_test.unsubscribed && g_test.closed == 1);
     assert(!media_busy() && !strcmp(media_error(), "MM_Callback 3"));
     g_test.subscription_failure = false;
     g_test.display_owned = true;
     g_test.start_failure = true;
-    assert(!media_open() && !g_test.stopped && g_test.display_closed == 1);
+    assert(!media_open(1280,720,60) && !g_test.stopped && g_test.display_closed == 1);
     media_close();
     assert(g_test.unsubscribed == 1 && g_test.closed == 2 && g_test.deinit == 3);
     assert(!strcmp(media_error(), "MM_Start 3") && g_test.route_close == 1);
@@ -356,45 +356,45 @@ static void open_errors(void) {
 static void stage_errors(void) {
     memset(&g_test, 0, sizeof(g_test));
     g_test.sys_rc = 4;
-    assert(!media_open() && !strcmp(media_error(), "SYS_Init 4") && !g_test.init);
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "SYS_Init 4") && !g_test.init);
     g_test.sys_rc = 0;
     g_test.mm_rc = 5;
-    assert(!media_open() && !strcmp(media_error(), "MM_Init 5") && !g_test.deinit);
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "MM_Init 5") && !g_test.deinit);
     g_test.mm_rc = 0;
     g_test.open_rc = UINT32_MAX;
-    assert(!media_open() && !strcmp(media_error(), "MM_Open 4294967295") && !media_busy());
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "MM_Open 4294967295") && !media_busy());
     g_test.open_rc = 0;
     g_test.invalid_decoder = true;
-    assert(!media_open() && !strcmp(media_error(), "MM_Open null") && !g_test.closed);
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "MM_Open null") && !g_test.closed);
     g_test.invalid_decoder = false;
     g_test.display_failure = g_test.display_owned = true;
-    assert(!media_open() && !strcmp(media_error(), "DISP_Open 9") && !media_busy() && !g_test.display_closed);
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "DISP_Open 9") && !media_busy() && !g_test.display_closed);
     g_test.display_failure = false;
     g_test.format_failure = true;
-    assert(!media_open() && !strcmp(media_error(), "MM_Format 7") && !g_test.started && !g_test.hints);
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "MM_Format 7") && !g_test.started && !g_test.hints);
     assert(g_test.route_close == 1 && g_test.display_closed == 1);
     g_test.format_failure = false;
     g_test.error_at_start = true;
-    assert(!media_open() && !strcmp(media_error(), "MM_Event 2") && g_test.stopped == 1);
+    assert(!media_open(1280,720,60) && !strcmp(media_error(), "MM_Event 2") && g_test.stopped == 1);
     assert(g_test.route_close == 2 && g_test.display_closed == 2);
 }
 
 static void optional_features(void) {
     memset(&g_test, 0, sizeof(g_test));
     g_test.hint_failure = true;
-    assert(media_open() && !media_error()[0] && g_test.hints == 2 && g_test.route_open && g_test.fits);
+    assert(media_open(1280,720,60) && !media_error()[0] && g_test.hints == 2 && g_test.route_open && g_test.fits);
     media_close();
     assert(g_test.route_close == 1 && !media_error()[0]);
     g_test.route_failure = true;
-    assert(media_open() && !media_error()[0] && !media_busy());
+    assert(media_open(1280,720,60) && !media_error()[0] && !media_busy());
     media_close();
     assert(g_test.route_open == 2 && g_test.route_close == 1);
     g_test.route_init_failure = true;
-    assert(media_open() && !media_error()[0]);
+    assert(media_open(1280,720,60) && !media_error()[0]);
     media_close();
     assert(g_test.route_open == 2 && g_test.route_close == 1);
     g_test.no_helpers = true;
-    assert(media_open() && !media_error()[0]);
+    assert(media_open(1280,720,60) && !media_error()[0]);
     media_close();
     assert(g_test.caps == 3 && g_test.route_init == 3 && g_test.aspect == 3 && g_test.fits == 3);
 }
@@ -402,7 +402,7 @@ static void optional_features(void) {
 static void playback(void) {
     memset(&g_test, 0, sizeof(g_test));
     assert(!media_audio(g_samples, 4) && !media_video(g_unit, sizeof(g_unit), 0));
-    assert(media_open() && !media_open() && g_test.notify);
+    assert(media_open(1280,720,60) && !media_open(1280,720,60) && g_test.notify);
     assert(!media_video(NULL, 4, 0) && !media_video(g_unit, 4, 0));
     assert(!strcmp(media_error(), "Annex B"));
     assert(media_video(g_unit, sizeof(g_unit), UINT32_MAX - 5) && g_test.pts == 0);
@@ -440,14 +440,14 @@ static void playback(void) {
 static void faults(void) {
     memset(&g_test, 0, sizeof(g_test));
     g_test.no_audio = true;
-    assert(media_open() && !media_audio(g_samples, 4));
+    assert(media_open(1280,720,60) && !media_audio(g_samples, 4));
     assert(media_video(g_unit, sizeof(g_unit), 10));
     assert(!media_video(g_unit, sizeof(g_unit), 3010));
     media_close();
     assert(!strcmp(media_error(), "FRAME_READY timeout"));
     g_test.no_audio = false;
     g_test.bad_pcm = g_test.resume_failure = true;
-    assert(media_open() && !media_audio(g_samples, 4) && g_test.pcm_close == 1);
+    assert(media_open(1280,720,60) && !media_audio(g_samples, 4) && g_test.pcm_close == 1);
     assert(media_video(g_unit, sizeof(g_unit), 10));
     g_test.notify(DECODER, MI_FRAME_READY, NULL, NULL);
     assert(!media_video(g_unit, sizeof(g_unit), 26));
@@ -457,14 +457,14 @@ static void faults(void) {
     assert(!strcmp(media_error(), "MM_Resume 3"));
     g_test.resume_failure = false;
     g_test.show_failure = true;
-    assert(media_open() && !media_error()[0]);
+    assert(media_open(1280,720,60) && !media_error()[0]);
     assert(media_video(g_unit, sizeof(g_unit), 10));
     g_test.notify(DECODER, MI_FRAME_READY, NULL, NULL);
     assert(!media_video(g_unit, sizeof(g_unit), 26));
     media_close();
     assert(!strcmp(media_error(), "DISP_UnMute 3") && g_test.resumed == 1);
     g_test.show_failure = false;
-    assert(media_open());
+    assert(media_open(1280,720,60));
     g_test.notify(DECODER, MI_STOPPED, NULL, NULL);
     media_close();
     assert(!strcmp(media_error(), "MM_Event 0"));

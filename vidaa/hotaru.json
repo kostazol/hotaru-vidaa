@@ -7,6 +7,8 @@
     "LICENSES/qrcodegen.txt": "a7c67967fb36a21626124db34b2c46e1714e515b",
     "src/media/feeder.c": "8615fb873778b6662be716702b7f51aaa6a3c80e",
     "src/media/feeder.h": "3172ab9504a48b439975491387cae12fe856e5ca",
+    "src/media/pacer.c": "60a26626ce7a3f65285a7edf1152fe753d0ee530",
+    "src/media/pacer.h": "c648bcff6ca1977c0a483b8782e103778cf21ca5",
     "chiaki-ng": "43728af2e639fecb8a7af1cd68c29820a40de973",
     "LICENSE": "8df9937acbe3e125b7093f2411b6b2335e2e2b24"
   }

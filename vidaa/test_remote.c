@@ -9,13 +9,13 @@
 #include <opus/opus.h>
 #include <stdatomic.h>
 
-static bool fail_start, expect_cpu;
+static bool fail_start, expect_cpu, low_profile;
 static ChiakiErrorCode fake_start(ChiakiSession *s) {
     assert(s->connect_info.ps5 && s->connect_info.video_profile.codec == CHIAKI_CODEC_H264);
-    assert(s->connect_info.video_profile.width == (expect_cpu ? 960 : 1280));
-    assert(s->connect_info.video_profile.height == (expect_cpu ? 540 : 720));
-    assert(s->connect_info.video_profile.max_fps == (expect_cpu ? 30 : 60));
-    assert(s->connect_info.video_profile.bitrate == (expect_cpu ? 5000 : 10000));
+    assert(s->connect_info.video_profile.width == (low_profile ? 640 : expect_cpu ? 960 : 1280));
+    assert(s->connect_info.video_profile.height == (low_profile ? 360 : expect_cpu ? 540 : 720));
+    assert(s->connect_info.video_profile.max_fps == (low_profile || expect_cpu ? 30 : 60));
+    assert(s->connect_info.video_profile.bitrate == (low_profile ? 2000 : expect_cpu ? 5000 : 10000));
     assert(s->video_sample_cb && s->audio_sink.frame_cb && s->event_cb);
     return fail_start ? CHIAKI_ERR_UNKNOWN : CHIAKI_ERR_SUCCESS;
 }
@@ -61,7 +61,9 @@ int software_decode(const uint8_t *buf, size_t n) {
 bool media_busy(void) { return !allow_media; }
 const char *media_error(void) { return allow_media ? "" : "MM_Open 9"; }
 bool media_open_audio(void) { assert(cpu_open && !opened); return opened = true; }
-bool media_open(void) {
+unsigned media_shown(void) { return (unsigned)video_frames; }
+bool media_open(unsigned w, unsigned h, unsigned fps) {
+    assert(w == (low_profile ? 640u : 1280u) && h == (low_profile ? 360u : 720u) && fps == (low_profile ? 30u : 60u));
     assert(!opened);
     opened = allow_media;
     return opened;
@@ -111,10 +113,10 @@ int main(void) {
     assert(p.key[0] == 5 && p.registration[0] == '1' && p.mac[5] == 6);
     remote_stop();
     assert(remote_wake(&p));
-    assert(remote_connect(&p) == VIDEO_FAIL);
+    assert(remote_connect(&p, (VideoQuality){0}) == VIDEO_FAIL);
     assert(remote_video_status().busy && !strcmp(remote_video_status().failure, "H.264 init"));
     allow_cpu = expect_cpu = true;
-    assert(remote_connect(&p) == WAIT && cpu_open && remote_video_status().software);
+    assert(remote_connect(&p, (VideoQuality){0}) == WAIT && cpu_open && remote_video_status().software);
     send_media();
     remote_stop();
     VideoStatus snapshot = remote_video_status();
@@ -124,9 +126,9 @@ int main(void) {
     expect_cpu = false;
     allow_media = true;
     fail_start = true;
-    assert(remote_connect(&p) == IO_ERROR && !opened && !g_queue);
+    assert(remote_connect(&p, (VideoQuality){0}) == IO_ERROR && !opened && !g_queue);
     fail_start = false;
-    assert(remote_connect(&p) == WAIT && opened);
+    assert(remote_connect(&p, (VideoQuality){0}) == WAIT && opened);
     assert(!remote_link(&p, 12345) && !remote_wake(&p));
     ChiakiEvent e = {.type = CHIAKI_EVENT_LOGIN_PIN_REQUEST};
     g_session.event_cb(&e, NULL);
@@ -147,15 +149,20 @@ int main(void) {
     assert(remote_poll(&p) == VIDEO_FAIL);
     remote_stop();
     assert(!opened && !g_queue);
-    assert(remote_connect(&p) == WAIT);
+    assert(remote_connect(&p, (VideoQuality){0}) == WAIT);
     e = (ChiakiEvent){.type = CHIAKI_EVENT_QUIT, .quit.reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN};
     g_session.event_cb(&e, NULL);
     assert(remote_poll(&p) == REQUEST_FAILED);
     remote_stop();
-    assert(remote_connect(&p) == WAIT);
+    assert(remote_connect(&p, (VideoQuality){0}) == WAIT);
     e.quit.reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED;
     g_session.event_cb(&e, NULL);
     assert(remote_poll(&p) == DISCONNECTED);
+    remote_stop();
+    low_profile = true;
+    assert(remote_connect(&p, (VideoQuality){.resolution=2, .fps=1, .bitrate=3, .smoothing=2}) == WAIT);
+    VideoStatus low = remote_video_status();
+    assert(low.height == 360 && low.fps == 30 && low.mbps == 2 && low.delay == 0 && !low.software);
     remote_stop();
     puts("PASS: real libchiaki session init, Opus round-trip and threaded queues with synthetic console and output");
     return 0;

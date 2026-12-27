@@ -18,6 +18,7 @@ class AdapterTests(unittest.TestCase):
             for name in includes.findall(path.read_text(encoding="utf-8")):
                 if "src/" in name:
                     self.assertIn((path.name, name), {("hotaru_queue.c", "../src/media/feeder.h"),
+                                                     ("remote.c", "../src/media/pacer.h"),
                                                      ("draw.c", "../src/vendor/qrcodegen.h")})
                 if "chiaki/" in name:
                     self.assertEqual(path.name, "remote.c")

@@ -40,7 +40,7 @@ qemu=("${QEMU_ARM:-qemu-arm}" -L "$SYSROOT/usr/arm-linux-gnueabihf")
 read -r -a libs < "$deps/link.txt"
 compile_queue_test "$CC" -arm
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" \
-    vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c "$tests/feeder-arm.o" \
+    vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c src/media/pacer.c "$tests/feeder-arm.o" \
     -o "$tests/session-arm" "${libs[@]//@STAGING@/$deps}"
 "$CC" -std=c11 "${common[@]}" -I"$out" vidaa/test_model.c vidaa/model.c vidaa/diagnostics.c vidaa/settings.c -o "$tests/model-arm"
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" vidaa/test_software.c vidaa/software.c \

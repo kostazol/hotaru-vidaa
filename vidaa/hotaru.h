@@ -10,10 +10,12 @@
 typedef struct {
     bool english, paired;
     Pair pair;
+    VideoQuality quality;
+    char log_ip[16];
 } Profile;
 
 typedef enum { HOME, SCANNING, ADDRESS, ACCOUNT, PIN, LINKING, CONNECTING, PLAYING, LOGIN, VERIFYING,
-               NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, DIAGNOSTICS, LOG_ADDRESS, FORGET } Page;
+               NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, DIAGNOSTICS, LOG_ADDRESS, QUALITY, FORGET } Page;
 static inline bool vidaa_ip_field(Page page) {
     return page == ADDRESS || page == LOG_ADDRESS;
 }
@@ -42,8 +44,10 @@ typedef struct {
     bool uppercase, sony;
     Page account_method;
     VideoStatus video;
+    VideoQuality draft_quality;
     int storage_code;
     uint32_t boot, last_report;
+    unsigned pad_grabbed, pad_failed;
     LanlogState logging;
     char events[5][32], report[512];
     uint32_t started;

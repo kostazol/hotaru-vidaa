@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,21 +27,65 @@ enum {
 
 typedef struct {
     int fd;
-    bool active, gamepad, digits_only;
+    bool active, gamepad, digits_only, auxiliary, grabbed;
 } Device;
+typedef struct {
+    struct input_id id;
+    char unique[80], physical[80];
+    bool valid;
+} PadIdentity;
 
 typedef struct {
     bool attached, raw_hid;
     struct input_absinfo axes[ABS_RZ + 1];
     VidaaPad state;
+    PadIdentity identity;
 } Controller;
 
 static Device g_devices[NODE_LIMIT];
 static uint64_t g_next_scan;
 static Controller g_pad;
 
+static PadIdentity identify_pad(int fd) {
+    PadIdentity identity = {0};
+    identity.valid = ioctl(fd, EVIOCGID, &identity.id) == 0 && identity.id.vendor && identity.id.product;
+    if (identity.valid) {
+        if (ioctl(fd, EVIOCGUNIQ(sizeof identity.unique), identity.unique) < 0) identity.unique[0] = 0;
+        if (ioctl(fd, EVIOCGPHYS(sizeof identity.physical), identity.physical) < 0) identity.physical[0] = 0;
+        identity.unique[sizeof identity.unique-1] = 0;
+        identity.physical[sizeof identity.physical-1] = 0;
+        char *suffix = strstr(identity.physical, "/input");
+        if (suffix) *suffix = 0;
+    }
+    return identity;
+}
+
+static bool same_pad(PadIdentity candidate) {
+    const PadIdentity *id = &g_pad.identity;
+    if (!g_pad.attached || !id->valid || !candidate.valid ||
+        id->id.bustype != candidate.id.bustype || id->id.vendor != candidate.id.vendor ||
+        id->id.product != candidate.id.product) return false;
+    if (id->unique[0] && candidate.unique[0]) return !strcmp(id->unique, candidate.unique);
+    return id->physical[0] && candidate.physical[0] && !strcmp(id->physical, candidate.physical);
+}
+
+static void capture(Device *dev) {
+    dev->grabbed = ioctl(dev->fd, EVIOCGRAB, (void *)(uintptr_t)1) == 0;
+}
+
+void pad_capture_status(unsigned *grabbed, unsigned *failed) {
+    *grabbed = *failed = 0;
+    for (int i = 0; i < NODE_LIMIT; ++i) {
+        const Device *dev = &g_devices[i];
+        if (!dev->active || (!dev->gamepad && !dev->auxiliary)) continue;
+        if (dev->grabbed) ++*grabbed;
+        else ++*failed;
+    }
+}
+
 static void detach(Device *dev) {
     if (!dev->active) return;
+    if (dev->grabbed) ioctl(dev->fd, EVIOCGRAB, (void *)0);
     close(dev->fd);
     if (dev->gamepad) g_pad = (Controller){ 0 };
     *dev = (Device){ 0 };
@@ -168,6 +213,14 @@ static VidaaKey axis(unsigned code, int value) {
 }
 
 static bool identify(Device *dev, int fd) {
+    PadIdentity identity = identify_pad(fd);
+    /* A Bluetooth controller may publish distinct gamepad, touchpad and keyboard
+     * nodes. Exclude only nodes with the same physical controller identity. */
+    if (same_pad(identity)) {
+        *dev = (Device){.fd=fd, .active=true, .auxiliary=true};
+        capture(dev);
+        return true;
+    }
     unsigned char keys[(KEY_CNT + 7) / 8] = { 0 }, axes[(ABS_CNT + 7) / 8] = { 0 };
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) < 0) return false;
     /* Never read an event from a keyboard, including a composite keyboard/gamepad node. */
@@ -180,12 +233,14 @@ static bool identify(Device *dev, int fd) {
     if (pad) {
         if (g_pad.attached) return false;
         g_pad.attached = true;
+        g_pad.identity = identity;
         g_pad.raw_hid = HAS(keys, BTN_C) && HAS(keys, BTN_Z);
         for (int i = ABS_X; i <= ABS_RZ; i++) {
             if (HAS(axes, i) && ioctl(fd, EVIOCGABS(i), &g_pad.axes[i]) == 0) axis(i, g_pad.axes[i].value);
         }
     }
     *dev = (Device){ .fd = fd, .active = true, .gamepad = pad, .digits_only = !pad && !remote };
+    if (pad) capture(dev);
     return true;
 }
 
@@ -202,6 +257,26 @@ static void scan(void) {
         int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
         if (fd >= 0 && !identify(&g_devices[i], fd)) close(fd);
     }
+    /* Repeat classification once the primary node has been seen. Some aux nodes
+     * have a lower event number, or were previously classified as a remote. */
+    if (g_pad.attached && g_pad.identity.valid) for (int i = 0; i < NODE_LIMIT; ++i) {
+        Device *dev = &g_devices[i];
+        if (dev->active) {
+            if (!dev->gamepad && !dev->auxiliary && same_pad(identify_pad(dev->fd))) {
+                dev->auxiliary = true;
+                capture(dev);
+            }
+        } else {
+            char path[40];
+            snprintf(path, sizeof path, "/dev/input/event%d", i);
+            int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+            if (fd < 0) continue;
+            if (same_pad(identify_pad(fd))) {
+                *dev = (Device){.fd=fd, .active=true, .auxiliary=true};
+                capture(dev);
+            } else close(fd);
+        }
+    }
 }
 
 static VidaaKey drain(Device *dev, bool streaming) {
@@ -209,7 +284,7 @@ static VidaaKey drain(Device *dev, bool streaming) {
     VidaaKey result = VIDAA_NONE;
     for (int batch = 0; batch < 4; batch++) {
         struct input_event events[64];
-        ssize_t bytes = read(dev->fd, events, dev->gamepad ? sizeof(events) : sizeof(events[0]));
+        ssize_t bytes = read(dev->fd, events, dev->gamepad || dev->auxiliary ? sizeof(events) : sizeof(events[0]));
         if (bytes < 0 && (errno == EAGAIN || errno == EINTR)) break;
         if (bytes <= 0 || bytes % sizeof(events[0])) {
             detach(dev);
@@ -221,6 +296,7 @@ static VidaaKey drain(Device *dev, bool streaming) {
                 detach(dev);
                 return VIDAA_NONE;
             }
+            if (dev->auxiliary) continue;
             if (dev->gamepad) {
                 VidaaKey key = VIDAA_NONE;
                 if (e.type == EV_KEY) key = button(e.code, e.value);
@@ -242,7 +318,8 @@ VidaaKey pad_poll(bool streaming, VidaaPad *state) {
     VidaaKey key = VIDAA_NONE;
     for (int i = 0; i < NODE_LIMIT; i++) {
         Device *dev = &g_devices[i];
-        if (!dev->active || (key && !dev->gamepad)) continue;
+        if (dev->active && dev->auxiliary && !g_pad.attached) { detach(dev); continue; }
+        if (!dev->active || (key && !dev->gamepad && !dev->auxiliary)) continue;
         VidaaKey next = drain(dev, streaming);
         if (!key) key = next;
     }

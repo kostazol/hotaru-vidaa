@@ -1,4 +1,4 @@
-/* vidaa/pad.h - Nonexclusive evdev input for the TV menu and one remote-play controller. */
+/* vidaa/pad.h - evdev input for the TV remote and exclusive capture of one controller. */
 #ifndef HOTARU_PAD_H
 #define HOTARU_PAD_H
 
@@ -20,5 +20,6 @@ typedef struct {
  * While streaming only the TV remote can request Back or Home. */
 VidaaKey pad_poll(bool streaming, VidaaPad *state);
 void pad_close(void);
+void pad_capture_status(unsigned *grabbed, unsigned *failed);
 
 #endif

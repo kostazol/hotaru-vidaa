@@ -7,7 +7,8 @@
 #include <stdint.h>
 
 /* Open before starting the feeders. Video is required, ALSA is optional. */
-bool media_open(void);
+bool media_open(unsigned width, unsigned height, unsigned fps);
+unsigned media_shown(void);
 
 /* Open just PCM for software playback. Keeps the MI error from media_open(). */
 bool media_open_audio(void);
@@ -20,7 +21,7 @@ bool media_busy(void);
 /* Both calls below borrow their input until return. Use one worker per track,
  * never the network thread. A false result means that the buffer was not accepted. */
 
-/* One H.264 Annex B unit, 1280x720 at 60 Hz. Arrival uses a wrapping millisecond clock. */
+/* One H.264 Annex B unit. Presentation time uses a wrapping millisecond clock. */
 bool media_video(const uint8_t *data, size_t size, uint32_t arrival_ms);
 
 /* 48 kHz interleaved little-endian stereo. One frame contains two samples. */

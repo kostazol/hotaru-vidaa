@@ -77,14 +77,19 @@ static bool issue_link(char *out, size_t capacity, const char *report) {
 
 static int format_report(Model *m) {
     const VideoStatus *v = &m->video;
-    const char *mode = !v->attempted ? "idle" : v->software ? "CPU 540p30" : "MI 720p60";
+    char mode[64] = "idle";
+    if (v->attempted) snprintf(mode, sizeof mode, "%s %up%u %uM %ums",
+        v->software ? "CPU" : "MI", v->height, v->fps, v->mbps, v->delay);
     /* Only locally produced stage names, status codes and counts enter the QR. */
     int count = snprintf(m->report, sizeof m->report,
         VIDAA_VERSION "  VIDAA\nStore %d  Paired %u  %s\nMI %s  %s\n"
-        "V %u  Err %u  PCM %u  Quit %d\n%s\n%s\n%s\n%s\n%s",
+        "V %u  Err %u  PCM %u  Quit %d\n"
+        "RX %u L %u R %u Q %u/%u\nG %u P %u S %u Re %u Grab %u/%u\n%s\n%s\n%s\n%s\n%s",
         m->storage_code, (unsigned)m->settings.paired, mode,
         *v->hardware ? v->hardware : v->attempted ? "OK" : "-", v->failure,
         v->samples, v->errors, v->audio, v->quit,
+        v->received, v->lost, v->repaired, v->queue_drops, v->queue_peak,
+        v->gap_ms, v->push_ms, v->shown, v->paced_restarts, m->pad_grabbed, m->pad_failed,
         m->events[0], m->events[1], m->events[2], m->events[3], m->events[4]);
     if (count < 0 || (size_t)count >= sizeof m->report) {
         m->report[0] = 0;
@@ -95,6 +100,7 @@ static int format_report(Model *m) {
 
 static void snapshot(Model *m) {
     m->last_report = vidaa_time();
+    if (m->page == PLAYING || m->page == CONNECTING) m->video = remote_video_status();
     if (format_report(m)) lanlog_send(m->report, m->last_report);
 }
 

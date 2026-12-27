@@ -51,7 +51,9 @@ SAME(PS, PS);
 #define SET(bits, code) ((bits)[(code) / 8] |= 1u << ((code) % 8))
 enum { REMOTE = 1, KEYBOARD, SENSORS, GAME, DIGITS, NUMPAD, RECONNECTED = 14 };
 static struct {
-    bool present, opened;
+    bool present, opened, grabbed;
+    struct input_id id;
+    char unique[80];
     unsigned char keys[(KEY_CNT + 7) / 8], axes[(ABS_CNT + 7) / 8];
     struct input_event events[128];
     unsigned count;
@@ -77,13 +79,22 @@ static int fake_open(const char *path, int flags) {
 
 static int fake_close(int n) {
     assert(nodes[n].opened);
+    assert(!nodes[n].grabbed);
     nodes[n].opened = false;
     return 0;
 }
 
 static int fake_ioctl(int n, unsigned long req, void *arg) {
     assert(nodes[n].opened);
-    if (req == EVIOCGBIT(EV_KEY, sizeof(nodes[n].keys))) {
+    if (req == EVIOCGID) {
+        *(struct input_id *)arg = nodes[n].id;
+    } else if (req == EVIOCGUNIQ(80)) {
+        memcpy(arg, nodes[n].unique, sizeof nodes[n].unique);
+    } else if (req == EVIOCGPHYS(80)) {
+        memset(arg, 0, 80);
+    } else if (req == EVIOCGRAB) {
+        nodes[n].grabbed = arg != NULL;
+    } else if (req == EVIOCGBIT(EV_KEY, sizeof(nodes[n].keys))) {
         memcpy(arg, nodes[n].keys, sizeof(nodes[n].keys));
     } else if (req == EVIOCGBIT(EV_ABS, sizeof(nodes[n].axes))) {
         memcpy(arg, nodes[n].axes, sizeof(nodes[n].axes));
@@ -98,7 +109,7 @@ static int fake_ioctl(int n, unsigned long req, void *arg) {
 }
 
 static ssize_t fake_read(int n, void *dst, size_t size) {
-    assert(nodes[n].opened && n != KEYBOARD && n != SENSORS);
+    assert(nodes[n].opened && n != KEYBOARD && (n != SENSORS || nodes[n].grabbed));
     if (!nodes[n].present) {
         errno = ENODEV;
         return -1;
@@ -218,7 +229,18 @@ static void digits_test(void) {
 }
 
 static void standard_test(void) {
+    nodes[GAME].id = (struct input_id){.bustype=BUS_BLUETOOTH,.vendor=0x054c,.product=0x0ce6};
+    strcpy(nodes[GAME].unique, "test-controller");
+    nodes[SENSORS].id=nodes[GAME].id;
+    strcpy(nodes[SENSORS].unique,"test-controller");
     attach(GAME, false);
+    assert(nodes[GAME].grabbed && nodes[SENSORS].grabbed && !nodes[REMOTE].grabbed);
+    emit(SENSORS, EV_KEY, KEY_EXIT, 1);
+    emit(GAME, EV_KEY, BTN_WEST, 1);
+    emit(GAME, EV_KEY, BTN_NORTH, 1);
+    assert(pad_poll(true, &state)==VIDAA_NONE && state.buttons==(SQUARE | TRIANGLE));
+    emit(GAME, EV_KEY, BTN_WEST, 0);
+    emit(GAME, EV_KEY, BTN_NORTH, 0);
     emit(GAME, EV_KEY, BTN_SOUTH, 1);
     assert(pad_poll(false, &state) == VIDAA_OK && state.buttons == CROSS);
     emit(GAME, EV_KEY, BTN_SOUTH, 0);
@@ -246,6 +268,7 @@ static void standard_test(void) {
     assert(state.ly == INT16_MIN && state.rx == INT16_MIN && state.ry == INT16_MAX);
     assert(pad_poll(true, &state) == VIDAA_NONE && state.buttons == (CIRCLE | OPTIONS | PS | LEFT));
     nodes[GAME].present = false;
+    nodes[SENSORS].present = false;
     assert(pad_poll(true, &state) == VIDAA_NONE && !nodes[GAME].opened);
     neutral();
 }

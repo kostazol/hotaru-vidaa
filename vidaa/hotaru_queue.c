@@ -4,7 +4,7 @@
 
 #include <stdlib.h>
 
-enum { VIDEO_SLOTS = 6, AUDIO_SLOTS = 10, MAX_VIDEO_BYTES = 4 * 1024 * 1024, MAX_AUDIO_BYTES = 65536 };
+enum { VIDEO_SLOTS = 12, AUDIO_SLOTS = 10, MAX_VIDEO_BYTES = 4 * 1024 * 1024, MAX_AUDIO_BYTES = 65536 };
 
 struct VidaaMediaQueue {
     feeder_t *video, *audio;
@@ -57,4 +57,11 @@ void hotaru_queue_stop(VidaaMediaQueue *queue) {
     if (queue->video) feeder_stop(queue->video);
     if (queue->audio) feeder_stop(queue->audio);
     free(queue);
+}
+
+void hotaru_queue_stats(VidaaMediaQueue *queue, unsigned *dropped, unsigned *depth_max) {
+    feeder_stats_t stats = {0};
+    if (queue) feeder_stats(queue->video, &stats, false);
+    *dropped = stats.dropped;
+    *depth_max = stats.depth_max;
 }

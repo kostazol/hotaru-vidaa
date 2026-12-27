@@ -93,21 +93,24 @@ static void check_session(void) {
     pthread_mutex_unlock(&g_lock);
 
     /* An executing callback still occupies one slot. Backpressure must never block the producer. */
-    for (unsigned i = 1; i < 6; i++) submit(queue, &g_video, i);
+    for (unsigned i = 1; i < 12; i++) submit(queue, &g_video, i);
     assert(!hotaru_queue_video(queue, g_packet, 2));
     for (unsigned i = 1; i < 10; i++) submit(queue, &g_audio, i);
     assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_FRAME, g_packet, 2));
     release_and_wait(&g_audio, 10);
     assert(!hotaru_queue_video(queue, g_packet, 2));
-    release_and_wait(&g_video, 6);
+    unsigned drops, peak;
+    hotaru_queue_stats(queue, &drops, &peak);
+    assert(drops == 2 && peak == 12);
+    release_and_wait(&g_video, 12);
 
     /* Both rings wrap and accept new input after a full queue refused a packet. */
-    submit(queue, &g_video, 6);
+    submit(queue, &g_video, 12);
     submit(queue, &g_audio, 10);
     release_and_wait(&g_audio, 11);
-    release_and_wait(&g_video, 7);
+    release_and_wait(&g_video, 13);
     hotaru_queue_stop(queue);
-    assert(g_audio.received == 11 && g_video.received == 7);
+    assert(g_audio.received == 11 && g_video.received == 13);
 }
 
 int main(void) {

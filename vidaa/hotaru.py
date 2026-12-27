@@ -14,6 +14,8 @@ DIRECT = {
     "LICENSES/qrcodegen.txt": "package.py, THIRD_PARTY_NOTICES.md",
     "src/media/feeder.c": "hotaru_queue.c, compat/SDL.h, test_hotaru_queue.c",
     "src/media/feeder.h": "hotaru_queue.c, test_hotaru_queue.c",
+    "src/media/pacer.c": "remote.c, adaptive stream pacing",
+    "src/media/pacer.h": "remote.c, adaptive stream pacing",
     "chiaki-ng": "deps.sh, remote.c, test_remote.c, test_pad.c, THIRD_PARTY_NOTICES.md",
     "LICENSE": "package.py, THIRD_PARTY_NOTICES.md",
 }

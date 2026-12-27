@@ -18,6 +18,7 @@ VidaaMediaQueue *hotaru_queue_start(VidaaVideoConsumer video, VidaaAudioConsumer
 /* Copies from the receive thread. Returns false on overflow or invalid input, without waiting for playback. */
 bool hotaru_queue_video(VidaaMediaQueue *queue, const uint8_t *data, size_t size);
 bool hotaru_queue_audio(VidaaMediaQueue *queue, VidaaAudioType type, const void *data, size_t size);
+void hotaru_queue_stats(VidaaMediaQueue *queue, unsigned *dropped, unsigned *depth_max);
 
 /* Call after the receive thread has stopped. Discards pending buffers and joins the workers before returning. */
 void hotaru_queue_stop(VidaaMediaQueue *queue);

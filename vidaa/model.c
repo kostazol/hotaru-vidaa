@@ -40,11 +40,17 @@ static void cancel(Model *m) {
     page(m, HOME, HINT);
 }
 
+static bool save_profile(Model *m, const Profile *profile);
+
 static void submit(Model *m) {
     const char *s = m->digits;
     size_t n = strlen(s);
     m->notice = INVALID;
     if (m->page == LOG_ADDRESS && vidaa_private(s)) {
+        if (strcmp(m->settings.log_ip, s)) {
+            strcpy(m->settings.log_ip, s);
+            if (!m->storage_error) save_profile(m, &m->settings);
+        }
         lanlog_begin(s, vidaa_time());
         m->logging = lanlog_state();
         page(m, DIAGNOSTICS, HINT);
@@ -81,6 +87,8 @@ static void type_digit(Model *m, char ch) {
 
 static void keyboard(Model *m, VidaaKey key) {
     if (key >= VIDAA_0 && key <= VIDAA_9) {
+        if (m->page == LOG_ADDRESS && m->focus == 12 &&
+            !strcmp(m->digits, m->settings.log_ip)) m->digits[0] = 0;
         type_digit(m, '0' + key - VIDAA_0);
         /* Physical digit buttons leave OK free for separators and confirmation. */
         if (vidaa_ip_field(m->page)) {
@@ -189,13 +197,18 @@ static bool save_profile(Model *m, const Profile *profile) {
 
 static void home(Model *m, VidaaKey key) {
     bool paired = m->settings.paired;
-    int count = paired ? 6 : 4;
+    int count = paired ? 7 : 5;
     if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus + count - 1) % count;
     if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus + 1) % count;
     if (key != VIDAA_OK) return;
     if (m->focus == count-1) {
         page(m, DIAGNOSTICS, HINT);
         diagnostic_report(m);
+        return;
+    }
+    if (m->focus == count-2) {
+        m->draft_quality = m->settings.quality;
+        page(m, QUALITY, HINT);
         return;
     }
     if (paired && (m->focus == 0 || m->focus == 1)) {
@@ -232,12 +245,15 @@ void vidaa_key(Model *m, VidaaKey key) {
         return;
     }
     if (key == VIDAA_BACK) {
-        if (m->page == LOG_ADDRESS) {
+        if (m->page == QUALITY) {
+            page(m, HOME, HINT);
+            m->focus = m->settings.paired ? 5 : 3;
+        } else if (m->page == LOG_ADDRESS) {
             page(m, DIAGNOSTICS, HINT);
             diagnostic_report(m);
         } else if (m->page == DIAGNOSTICS) {
             page(m, HOME, HINT);
-            m->focus = m->settings.paired ? 5 : 3;
+            m->focus = m->settings.paired ? 6 : 4;
         } else if (m->page == PIN) {
             page(m, m->account_method == ACCOUNT ? ACCOUNT : NICKNAME, HINT);
             if (m->account_method == SONY_QR) m->focus = 42;
@@ -262,18 +278,41 @@ void vidaa_key(Model *m, VidaaKey key) {
             bool running = m->logging == LOG_ACTIVE || m->logging == LOG_CONNECTING;
             lanlog_stop();
             m->logging = LOG_OFF;
-            if (!running) page(m, LOG_ADDRESS, HINT);
+            if (!running) {
+                page(m, LOG_ADDRESS, HINT);
+                strcpy(m->digits, m->settings.log_ip);
+                if (*m->digits) m->focus = 12;
+            }
         } else if (key == VIDAA_OK || (key >= VIDAA_UP && key <= VIDAA_RIGHT)) {
             m->focus ^= 1;
             diagnostic_report(m);
         }
     }
-    else if (m->page == FORGET) {
+    else if (m->page == QUALITY) {
+        if (key == VIDAA_UP) m->focus = (m->focus + 4) % 5;
+        if (key == VIDAA_DOWN) m->focus = (m->focus + 1) % 5;
+        if (m->focus == 4 && key == VIDAA_OK) {
+            m->settings.quality = m->draft_quality;
+            m->video = (VideoStatus){0};
+            bool saved = !m->storage_error && save_profile(m, &m->settings);
+            page(m, HOME, saved ? HINT : NO_STORE);
+            m->focus = m->settings.paired ? 5 : 3;
+        } else if (m->focus < 4 && (key == VIDAA_LEFT || key == VIDAA_RIGHT || key == VIDAA_OK)) {
+            uint8_t *fields[] = {&m->draft_quality.resolution, &m->draft_quality.fps,
+                                 &m->draft_quality.bitrate, &m->draft_quality.smoothing};
+            const unsigned counts[] = {4,2,7,3};
+            unsigned n = counts[m->focus];
+            uint8_t *value = fields[m->focus];
+            *value = (uint8_t)((*value + (key == VIDAA_LEFT ? n-1 : 1)) % n);
+        }
+    } else if (m->page == FORGET) {
         if (key != VIDAA_OK) {
             if (key >= VIDAA_UP && key <= VIDAA_RIGHT) m->focus ^= 1;
         } else if (!m->focus) cancel(m);
         else {
-            Profile empty = {.english = m->settings.english};
+            Profile empty = m->settings;
+            empty.paired = false;
+            memset(&empty.pair, 0, sizeof empty.pair);
             bool removed = save_profile(m, &empty);
             if (removed) {
                 m->settings = empty;
@@ -308,7 +347,7 @@ void vidaa_tick(Model *m) {
             m->focus = 1;
         } else {
             diagnostic_record(m, "video setup");
-            Result connect = remote_connect(p);
+            Result connect = remote_connect(p, m->settings.quality);
             m->video = remote_video_status();
             if (connect == WAIT) page(m, CONNECTING, HINT);
             else page(m, HOME, connect == VIDEO_FAIL ? NO_DECODER : OFFLINE);

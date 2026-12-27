@@ -345,7 +345,8 @@ bool remote_link(const Pair *p, uint32_t pin) {
     return active;
 }
 
-Result remote_connect(const Pair *p) {
+Result remote_connect(const Pair *p, VideoQuality quality) {
+    assert(quality_valid(quality));
     assert(!active && !memcmp(p, &paired, sizeof(paired)));
     connect_count++;
     active = connect_result == WAIT;
@@ -689,7 +690,8 @@ static void model_test(void) {
     vidaa_key(&m, VIDAA_NONE);
     assert(!m.redraw);
     vidaa_key(&m, VIDAA_LEFT);
-    assert(m.focus == 3);
+    assert(m.focus == 4);
+    vidaa_key(&m, VIDAA_LEFT);
     vidaa_key(&m, VIDAA_LEFT);
     assert(m.focus == 2);
     vidaa_key(&m, VIDAA_OK);
@@ -770,7 +772,7 @@ static void model_test(void) {
     next_result = VIDEO_FAIL;
     vidaa_tick(&m);
     assert(m.page == HOME && m.notice == NO_VIDEO && !active);
-    choose(&m, 5);
+    choose(&m, 6);
     assert(m.page == DIAGNOSTICS && strstr(m.report, "MM_Open 9") && strstr(m.report, "video stopped"));
     assert(!strstr(m.qr_url, HOST));
     vidaa_key(&m, VIDAA_BACK);
@@ -866,7 +868,7 @@ static void volatile_test(void) {
 
 static void diagnostics_test(void) {
     Model m = {.boot=vidaa_time(), .nickname="private", .code="private123", .digits="987654321"};
-    choose(&m, 3);
+    choose(&m, 4);
     assert(m.page == DIAGNOSTICS && !m.focus && !strcmp(m.report, m.qr_url));
     assert(!strstr(m.report, "private") && !strstr(m.report, "987654321"));
     vidaa_key(&m, VIDAA_OK);
@@ -882,13 +884,31 @@ static void diagnostics_test(void) {
     type(&m, HOST);
     vidaa_key(&m, VIDAA_OK);
     assert(m.page == DIAGNOSTICS && logging == LOG_CONNECTING && !*m.digits && !reports);
+    Profile before_connection;
+    assert(vidaa_load(&before_connection) && !strcmp(before_connection.log_ip, HOST));
     logging = LOG_ACTIVE;
     diagnostic_tick(&m);
     assert(m.logging == LOG_ACTIVE && reports == 1 && strstr(m.report, "enabled"));
     vidaa_key(&m, VIDAA_0);
     assert(logging == LOG_OFF && m.logging == LOG_OFF);
     vidaa_key(&m, VIDAA_BACK);
-    assert(m.page == HOME && m.focus == 3);
+    assert(m.page == HOME && m.focus == 4);
+    Profile remembered;
+    assert(vidaa_load(&remembered) && !strcmp(remembered.log_ip, HOST));
+    choose(&m, 4);
+    vidaa_key(&m, VIDAA_0);
+    assert(m.page == LOG_ADDRESS && m.focus == 12 && !strcmp(m.digits, HOST));
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_BACK);
+    choose(&m, 3);
+    assert(m.page == QUALITY);
+    vidaa_key(&m, VIDAA_RIGHT);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_RIGHT);
+    for(int i=0;i<3;i++) vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_OK);
+    assert(vidaa_load(&remembered) && quality_height(remembered.quality)==1080 && quality_fps(remembered.quality)==30 && !strcmp(remembered.log_ip, HOST));
+    assert(vidaa_save(&(Profile){0}));
 }
 
 int main(void) {

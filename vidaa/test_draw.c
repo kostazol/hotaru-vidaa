@@ -133,7 +133,8 @@ int main(int argc, char **argv) {
                 if (argc > 1 && n == HINT) dump(en ? "paired-en" : "paired-ru", pixels, w, h);
             }
             m.page = DIAGNOSTICS;
-            m.video = (VideoStatus){.attempted=true, .software=true, .hardware="MM_Open 9", .samples=187};
+            m.video = (VideoStatus){.attempted=true, .software=true, .hardware="MM_Open 9", .samples=187,
+                                   .height=540, .fps=30, .mbps=5, .delay=60, .received=190, .lost=3, .queue_peak=5};
             diagnostic_record(&m, "paired and saved");
             diagnostic_record(&m, "check console");
             diagnostic_record(&m, "connect");
@@ -150,6 +151,13 @@ int main(int argc, char **argv) {
             }
             m.logging = LOG_ACTIVE;
             vidaa_draw(&m, pixels, w, h);
+            m.page = QUALITY;
+            m.draft_quality = (VideoQuality){.resolution=1,.fps=1,.bitrate=2,.smoothing=1};
+            for (int i=0; i<5; ++i) {
+                m.focus=i;
+                vidaa_draw(&m, pixels, w, h);
+            }
+            if (argc > 1) dump(en ? "quality-en" : "quality-ru", pixels, w, h);
             m.page = HOME;
             m.storage_code = 13;
             vidaa_draw(&m, pixels, w, h);

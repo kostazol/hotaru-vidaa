@@ -107,11 +107,18 @@ typedef struct {
     uint8_t english, paired;
     Pair pair;
 } Record;
+typedef struct {
+    Record base;
+    VideoQuality quality;
+    char log_ip[16];
+} Record2;
+_Static_assert(sizeof(Record2) == sizeof(Record) + 20, "settings record size");
 
 static bool read_record(int d, Profile *p) {
     int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT;
-    Record r;
+    Record2 full = {0};
+    Record *record = &full.base;
     struct stat s;
     bool ok = !fstat(fd, &s);
     if (ok && (!S_ISREG(s.st_mode) || s.st_uid != geteuid() ||
@@ -119,15 +126,19 @@ static bool read_record(int d, Profile *p) {
         errno = EACCES;
         ok = false;
     }
-    if (ok && s.st_size != sizeof r) { errno = EBADMSG; ok = false; }
+    if (ok && s.st_size != sizeof *record && s.st_size != sizeof full) { errno = EBADMSG; ok = false; }
     if (ok) {
-        ssize_t n = read(fd, &r, sizeof r);
-        ok = n == sizeof r;
+        ssize_t n = read(fd, &full, (size_t)s.st_size);
+        ok = n == s.st_size;
         if (!ok && n >= 0) errno = EIO;
     }
     close_preserving_errno(fd);
     if (!ok) return false;
-    if (memcmp(r.magic, "HT01", 4) || r.english > 1 || r.paired > 1 ||
+    Record r = *record;
+    bool legacy = s.st_size == sizeof r && !memcmp(r.magic, "HT01", 4);
+    bool current = s.st_size == sizeof full && !memcmp(r.magic, "HT02", 4) && quality_valid(full.quality) &&
+                   !full.log_ip[15] && (!full.log_ip[0] || vidaa_private(full.log_ip));
+    if ((!legacy && !current) || r.english > 1 || r.paired > 1 ||
         (r.paired && (r.pair.ip[15] || !vidaa_private(r.pair.ip) ||
                       !memcmp(r.pair.mac, (uint8_t[6]){0}, 6)))) {
         errno = EBADMSG;
@@ -136,19 +147,29 @@ static bool read_record(int d, Profile *p) {
     p->english = r.english;
     p->paired = r.paired;
     if (r.paired) p->pair = r.pair;
+    p->quality = full.quality;
+    memcpy(p->log_ip, full.log_ip, sizeof p->log_ip);
     return true;
 }
 
 static bool write_record(int d, const Profile *p) {
-    Record r = {.magic = "HT01", .english = p->english, .paired = p->paired};
-    if (p->paired) r.pair = p->pair;
+    if (!quality_valid(p->quality) || p->log_ip[15] || (p->log_ip[0] && !vidaa_private(p->log_ip))) {
+        errno = EINVAL;
+        return false;
+    }
+    Record2 r = {.base = {.magic = "HT01", .english = p->english, .paired = p->paired}, .quality = p->quality};
+    if (p->paired) r.base.pair = p->pair;
+    memcpy(r.log_ip, p->log_ip, sizeof r.log_ip);
+    bool extended = p->quality.resolution || p->quality.fps || p->quality.bitrate || p->quality.smoothing || p->log_ip[0];
+    size_t size = extended ? sizeof r : sizeof r.base;
+    if (extended) memcpy(r.base.magic, "HT02", 4);
     char tmp[64];
     snprintf(tmp, sizeof tmp, ".hotaru-%ld-%u", (long)getpid(), vidaa_time());
     int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0) return false;
-    ssize_t n = write(fd, &r, sizeof r);
-    if (n >= 0 && n != sizeof r) errno = EIO;
-    bool ok = n == sizeof r && !fsync(fd);
+    ssize_t n = write(fd, &r, size);
+    if (n >= 0 && (size_t)n != size) errno = EIO;
+    bool ok = n >= 0 && (size_t)n == size && !fsync(fd);
     if (ok) ok = !close(fd);
     else close_preserving_errno(fd);
     if (ok) ok = !renameat(d, tmp, d, RECORD);

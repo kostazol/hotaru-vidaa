@@ -137,6 +137,8 @@ static bool problem_code(const char *step, status_t code) {
 static _Atomic handle_t g_active;
 static atomic_bool g_ready;
 static atomic_uint g_terminal = UINT32_MAX;
+static atomic_uint g_shown;
+unsigned media_shown(void) { return atomic_load(&g_shown); }
 
 static bool healthy(void) {
     if (g_session.failed) return false;
@@ -151,8 +153,8 @@ static status_t on_event(handle_t decoder, uint32_t event, void *details, void *
     (void)user;
     if (!decoder || decoder != atomic_load(&g_active)) return 0;
     switch (event) {
+        case MI_FRAME_SHOWN: atomic_fetch_add(&g_shown, 1); atomic_store(&g_ready, true); break;
         case MI_FRAME_READY:
-        case MI_FRAME_SHOWN:
         case MI_FRAME_CHANGED: atomic_store(&g_ready, true); break;
         case MI_STOPPED:
         case MI_ERROR: {
@@ -271,7 +273,7 @@ static void fit_display(void) {
     if (accepted(g_mi.position(display, &screen))) g_mi.apply(display);
 }
 
-static bool start_video(bool use_aout) {
+static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned fps) {
     const struct {
         const char *name;
         uint32_t type;
@@ -303,9 +305,9 @@ static bool start_video(bool use_aout) {
 
     _Alignas(8) const video_format_t format = {
         .codec = MI_H264,
-        .width = 1280,
-        .height = 720,
-        .rate_millihz = 60000,
+        .width = width,
+        .height = height,
+        .rate_millihz = fps * 1000,
         .flags = { [2] = 1, [3] = 1, [4] = 1 },
         .buffering = 4,
     };
@@ -327,8 +329,9 @@ static bool start_video(bool use_aout) {
     return healthy();
 }
 
-bool media_open(void) {
+bool media_open(unsigned width, unsigned height, unsigned fps) {
     if (g_session.initialized || g_session.pcm) return false;
+    atomic_store(&g_shown, 0);
     g_busy = false;
     g_error[0] = 0;
     if (!load_video()) return false;
@@ -341,7 +344,7 @@ bool media_open(void) {
     rc = g_mi.init(NULL);
     if (!accepted(rc)) return problem_code("MM_Init", rc);
     g_session.initialized = true;
-    if (!start_video(use_aout)) {
+    if (!start_video(use_aout, width, height, fps)) {
         media_close();
         return false;
     }

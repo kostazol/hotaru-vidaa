@@ -139,11 +139,11 @@ static bool is_report(const char *report) {
     const char *mi = NULL, *video = NULL;
     for (size_t i = 0; i < 512; ++i) {
         char c = report[i];
-        if (!c) return line == 9 && !strncmp(mi, "MI ", 3) && !strncmp(video, "V ", 2);
+        if (!c) return line == 11 && !strncmp(mi, "MI ", 3) && !strncmp(video, "V ", 2);
         if (c == '\n') {
             if (++line == 3) mi = report + i + 1;
             if (line == 4) video = report + i + 1;
-            if (line > 9) return false;
+            if (line > 11) return false;
         } else if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'z') &&
                    !(c >= 'A' && c <= 'Z') && !strchr(" .-_/", c)) return false;
     }

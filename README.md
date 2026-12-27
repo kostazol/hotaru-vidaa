@@ -14,10 +14,11 @@ An independent, experimental PS5 Remote Play client for Hisense VIDAA TVs. The T
 - Finish pairing with the separate eight-digit Remote Play code shown by the PS5.
 - Navigate English or Russian menus with the TV remote at 720p or 1080p.
 - Save the console and language between launches. Select **Forget console** before uninstalling to clear the local pairing.
-- Request 720p60 H.264 SDR using the TV's video plane, with a 540p30 software fallback if hardware startup fails. Decode Opus audio and send input from one gamepad.
+- Select 360p to 1080p, 30 or 60 fps, bitrate and optional adaptive smoothing. Use the TV's H.264 video plane or a software fallback capped at 540p30.
+- Decode Opus audio and capture the primary controller and its associated input nodes during use. The TV remote remains available.
 - Open **Diagnostics (QR)** for an offline report. Press OK to show a separate link to a prefilled GitHub issue. Opening the link sends the report to GitHub. Posting is manual.
 
-TV testing confirmed discovery and remote number keys in 0.1.4 and pairing in 0.1.5. That build lost the pairing on exit and failed to start video. Persistence, playback and controller support in 0.1.6 still need verification on a TV. The screenshot comes from the software renderer. Local builds produce an unsigned IPK.
+TV testing confirmed discovery and remote number keys in 0.1.4, pairing in 0.1.5 and hardware playback and Bluetooth DualSense input in 0.1.6. The 0.1.7 improvements to settings, pacing and controller capture need TV verification. The screenshot comes from the software renderer. Local builds produce an unsigned IPK.
 
 ## Build
 
