@@ -2,6 +2,7 @@
 #include "remote.h"
 #include "runtime.h"
 #include "media.h"
+#include "software.h"
 #include "hotaru_queue.h"
 #include <chiaki/session.h>
 #include <chiaki/opusdecoder.h>
@@ -9,6 +10,7 @@
 #include <chiaki/discovery.h>
 #include <errno.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -24,6 +26,21 @@ static atomic_int g_result;
 static atomic_uint g_last_video;
 static unsigned g_drops;
 static bool g_live;
+static VideoStatus g_video;
+static bool g_retry_software;
+static atomic_uint g_samples, g_errors, g_audio;
+static atomic_int g_quit;
+
+VideoStatus remote_video_status(void) {
+    VideoStatus status = g_video;
+    if (g_active) {
+        status.samples = atomic_load(&g_samples);
+        status.errors = atomic_load(&g_errors);
+        status.audio = atomic_load(&g_audio);
+        status.quit = atomic_load(&g_quit);
+    }
+    return status;
+}
 
 bool remote_init(void) {
     chiaki_log_init(&g_log, 0, NULL, NULL);
@@ -65,6 +82,7 @@ bool remote_wake(const Pair *p) {
 static void event(ChiakiEvent *e, void *unused) {
     (void)unused;
     if (e->type == CHIAKI_EVENT_QUIT) {
+        atomic_store(&g_quit, (int)e->quit.reason);
         /* Hotaru f8db54b. UNKNOWN covers both a timeout and an unmapped refusal from the console. */
         Result result = e->quit.reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN
                         ? REQUEST_FAILED : DISCONNECTED;
@@ -82,7 +100,7 @@ static void format(uint32_t channels, uint32_t rate, void *unused) {
 
 static void pcm(int16_t *samples, size_t frames, void *unused) {
     (void)unused;
-    if (g_stereo) media_audio(samples, frames);
+    if (g_stereo && media_audio(samples, frames)) ++g_audio;
 }
 
 static void play_audio(VidaaAudioType type, uint8_t *bytes, size_t len) {
@@ -95,10 +113,16 @@ static void play_audio(VidaaAudioType type, uint8_t *bytes, size_t len) {
 }
 
 static void play_video(const uint8_t *bytes, size_t len, uint32_t arrival) {
-    if (media_video(bytes, len, arrival)) {
+    int result = g_video.software ? software_decode(bytes, len) :
+                 media_video(bytes, len, arrival) ? 1 : -1;
+    if (result > 0) {
+        ++g_samples;
         atomic_store(&g_last_video, vidaa_time());
         g_drops = 0;
-    } else if (++g_drops >= 12) atomic_store(&g_result, VIDEO_FAIL);
+    } else if (result < 0) {
+        ++g_errors;
+        if (++g_drops >= 12) atomic_store(&g_result, VIDEO_FAIL);
+    }
 }
 
 static void audio_header(ChiakiAudioHeader *h, void *user) {
@@ -118,15 +142,47 @@ static bool video_frame(uint8_t *buf, size_t len, int32_t lost, bool repaired, v
 
 static void release_media(void) {
     hotaru_queue_stop(g_queue);
+    g_video.samples = g_samples;
+    g_video.errors = g_errors;
+    g_video.audio = g_audio;
+    g_video.quit = atomic_load(&g_quit);
     g_queue = NULL;
     chiaki_opus_decoder_fini(&g_decoder);
+    if (g_video.software) software_close();
     media_close();
+    if (!g_video.software && *media_error()) {
+        snprintf(g_video.hardware, sizeof g_video.hardware, "%.26s", media_error());
+        /* Switch on the next explicit Play request, never reconnect silently. */
+        g_retry_software = true;
+    }
 }
 
 Result remote_connect(const Pair *p) {
     if (g_registering || g_active || !vidaa_private(p->ip)) return IO_ERROR;
-    if (!media_open()) return VIDEO_FAIL;
+    if (g_retry_software) {
+        g_retry_software = false;
+        char reason[sizeof g_video.hardware];
+        memcpy(reason, g_video.hardware, sizeof reason);
+        g_video = (VideoStatus){.attempted=true, .software=true};
+        memcpy(g_video.hardware, reason, sizeof reason);
+    } else {
+        g_video = (VideoStatus){.attempted=true};
+        if (!media_open()) {
+            g_video.busy = media_busy();
+            snprintf(g_video.hardware, sizeof g_video.hardware, "%.26s", media_error());
+            g_video.software = true;
+        }
+    }
+    if (g_video.software) {
+        if (!software_open()) {
+            strcpy(g_video.failure, "H.264 init");
+            return VIDEO_FAIL;
+        }
+        media_open_audio();
+    }
     g_stereo = g_live = false;
+    g_samples = g_errors = g_audio = 0;
+    atomic_store(&g_quit, 0);
     g_drops = 0;
     atomic_store(&g_result, WAIT);
     chiaki_opus_decoder_init(&g_decoder, &g_log);
@@ -134,6 +190,7 @@ Result remote_connect(const Pair *p) {
     chiaki_opus_decoder_get_sink(&g_decoder, &g_sink);
     g_queue = hotaru_queue_start(play_video, play_audio);
     if (!g_queue) {
+        strcpy(g_video.failure, "Queue");
         release_media();
         return VIDEO_FAIL;
     }
@@ -141,11 +198,13 @@ Result remote_connect(const Pair *p) {
     memcpy(info.regist_key, p->registration, sizeof p->registration);
     memcpy(info.morning, p->key, sizeof p->key);
     memcpy(info.psn_account_id, p->account, sizeof p->account);
-    chiaki_connect_video_profile_preset(&info.video_profile, CHIAKI_VIDEO_RESOLUTION_PRESET_720p,
-                                       CHIAKI_VIDEO_FPS_PRESET_60);
+    chiaki_connect_video_profile_preset(&info.video_profile,
+        g_video.software ? CHIAKI_VIDEO_RESOLUTION_PRESET_540p : CHIAKI_VIDEO_RESOLUTION_PRESET_720p,
+        g_video.software ? CHIAKI_VIDEO_FPS_PRESET_30 : CHIAKI_VIDEO_FPS_PRESET_60);
     info.video_profile.codec = CHIAKI_CODEC_H264;
-    info.video_profile.bitrate = 10000;
+    info.video_profile.bitrate = g_video.software ? 5000 : 10000;
     if (chiaki_session_init(&g_session, &info, &g_log) != CHIAKI_ERR_SUCCESS) {
+        strcpy(g_video.failure, "Session init");
         release_media();
         return IO_ERROR;
     }
@@ -154,6 +213,7 @@ Result remote_connect(const Pair *p) {
     chiaki_session_set_video_sample_cb(&g_session, video_frame, NULL);
     chiaki_session_set_event_cb(&g_session, event, NULL);
     if (chiaki_session_start(&g_session) != CHIAKI_ERR_SUCCESS) {
+        strcpy(g_video.failure, "Session start");
         chiaki_session_fini(&g_session);
         release_media();
         return IO_ERROR;
@@ -170,7 +230,11 @@ Result remote_poll(Pair *target) {
         atomic_store(&g_last_video, vidaa_time());
     }
     uint32_t last = atomic_load(&g_last_video);
-    if (r == WAIT && g_live && vidaa_time() - last > 5000) return VIDEO_FAIL;
+    if (r == WAIT && g_live && vidaa_time() - last > 5000) {
+        strcpy(g_video.failure, "Frame timeout");
+        return VIDEO_FAIL;
+    }
+    if (r == VIDEO_FAIL && g_video.software) strcpy(g_video.failure, "H.264 decode");
     return r;
 }
 

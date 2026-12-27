@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -26,6 +27,10 @@ typedef struct {
 } output_config_t;
 
 typedef struct {
+    uint16_t x, y, width, height;
+} screen_rect_t;
+
+typedef struct {
     uint32_t reserved0[2];
     event_fn notify;
     uint32_t mask, reserved1[2];
@@ -38,6 +43,8 @@ typedef struct {
 } packet_t;
 
 _Static_assert(sizeof(video_format_t) == 80 && sizeof(output_config_t) == 64, "unexpected MI format layout");
+_Static_assert(offsetof(video_format_t, buffering) == 24 && offsetof(output_config_t, display) == 32 &&
+               offsetof(output_config_t, audio) == 36 && sizeof(screen_rect_t) == 8, "unexpected MI output layout");
 #if UINTPTR_MAX == UINT32_MAX
 _Static_assert(sizeof(packet_t) == 32 && sizeof(subscription_t) == 24, "unexpected MI packet layout");
 #endif
@@ -52,6 +59,7 @@ enum {
     MI_FRAME_READY = 0x13,
     MI_FRAME_SHOWN = 0x15,
     MI_FRAME_CHANGED = 0x16,
+    MI_OPEN_BUSY = 9,
     START_TIMEOUT_MS = 2500,
     PCM_PLAYBACK = 0,
     PCM_NONBLOCK = 1,
@@ -63,9 +71,17 @@ enum {
 
 static struct {
     status_t (*system_init)(void *);
+    status_t (*display_caps)(void *);
+    status_t (*aout_init)(void *);
+    status_t (*aout_open)(const void *, handle_t *);
+    status_t (*aout_close)(handle_t);
     status_t (*find_display)(const void *, handle_t *);
     status_t (*open_display)(const void *, handle_t *);
     status_t (*close_display)(handle_t);
+    status_t (*aspect)(handle_t, uint32_t, uint32_t);
+    status_t (*screen)(handle_t, void *);
+    status_t (*position)(handle_t, const void *);
+    status_t (*apply)(handle_t);
     status_t (*show)(handle_t, uint32_t);
     status_t (*init)(void *);
     status_t (*deinit)(void);
@@ -92,16 +108,43 @@ static struct {
 } g_alsa;
 
 static struct {
-    bool initialized, subscribed, owns_display, started, resumed;
-    handle_t decoder, display;
+    bool initialized, subscribed, owns_display, started, resumed, failed;
+    handle_t decoder, display, aout;
     uint32_t token[8], last_arrival;
     int64_t pts;
     pcm_t *pcm;
 } g_session;
 
+/* Kept outside the session so cleanup cannot erase a diagnostic. Only the
+ * opening thread or, while feeding, the video worker writes these fields. */
+static char g_error[27];
+static bool g_busy;
+
+const char *media_error(void) { return g_error; }
+bool media_busy(void) { return g_busy; }
+
+static bool problem(const char *step) {
+    snprintf(g_error, sizeof g_error, "%.26s", step);
+    return false;
+}
+
+static bool problem_code(const char *step, status_t code) {
+    snprintf(g_error, sizeof g_error, "%.15s %u", step, (unsigned)code);
+    return false;
+}
+
 /* The driver can call from its own thread. Never issue nested driver calls here. */
 static _Atomic handle_t g_active;
-static atomic_bool g_ready, g_failed;
+static atomic_bool g_ready;
+static atomic_uint g_terminal = UINT32_MAX;
+
+static bool healthy(void) {
+    if (g_session.failed) return false;
+    unsigned event = atomic_load(&g_terminal);
+    if (event == UINT32_MAX) return true;
+    g_session.failed = true;
+    return problem_code("MM_Event", event);
+}
 
 static status_t on_event(handle_t decoder, uint32_t event, void *details, void *user) {
     (void)details;
@@ -112,7 +155,11 @@ static status_t on_event(handle_t decoder, uint32_t event, void *details, void *
         case MI_FRAME_SHOWN:
         case MI_FRAME_CHANGED: atomic_store(&g_ready, true); break;
         case MI_STOPPED:
-        case MI_ERROR: atomic_store(&g_failed, true); break;
+        case MI_ERROR: {
+            unsigned none = UINT32_MAX;
+            atomic_compare_exchange_strong(&g_terminal, &none, event);
+            break;
+        }
     }
     return 0;
 }
@@ -122,31 +169,49 @@ static void *g_system, *g_client, *g_sound;
 
 static bool bind_symbol(void *library, const char *name, void *slot) {
     void *symbol = dlsym(library, name);
-    if (!symbol) return false;
     memcpy(slot, &symbol, sizeof(symbol));
-    return true;
+    return symbol != NULL;
+}
+
+static bool require_mi(void *library, const char *name, void *slot) {
+    return bind_symbol(library, name, slot) || problem(name);
 }
 
 static bool load_video(void) {
 #ifndef HOTARU_MEDIA_TEST
-    if (sizeof(void *) != 4 || access("/dev/binder", R_OK | W_OK) != 0) return false;
+    if (sizeof(void *) != 4) return problem("MI ABI");
 #endif
+    if (access("/dev/binder", R_OK | W_OK) != 0) return problem_code("binder", errno);
     if (!g_system) g_system = dlopen("/vendor/lib/utopia/libmi.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!g_system) return false;
-    if (!g_client) g_client = dlopen("/vendor/lib/utopia/mi_ipc_client/libmi_client.so", RTLD_NOW | RTLD_LOCAL);
-    if (!g_client) return false;
-    return bind_symbol(g_system, "MI_SYS_Init", &g_mi.system_init) &&
-           bind_symbol(g_system, "MI_DISP_GetHandle", &g_mi.find_display) &&
-           bind_symbol(g_system, "MI_DISP_Open", &g_mi.open_display) &&
-           bind_symbol(g_system, "MI_DISP_Close", &g_mi.close_display) &&
-           bind_symbol(g_system, "MI_DISP_SetUnMute", &g_mi.show) && bind_symbol(g_client, "MI_MM_Init", &g_mi.init) &&
-           bind_symbol(g_client, "MI_MM_DeInit", &g_mi.deinit) && bind_symbol(g_client, "MI_MM_Open", &g_mi.open) &&
-           bind_symbol(g_client, "MI_MM_Close", &g_mi.close) &&
-           bind_symbol(g_client, "MI_MM_RegisterCallback", &g_mi.subscribe) &&
-           bind_symbol(g_client, "MI_MM_UnRegisterCallback", &g_mi.unsubscribe) &&
-           bind_symbol(g_client, "MI_MM_SetAttr", &g_mi.set) && bind_symbol(g_client, "MI_MM_Start", &g_mi.start) &&
-           bind_symbol(g_client, "MI_MM_Stop", &g_mi.stop) && bind_symbol(g_client, "MI_MM_Resume", &g_mi.resume) &&
-           bind_symbol(g_client, "MI_MM_PushStream", &g_mi.push);
+    if (!g_system) return problem("libmi");
+    if (!g_client) g_client = dlopen("/vendor/lib/utopia/mi_ipc_client/libmi_client.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!g_client) return problem("libmi_client");
+
+    /* Firmware variants can omit these display and audio helpers. */
+    bind_symbol(g_system, "MI_DISP_GetCaps", &g_mi.display_caps);
+    bind_symbol(g_system, "MI_DISP_SetAspectRatio", &g_mi.aspect);
+    bind_symbol(g_system, "MI_DISP_GetDispRect", &g_mi.screen);
+    bind_symbol(g_system, "MI_DISP_SetOutputRect", &g_mi.position);
+    bind_symbol(g_system, "MI_DISP_ApplySetting", &g_mi.apply);
+    bind_symbol(g_system, "MI_AOUT_Init", &g_mi.aout_init);
+    bind_symbol(g_system, "MI_AOUT_Open", &g_mi.aout_open);
+    bind_symbol(g_system, "MI_AOUT_Close", &g_mi.aout_close);
+    return require_mi(g_system, "MI_SYS_Init", &g_mi.system_init) &&
+           require_mi(g_system, "MI_DISP_GetHandle", &g_mi.find_display) &&
+           require_mi(g_system, "MI_DISP_Open", &g_mi.open_display) &&
+           require_mi(g_system, "MI_DISP_Close", &g_mi.close_display) &&
+           require_mi(g_system, "MI_DISP_SetUnMute", &g_mi.show) &&
+           require_mi(g_client, "MI_MM_Init", &g_mi.init) &&
+           require_mi(g_client, "MI_MM_DeInit", &g_mi.deinit) &&
+           require_mi(g_client, "MI_MM_Open", &g_mi.open) &&
+           require_mi(g_client, "MI_MM_Close", &g_mi.close) &&
+           require_mi(g_client, "MI_MM_RegisterCallback", &g_mi.subscribe) &&
+           require_mi(g_client, "MI_MM_UnRegisterCallback", &g_mi.unsubscribe) &&
+           require_mi(g_client, "MI_MM_SetAttr", &g_mi.set) &&
+           require_mi(g_client, "MI_MM_Start", &g_mi.start) &&
+           require_mi(g_client, "MI_MM_Stop", &g_mi.stop) &&
+           require_mi(g_client, "MI_MM_Resume", &g_mi.resume) &&
+           require_mi(g_client, "MI_MM_PushStream", &g_mi.push);
 }
 
 static bool load_audio(void) {
@@ -173,6 +238,11 @@ static pcm_t *start_audio(void) {
 
 static bool accepted(status_t status) { return status <= 2; }
 
+bool media_open_audio(void) {
+    if (!g_session.pcm) g_session.pcm = start_audio();
+    return g_session.pcm != NULL;
+}
+
 static bool acquire_display(void) {
     const char *name = "MI_DISP_HD0";
     handle_t display = 0;
@@ -182,28 +252,54 @@ static bool acquire_display(void) {
             const char *name;
         } request = { 0, name };
         display = 0;
-        if (!accepted(g_mi.open_display(&request, &display)) || !display) return false;
+        status_t rc = g_mi.open_display(&request, &display);
+        if (!accepted(rc)) return problem_code("DISP_Open", rc);
+        if (!display) return problem("DISP_Open null");
         g_session.owns_display = true;
     }
     g_session.display = display;
+    if (g_mi.aspect) g_mi.aspect(display, 2, 0);
     return true;
 }
 
-static bool start_video(void) {
+static void fit_display(void) {
+    if (!g_mi.screen || !g_mi.position || !g_mi.apply) return;
+    screen_rect_t screen = {0};
+    handle_t display = g_session.display;
+    if (!accepted(g_mi.screen(display, &screen)) || !screen.width || !screen.height) return;
+    screen.x = screen.y = 0;
+    if (accepted(g_mi.position(display, &screen))) g_mi.apply(display);
+}
+
+static bool start_video(bool use_aout) {
     const struct {
         const char *name;
         uint32_t type;
     } request = { "Hotaru", 2 };
     handle_t decoder = 0;
-    if (!accepted(g_mi.open(&request, &decoder)) || !decoder) return false;
+    status_t rc = g_mi.open(&request, &decoder);
+    if (!accepted(rc)) {
+        /* An error may still return a handle belonging to another player. */
+        g_busy = rc == MI_OPEN_BUSY;
+        return problem_code("MM_Open", rc);
+    }
+    if (!decoder) return problem("MM_Open null");
     g_session.decoder = decoder;
     atomic_store(&g_ready, false);
-    atomic_store(&g_failed, false);
+    atomic_store(&g_terminal, UINT32_MAX);
     atomic_store(&g_active, decoder);
     const subscription_t events = { .notify = on_event, .mask = 0xf0000000U };
-    if (!accepted(g_mi.subscribe(decoder, &events, g_session.token))) return false;
+    rc = g_mi.subscribe(decoder, &events, g_session.token);
+    if (!accepted(rc)) return problem_code("MM_Callback", rc);
     g_session.subscribed = true;
     if (!acquire_display()) return false;
+    if (use_aout) {
+        /* Some video planes expect an output route even for video-only input.
+         * Game PCM is supplied separately through ALSA. */
+        _Alignas(8) const uint32_t defaults[4] = {0};
+        handle_t audio = 0;
+        if (accepted(g_mi.aout_open(defaults, &audio))) g_session.aout = audio;
+    }
 
     _Alignas(8) const video_format_t format = {
         .codec = MI_H264,
@@ -213,32 +309,50 @@ static bool start_video(void) {
         .flags = { [2] = 1, [3] = 1, [4] = 1 },
         .buffering = 4,
     };
+    rc = g_mi.set(decoder, MI_FORMAT, &format);
+    if (!accepted(rc)) return problem_code("MM_Format", rc);
+    /* These hints are optional. The required format already declares live video. */
     const uint32_t video_only[2] = { 1, 0 };
-    if (!accepted(g_mi.set(decoder, MI_FORMAT, &format)) || !accepted(g_mi.set(decoder, MI_VIDEO_ONLY, video_only)) ||
-        !accepted(g_mi.set(decoder, MI_LIVE, (const void *)(uintptr_t)1)))
-        return false;
-    _Alignas(8) const output_config_t output = { .video = 1, .mode = 7, .display = g_session.display };
-    if (!accepted(g_mi.start(decoder, &output))) return false;
+    g_mi.set(decoder, MI_VIDEO_ONLY, video_only);
+    g_mi.set(decoder, MI_LIVE, (const void *)(uintptr_t)1);
+    _Alignas(8) const output_config_t output = {
+        .video = 1, .mode = 7, .display = g_session.display, .audio = g_session.aout
+    };
+    rc = g_mi.start(decoder, &output);
+    if (!accepted(rc)) return problem_code("MM_Start", rc);
     g_session.started = true;
     g_session.pts = -1;
-    return !atomic_load(&g_failed);
+    if (!healthy()) return false;
+    fit_display();
+    return healthy();
 }
 
 bool media_open(void) {
-    if (g_session.initialized || !load_video() || !accepted(g_mi.system_init(NULL)) || !accepted(g_mi.init(NULL)))
-        return false;
+    if (g_session.initialized || g_session.pcm) return false;
+    g_busy = false;
+    g_error[0] = 0;
+    if (!load_video()) return false;
+    status_t rc = g_mi.system_init(NULL);
+    if (!accepted(rc)) return problem_code("SYS_Init", rc);
+    _Alignas(8) uint8_t caps[256] = {0}, audio_config[256] = {0};
+    if (g_mi.display_caps) g_mi.display_caps(caps);
+    bool use_aout = g_mi.aout_init && g_mi.aout_open && g_mi.aout_close &&
+                    accepted(g_mi.aout_init(audio_config));
+    rc = g_mi.init(NULL);
+    if (!accepted(rc)) return problem_code("MM_Init", rc);
     g_session.initialized = true;
-    if (!start_video()) {
+    if (!start_video(use_aout)) {
         media_close();
         return false;
     }
-    g_session.pcm = start_audio();
+    media_open_audio();
     return true;
 }
 
 bool media_video(const uint8_t *data, size_t size, uint32_t arrival_ms) {
-    if (!g_session.started || !data || size < 4 || size > UINT32_MAX || atomic_load(&g_failed)) return false;
-    if (data[0] || data[1] || (data[2] != 1 && (data[2] || data[3] != 1 || size < 5))) return false;
+    if (!g_session.started || !healthy()) return false;
+    if (!data || size < 4 || size > UINT32_MAX || data[0] || data[1] ||
+        (data[2] != 1 && (data[2] || data[3] != 1 || size < 5))) return problem("Annex B");
 
     /* A delayed or repeated millisecond tick must never make the video clock run backwards. */
     int64_t pts = 0;
@@ -247,22 +361,30 @@ bool media_video(const uint8_t *data, size_t size, uint32_t arrival_ms) {
         pts = g_session.pts + ((delta && delta <= INT32_MAX) ? delta : 1);
     }
     if (!g_session.resumed) {
-        if (atomic_load(&g_ready)) {
-            if (!accepted(g_mi.resume(g_session.decoder)) || !accepted(g_mi.show(g_session.display, 1))) {
-                atomic_store(&g_failed, true);
-                return false;
+        if (g_session.pts >= 0 && atomic_load(&g_ready)) {
+            status_t rc = g_mi.show(g_session.display, 1);
+            if (!accepted(rc)) {
+                g_session.failed = true;
+                return problem_code("DISP_UnMute", rc);
+            }
+            rc = g_mi.resume(g_session.decoder);
+            if (!accepted(rc)) {
+                g_session.failed = true;
+                return problem_code("MM_Resume", rc);
             }
             g_session.resumed = true;
         } else if (pts > START_TIMEOUT_MS) {
-            atomic_store(&g_failed, true);
-            return false;
+            g_session.failed = true;
+            return problem("FRAME_READY timeout");
         }
     }
     packet_t packet = { .pts_ms = pts, .payload = data, .bytes = (uint32_t)size, .track = 1 };
-    if (!accepted(g_mi.push(g_session.decoder, &packet))) return false;
+    status_t rc = g_mi.push(g_session.decoder, &packet);
+    if (!accepted(rc)) return problem_code("MM_PushStream", rc);
+    g_error[0] = 0;
     g_session.pts = pts;
     g_session.last_arrival = arrival_ms;
-    return !atomic_load(&g_failed);
+    return healthy();
 }
 
 bool media_audio(const int16_t *samples, size_t frames) {
@@ -290,6 +412,7 @@ bool media_audio(const int16_t *samples, size_t frames) {
 
 void media_close(void) {
     atomic_store(&g_active, 0);
+    if (g_session.started && !g_error[0]) healthy();
     if (g_session.pcm) {
         g_alsa.drop(g_session.pcm);
         g_alsa.close(g_session.pcm);
@@ -300,6 +423,7 @@ void media_close(void) {
         g_mi.unsubscribe(g_session.decoder, cancel);
     }
     if (g_session.decoder) g_mi.close(g_session.decoder);
+    if (g_session.aout) g_mi.aout_close(g_session.aout);
     if (g_session.owns_display) g_mi.close_display(g_session.display);
     if (g_session.initialized) g_mi.deinit();
     memset(&g_session, 0, sizeof(g_session));

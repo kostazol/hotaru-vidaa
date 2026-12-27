@@ -32,6 +32,14 @@ static unsigned major = 1, minor = 4;
 static bool bad_pitch;
 static int w, h, opacity, releases, raised, flips, unlocked, destroyed;
 static uint32_t data[1080][1936];
+static bool pending;
+bool software_pending(void) { return pending; }
+bool software_draw(void *argb, int pitch, int width, int height) {
+    assert(argb == data && pitch == sizeof data[0] && width == w && height == h);
+    data[h-1][w-1] = 0xff789abc;
+    pending = false;
+    return true;
+}
 
 static int release(void *object) {
     assert(object);
@@ -165,6 +173,11 @@ static void test_digits(void) {
     assert(count == 7 && received[5] == VIDAA_2 && received[6] == VIDAA_OK);
     display_input(&m, VIDAA_NONE);
     assert(count == 8 && received[7] == VIDAA_1);
+    display_reset_input();
+    m.page = DIAGNOSTICS;
+    push(0x100, 0, '0', 0);
+    display_input(&m, VIDAA_0);
+    assert(count == 9 && received[8] == VIDAA_0);
 }
 static int get_size(void *o, int *x, int *y) { assert(o == &surface); *x = w; *y = h; return 0; }
 static int get_format(void *o, unsigned *format) { assert(o == &surface); *format = ARGB; return 0; }
@@ -242,6 +255,13 @@ int main(void) {
     bad_pitch = false;
     unavailable = true;
     assert(display_open() && display_present(&m) && focus_calls == 3);
+    m.page = PLAYING;
+    m.video.software = true;
+    int before = flips;
+    assert(display_present(&m) && flips == before);
+    pending = true;
+    assert(display_present(&m) && flips == before+1 && opacity == 255);
+    assert(!pending && data[h-1][w-1] == 0xff789abc);
     m.page = ADDRESS;
     count = 0;
     display_input(&m, VIDAA_0);

@@ -1,5 +1,6 @@
 /* vidaa/display.c - VIDAA DirectFB window. Do not mix the TV ABI with desktop libdirectfb headers. */
 #include "display.h"
+#include "software.h"
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,21 +141,24 @@ bool display_open(void) {
 }
 
 bool display_present(const Model *m) {
-    if (m->page == PLAYING) {
+    bool cpu = m->page == PLAYING && m->video.software;
+    if (m->page == PLAYING && !cpu) {
         g_requested = false;
         return !g_window->opacity(g_window, 0);
     }
-    vidaa_draw(m, g_image, g_w, g_h);
+    if (cpu && !software_pending()) return true;
+    if (!cpu) vidaa_draw(m, g_image, g_w, g_h);
     void *frame = NULL;
     int pitch = 0;
     if (g_surface->lock(g_surface, WRITE_ONLY, &frame, &pitch)) return false;
     bool valid = frame && pitch >= 4*g_w && pitch <= 65536;
-    if (valid) {
+    if (valid && cpu) valid = software_draw(frame, pitch, g_w, g_h);
+    else if (valid) {
         for (int y = 0; y < g_h; ++y)
             memcpy((uint8_t *)frame + y*pitch, g_image + g_w*y, g_w*4);
     }
-    if (g_surface->unlock(g_surface) || !valid || g_surface->flip(g_surface, NULL, 0) ||
-        g_window->opacity(g_window, 255)) return false;
+    if (g_surface->unlock(g_surface) || !valid || g_surface->flip(g_surface, NULL, 0)) return false;
+    if ((!cpu || !g_requested) && g_window->opacity(g_window, 255)) return false;
     if (g_events && !g_requested && g_window->request_focus) {
         g_requested = !g_window->request_focus(g_window);
     }
@@ -197,7 +201,7 @@ static void digit(Model *m, int value, bool window) {
 }
 
 void display_input(Model *m, VidaaKey key) {
-    bool editing = vidaa_editing(m->page);
+    bool editing = vidaa_editing(m->page) || m->page == DIAGNOSTICS;
     /* Drain before OK so digits already in the window queue precede a separator.
      * Bound work during playback and discard input outside the active form. */
     for (int i = 0; g_events && g_events->get && i < 32; ++i) {
@@ -228,7 +232,7 @@ void display_input(Model *m, VidaaKey key) {
     if (key >= VIDAA_0 && key <= VIDAA_9) {
         if (editing && !g_unfocused) digit(m, key - VIDAA_0, false);
     } else vidaa_key(m, key);
-    if (editing && !vidaa_editing(m->page)) clear_digits();
+    if (editing && !vidaa_editing(m->page) && m->page != DIAGNOSTICS) clear_digits();
 }
 
 void display_close(void) {

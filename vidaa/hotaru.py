@@ -21,8 +21,8 @@ DIRECT = {
 ROUTES = [
     (("src/chiaki/", "src/app."), "LAN session: remote.c, search.c, model.c, test_remote.c, test_model.c"),
     (("src/input/",), "controller: pad.c, remote.c, test_pad.c"),
-    (("src/media/",), "timing and playback: hotaru_queue.c, media.c, test_media.c"),
-    (("src/config/",), "storage and migration: settings.c, test_model.c"),
+    (("src/media/",), "timing and playback: hotaru_queue.c, media.c, software.c, test_media.c, test_software.c"),
+    (("src/config/",), "storage and migration: settings.c, test_storage.c, test_model.c"),
     (("src/ui/",), "UI behaviour: model.c, draw.c, test_model.c, test_draw.c"),
     (("src/main.", "src/platform/"), "TV lifecycle: main.c, display.c, lifecycle.cpp and their tests"),
     (("src/net/",), "online services: outside LAN scope, review for shared behaviour only"),

@@ -21,7 +21,7 @@ AR_MAGIC = b"!<arch>\n"
 MAX_IPK = 32 * 1024 * 1024
 CA_SHA256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12"
 LICENSES = {name + ".txt" for name in (
-    "boost", "chiaki-ng", "curl", "gf-complete", "jerasure", "json-c",
+    "boost", "chiaki-ng", "curl", "ffmpeg", "gf-complete", "jerasure", "json-c",
     "libevent", "miniupnpc", "nanopb", "openssl", "opus",
 )}
 
@@ -70,7 +70,7 @@ def check_elf(elf, app):
 
 
 def launcher(package):
-    # HOTARU_DATA_DIR is inherited only when provisioned by the runtime.
+    # settings.c selects and verifies the private directory unless the runtime supplies one.
     return (
         "#!/bin/sh\n"
         "umask 077\n"

@@ -92,11 +92,11 @@ static const char *const notes[][2] = {
     [NETWORK] = {"Проверьте подключение к локальной сети.", "Check your local network connection."},
     [INVALID] = {"Проверьте введённое значение.", "Check the entered value."},
     [FAILED] = {"Нет связи или код устарел. Повторите попытку.", "No reply or expired code. Please try again."},
-    [LINKED] = {"Устройства связаны. Можно играть.", "Paired. Ready to play."},
+    [LINKED] = {"Привязка сохранена. Можно играть.", "Pairing saved. Ready to play."},
     [OFFLINE] = {"Проверьте сеть и питание PS5.", "Check your network and PS5 power."},
     [NO_VIDEO] = {"Видеопоток недоступен. Сеанс завершён.", "Video unavailable. Session ended."},
     [NO_STORE] = {"Настройки действуют до выхода.", "Settings apply until you exit."},
-    [NO_DECODER] = {"Видеодекодер занят или недоступен.", "Video decoder busy or unavailable."},
+    [NO_DECODER] = {"Видео не запустилось. Откройте диагностику.", "Video startup failed. Open Diagnostics."},
     [TRY_PIN] = {"Код входа не принят. Попробуйте снова.", "Passcode rejected. Please try again."},
     [LINK_TEMP] = {"Сопряжение действует до выхода.", "Pairing applies until you exit."},
     [CLEARED] = {"Сопряжение удалено.", "Pairing removed."},
@@ -147,23 +147,38 @@ static void home(const Model *m, bool english) {
     }
     if (paired && m->notice == ASLEEP) status = TR("PS5 в режиме покоя. Разбудите консоль.", "Your PS5 is in rest mode. Select Wake PS5.");
     text(80, 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
-    for (int i = 0; i < (paired ? 5 : 3); i++) {
-        int h = paired ? 51 : 66;
-        button(82, 288+i*(h+15), 480, h, i == m->focus, controls[i]);
+    int total = paired ? 6 : 4;
+    for (int i = 0; i < total; i++) {
+        int h = paired ? 46 : 61;
+        const char *label = i == total-1 ? TR("Диагностика (QR)", "Diagnostics (QR)") : controls[i];
+        button(82, 275+i*(h+(paired ? 10 : 16)), 480, h, i == m->focus, label);
     }
-    text(647, 562, 540, BODY, MUTED, TR("Локальная сеть   /   720p   /   60 кадров/с", "Local network   /   720p   /   60 fps"), true);
+    const char *mode = m->video.software ?
+        TR("Резервный режим   /   540p   /   30 кадров/с", "Software fallback   /   540p   /   30 fps") :
+        TR("Локальная сеть   /   720p   /   60 кадров/с", "Local network   /   720p   /   60 fps");
+    text(647, 562, 540, BODY, MUTED, mode, true);
+    if (m->storage_code) {
+        snprintf(summary, sizeof summary, TR("Ошибка хранения %d", "Storage error %d"), m->storage_code);
+        text(647, 597, 540, BODY, AMBER, summary, true);
+    } else if (*m->video.failure || *m->video.hardware) {
+        const char *why = *m->video.failure ? m->video.failure : m->video.hardware;
+        text(647, 597, 540, BODY, AMBER, why, true);
+    }
 }
 
 static void form(const Model *m, bool english) {
-    bool address = m->page == ADDRESS, account = m->page == ACCOUNT, pin = m->page == PIN;
-    const char *heading = address ? TR("Адрес PS5", "PS5 address") : account ? "PSN Account ID" :
+    bool address = vidaa_ip_field(m->page), account = m->page == ACCOUNT, pin = m->page == PIN;
+    bool pc = m->page == LOG_ADDRESS;
+    const char *heading = pc ? TR("Адрес ПК", "PC address") : address ? TR("Адрес PS5", "PS5 address") : account ? "PSN Account ID" :
                           pin ? TR("Код сопряжения", "Pairing code") : TR("Код входа", "Login passcode");
     text(80, 206, 620, HERO, INK, heading, false);
-    const char *first = address ? TR("Нужен IPv4 из вашей домашней сети.", "Use an IPv4 address on your home network.") :
+    const char *first = pc ? TR("Журнал на ПК по HTTP до 30 минут или выхода.", "Send logs via HTTP for 30 minutes or until exit.") :
+        address ? TR("Нужен IPv4 из вашей домашней сети.", "Use an IPv4 address on your home network.") :
         account ? TR("Введите числовой идентификатор аккаунта.", "Enter the decimal ID of your PSN account.") :
         pin ? TR("На PS5 откройте Настройки > Система >", "On PS5, open Settings > System >") :
         TR("Введите четыре цифры для входа в профиль.", "Enter your four-digit console login passcode.");
-    const char *second = address ? TR("На PS5 откройте Настройки > Сеть.", "On PS5, open Settings > Network.") :
+    const char *second = pc ? TR("Только для доверенной сети и вашего приёмника.", "Use your own receiver on a trusted network.") :
+        address ? TR("На PS5 откройте Настройки > Сеть.", "On PS5, open Settings > Network.") :
         account ? TR("Сетевое имя и пароль здесь не нужны.", "Your online name and password are not needed.") :
         pin ? TR("Дистанционная игра > Связать устройство.", "Remote Play > Link Device.") : "";
     text(80, 268, 643, BODY, MUTED, first, false);
@@ -186,7 +201,8 @@ static void form(const Model *m, bool english) {
         const char *key = i == 11 ? "<" : i == 9 && !address ? "C" : digit;
         button(790 + (i%3)*137, 159 + (i/3)*86, 119, 68, m->focus == i, key);
     }
-    button(790, 507, 393, 68, m->focus == 12, pin || m->page == LOGIN ? TR("Подтвердить", "Confirm") : TR("Далее", "Next"));
+    button(790, 507, 393, 68, m->focus == 12, pc ? TR("Включить журнал", "Start logging") :
+           pin || m->page == LOGIN ? TR("Подтвердить", "Confirm") : TR("Далее", "Next"));
 }
 
 static void account_entry(const Model *m, bool english) {
@@ -263,6 +279,32 @@ static bool qr_image(const char *url) {
     return true;
 }
 
+static void diagnostics(const Model *m, bool english) {
+    bool github = m->focus != 0;
+    text(80, 177, 635, TITLE, INK, github ? TR("Черновик GitHub Issue", "GitHub issue draft") :
+         TR("Диагностика", "Diagnostics"), false);
+    const char *p = m->report;
+    for (int i = 0; i < 9 && *p; ++i) {
+        char line[80];
+        size_t n = strcspn(p, "\n");
+        if (n >= sizeof line) break;
+        memcpy(line, p, n);
+        line[n] = 0;
+        text(80, 215 + 28*i, 640, BODY, i < 4 ? FOCUS : INK, line, false);
+        p += n;
+        if (*p) ++p;
+    }
+    if (!qr_image(m->qr_url)) text(736, 360, 460, LABEL, AMBER, TR("Нет QR-кода", "QR unavailable"), true);
+    text(80, 488, 640, BODY, github ? AMBER : MUTED, github ?
+         TR("Ссылка передаст отчёт GitHub. Нужен вход.", "Opening the link sends this report to GitHub. Sign in.") :
+         TR("Сканируйте QR, чтобы скопировать текст.", "Scan the QR code to copy the text."), false);
+    text(80, 516, 640, BODY, MUTED, github ?
+         TR("Проверьте текст перед публичной отправкой.", "Review the text before posting it publicly.") :
+         TR("Текст QR доступен без интернета.", "The text QR works offline."), false);
+    button(80, 540, 568, 60, true, github ? TR("Показать текстовый QR", "Show text QR") :
+           TR("Показать QR для GitHub", "Show GitHub QR"));
+}
+
 static void account_qr(const Model *m, bool english) {
     bool phone = m->page == PHONE_QR;
     if (!qr_image(m->qr_url)) {
@@ -315,9 +357,15 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     text(155, 78, 640, TITLE, INK, VIDAA_NAME, false);
     bool entry = m->page == NICKNAME || m->page == SONY_CODE;
     bool qr = m->page == PHONE_QR || m->page == SONY_QR;
-    text(890, 76, 310, BODY, MUTED, (entry || qr) && m->target.ip[0] ? m->target.ip : TR("Для VIDAA", "For VIDAA"), true);
+    const char *label = m->logging == LOG_ACTIVE ? TR("Журнал на ПК включён", "PC logging on") :
+                        m->logging == LOG_CONNECTING ? TR("Подключаем ПК...", "Connecting to PC...") :
+                        m->logging == LOG_FAILED ? TR("Нет связи с ПК", "PC unavailable") :
+                        (entry || qr) && m->target.ip[0] ? m->target.ip : TR("Для VIDAA", "For VIDAA");
+    text(890, 76, 310, BODY, m->logging == LOG_FAILED ? AMBER :
+         m->logging == LOG_ACTIVE ? FOCUS : MUTED, label, true);
     box(80, 110, 1120, 2, 0, TILE);
     if (m->page == HOME) home(m, english);
+    else if (m->page == DIAGNOSTICS) diagnostics(m, english);
     else if (entry) account_entry(m, english);
     else if (qr) account_qr(m, english);
     else if (m->page == FORGET) {
@@ -334,7 +382,9 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
                           TR("Подключение...", "Connecting...");
         text(80, 330, 1120, HERO, FOCUS, msg, true);
         char progress[160];
-        const char *hint = TR("Назад для отмены", "Press Back to cancel");
+        const char *hint = m->page == CONNECTING && m->video.software ?
+            TR("Резервный режим 540p 30 кадров/с", "Software fallback 540p 30 fps") :
+            TR("Назад для отмены", "Press Back to cancel");
         if (m->page == SCANNING && m->searched) {
             snprintf(progress, sizeof progress, TR("Адресных запросов: %u     Назад для отмены",
                                                    "Direct requests: %u     Press Back to cancel"), m->searched);
@@ -347,6 +397,11 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
         TR("Стрелки   Выбор         OK   Открыть         Назад   Выход", "Arrows   Navigate         OK   Select         Back   Exit") :
         entry ? TR("Стрелки   Выбор        OK   Ввод        AB / ab   Регистр        <   Стереть        Назад   Вернуться",
                    "Arrows   Navigate        OK   Enter        AB / ab   Case        <   Delete        Back   Return") :
+        m->page == DIAGNOSTICS ? (m->logging == LOG_ACTIVE || m->logging == LOG_CONNECTING ?
+          TR("OK   Сменить QR-код      0   Отключить журнал на ПК      Назад   Вернуться",
+             "OK   Switch QR code      0   Stop PC logging      Back   Return") :
+          TR("OK   Сменить QR-код      0   Включить журнал на ПК      Назад   Вернуться",
+             "OK   Switch QR code      0   Start PC logging      Back   Return")) :
         m->page == PHONE_QR ? TR("Назад   Закрыть QR-код", "Back   Close QR code") :
         m->page == SONY_QR ? TR("OK   Ввести код         Назад   Вернуться", "OK   Enter code         Back   Return") :
         TR("Стрелки   Выбор         OK   Подтвердить         Назад   Вернуться", "Arrows   Navigate         OK   Confirm         Back   Return"), false);

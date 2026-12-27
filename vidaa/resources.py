@@ -12,6 +12,8 @@ notice = Path("/usr/share/doc/fonts-dejavu-core/copyright").read_text()
 (out / "font-license.txt").write_text(notice.split("Files: debian/")[0])
 (out / "version.h").write_text(
     f'#define VIDAA_NAME "{app["name"]}"\n'
+    f'#define VIDAA_PACKAGE "{app["package"]}"\n'
+    f'#define VIDAA_RELEASE "{app["version"]}"\n'
     f'#define VIDAA_VERSION VIDAA_NAME "/{app["version"]}"\n'
     f'#define VIDAA_REGISTER "{app["register"]}"\n'
     f'#define VIDAA_CA_FILE "/APPS/pkgs/{app["package"]}/ca.pem"\n'

@@ -12,6 +12,13 @@ typedef enum {
     BAD_LOGIN_PIN, REQUEST_FAILED
 } Result;
 
+typedef struct {
+    bool attempted, software, busy;
+    uint32_t samples, errors, audio;
+    int quit;
+    char hardware[27], failure[20];
+} VideoStatus;
+
 bool search_begin(const char *ip);
 Result search_poll(char out[16]);
 /* Number of individual SRCH datagrams accepted by the local socket during auto-discovery. */
@@ -23,6 +30,8 @@ bool remote_init(void);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
 Result remote_connect(const Pair *pair);
+/* UI-thread snapshot. The last session's diagnostics survive remote_stop. */
+VideoStatus remote_video_status(void);
 Result remote_poll(Pair *target);
 void remote_login(const char *pin);
 void remote_pad(const VidaaPad *state);

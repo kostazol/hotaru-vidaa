@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 static void page(Model *m, Page next, Notice note) {
+    diagnostic_event(m, next, note);
     if (m->page == PHONE_QR) phone_close();
     if (m->page == RESOLVING) {
         if (m->sony) psn_cancel();
@@ -34,6 +35,7 @@ static void page(Model *m, Page next, Notice note) {
 static void cancel(Model *m) {
     search_end();
     remote_stop();
+    if (m->page == PLAYING || m->page == CONNECTING) m->video = remote_video_status();
     memset(&m->target, 0, sizeof m->target);
     page(m, HOME, HINT);
 }
@@ -42,7 +44,13 @@ static void submit(Model *m) {
     const char *s = m->digits;
     size_t n = strlen(s);
     m->notice = INVALID;
-    if (m->page == ADDRESS && vidaa_private(s)) {
+    if (m->page == LOG_ADDRESS && vidaa_private(s)) {
+        lanlog_begin(s, vidaa_time());
+        m->logging = lanlog_state();
+        page(m, DIAGNOSTICS, HINT);
+        diagnostic_report(m);
+    } else if (m->page == ADDRESS && vidaa_private(s)) {
+        diagnostic_record(m, "manual address");
         memset(&m->target, 0, sizeof m->target);
         strcpy(m->target.ip, s);
         page(m, NICKNAME, HINT);
@@ -62,7 +70,7 @@ static void submit(Model *m) {
 
 static void type_digit(Model *m, char ch) {
     size_t n = strlen(m->digits);
-    size_t max = m->page == ADDRESS ? 15 : m->page == ACCOUNT ? 20 : m->page == LOGIN ? 4 : 8;
+    size_t max = vidaa_ip_field(m->page) ? 15 : m->page == ACCOUNT ? 20 : m->page == LOGIN ? 4 : 8;
     if (n < max) {
         m->digits[n] = ch;
         m->digits[n+1] = 0;
@@ -75,7 +83,7 @@ static void keyboard(Model *m, VidaaKey key) {
     if (key >= VIDAA_0 && key <= VIDAA_9) {
         type_digit(m, '0' + key - VIDAA_0);
         /* Physical digit buttons leave OK free for separators and confirmation. */
-        if (m->page == ADDRESS) {
+        if (vidaa_ip_field(m->page)) {
             unsigned dots = 0;
             for (const char *p = m->digits; *p; ++p) dots += *p == '.';
             m->focus = dots < 3 && strlen(m->digits) < 15 ? 9 : 12;
@@ -93,7 +101,7 @@ static void keyboard(Model *m, VidaaKey key) {
         size_t n = strlen(m->digits);
         if (n) m->digits[n-1] = 0;
         m->notice = HINT;
-    } else if (f == 9 && m->page != ADDRESS) {
+    } else if (f == 9 && !vidaa_ip_field(m->page)) {
         memset(m->digits, 0, sizeof m->digits);
         m->notice = HINT;
     } else type_digit(m, "123456789.0"[f]);
@@ -171,12 +179,25 @@ void vidaa_suspend(Model *m) {
         page(m, NICKNAME, HINT);
 }
 
+static bool save_profile(Model *m, const Profile *profile) {
+    bool saved = vidaa_save(profile);
+    m->storage_error = !saved;
+    m->storage_code = vidaa_storage_error();
+    diagnostic_record(m, saved ? "storage saved" : "store failed");
+    return saved;
+}
+
 static void home(Model *m, VidaaKey key) {
     bool paired = m->settings.paired;
-    int count = paired ? 5 : 3;
+    int count = paired ? 6 : 4;
     if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus + count - 1) % count;
     if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus + 1) % count;
     if (key != VIDAA_OK) return;
+    if (m->focus == count-1) {
+        page(m, DIAGNOSTICS, HINT);
+        diagnostic_report(m);
+        return;
+    }
     if (paired && (m->focus == 0 || m->focus == 1)) {
         m->waking = m->focus == 1;
         if (search_begin(m->settings.pair.ip)) page(m, VERIFYING, HINT);
@@ -197,7 +218,7 @@ static void home(Model *m, VidaaKey key) {
             break;
         case 2:
             m->settings.english = !m->settings.english;
-            m->notice = !m->storage_error && vidaa_save(&m->settings) ? HINT : NO_STORE;
+            m->notice = !m->storage_error && save_profile(m, &m->settings) ? HINT : NO_STORE;
             break;
         case 3: page(m, FORGET, HINT); break;
     }
@@ -211,7 +232,13 @@ void vidaa_key(Model *m, VidaaKey key) {
         return;
     }
     if (key == VIDAA_BACK) {
-        if (m->page == PIN) {
+        if (m->page == LOG_ADDRESS) {
+            page(m, DIAGNOSTICS, HINT);
+            diagnostic_report(m);
+        } else if (m->page == DIAGNOSTICS) {
+            page(m, HOME, HINT);
+            m->focus = m->settings.paired ? 5 : 3;
+        } else if (m->page == PIN) {
             page(m, m->account_method == ACCOUNT ? ACCOUNT : NICKNAME, HINT);
             if (m->account_method == SONY_QR) m->focus = 42;
         } else if (m->page == ACCOUNT || m->page == PHONE_QR || m->page == SONY_QR ||
@@ -230,14 +257,28 @@ void vidaa_key(Model *m, VidaaKey key) {
     if (m->page == PLAYING) return;
     m->redraw = true;
     if (m->page == HOME) home(m, key);
+    else if (m->page == DIAGNOSTICS) {
+        if (key == VIDAA_0) {
+            bool running = m->logging == LOG_ACTIVE || m->logging == LOG_CONNECTING;
+            lanlog_stop();
+            m->logging = LOG_OFF;
+            if (!running) page(m, LOG_ADDRESS, HINT);
+        } else if (key == VIDAA_OK || (key >= VIDAA_UP && key <= VIDAA_RIGHT)) {
+            m->focus ^= 1;
+            diagnostic_report(m);
+        }
+    }
     else if (m->page == FORGET) {
         if (key != VIDAA_OK) {
             if (key >= VIDAA_UP && key <= VIDAA_RIGHT) m->focus ^= 1;
         } else if (!m->focus) cancel(m);
         else {
             Profile empty = {.english = m->settings.english};
-            bool removed = vidaa_save(&empty);
-            if (removed || !getenv("HOTARU_DATA_DIR")) m->settings = empty;
+            bool removed = save_profile(m, &empty);
+            if (removed) {
+                m->settings = empty;
+                m->video = (VideoStatus){0};
+            }
             page(m, HOME, removed ? CLEARED : CANNOT_SAVE);
         }
     } else if (m->page == NICKNAME || m->page == SONY_CODE) text_input(m, key);
@@ -266,7 +307,9 @@ void vidaa_tick(Model *m) {
             page(m, HOME, ASLEEP);
             m->focus = 1;
         } else {
+            diagnostic_record(m, "video setup");
             Result connect = remote_connect(p);
+            m->video = remote_video_status();
             if (connect == WAIT) page(m, CONNECTING, HINT);
             else page(m, HOME, connect == VIDEO_FAIL ? NO_DECODER : OFFLINE);
         }
@@ -330,12 +373,14 @@ void vidaa_tick(Model *m) {
             m->settings.pair = m->target;
             m->settings.paired = true;
             memset(&m->target, 0, sizeof m->target);
-            m->storage_error = !vidaa_save(&m->settings);
+            save_profile(m, &m->settings);
+            m->video = (VideoStatus){0};
             page(m, HOME, m->storage_error ? LINK_TEMP : LINKED);
         } else if (r == LIVE) page(m, PLAYING, HINT);
         else if (r == LOGIN_PIN || r == BAD_LOGIN_PIN) page(m, LOGIN, r == BAD_LOGIN_PIN ? TRY_PIN : HINT);
         else {
             remote_stop();
+            if (m->page != LINKING) m->video = remote_video_status();
             if (m->page == LINKING) page(m, PIN, FAILED);
             else if (m->page == CONNECTING && r == REQUEST_FAILED) page(m, HOME, CHECK_PAIR);
             else page(m, HOME, r == VIDEO_FAIL ? NO_VIDEO : OFFLINE);

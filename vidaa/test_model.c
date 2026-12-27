@@ -1,5 +1,4 @@
-/* vidaa/test_model.c - Menu, pairing, settings and loopback discovery without a console.
- * cc -std=c11 -O2 -Wall -Wextra -Werror vidaa/test_model.c vidaa/model.c vidaa/settings.c -o test_model */
+/* vidaa/test_model.c - Menu, pairing, settings and loopback discovery without a console. */
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #ifdef NDEBUG
@@ -374,6 +373,26 @@ void remote_login(const char *pin) {
 
 void remote_stop(void) { active = false; }
 
+VideoStatus remote_video_status(void) {
+    return (VideoStatus){.attempted=true, .software=true, .hardware="MM_Open 9"};
+}
+static LanlogState logging;
+static int reports;
+LanlogState lanlog_state(void) { return logging; }
+bool lanlog_begin(const char *ip, uint32_t now) {
+    (void)now;
+    assert(!strcmp(ip, HOST));
+    logging = LOG_CONNECTING;
+    return true;
+}
+void lanlog_stop(void) { logging = LOG_OFF; }
+void lanlog_tick(uint32_t now) { (void)now; }
+void lanlog_send(const char *report, uint32_t now) {
+    (void)now;
+    assert(logging == LOG_ACTIVE && !strstr(report, HOST) && !strstr(report, "private"));
+    ++reports;
+}
+
 static void choose(Model *m, int index) {
     for (int i = 0; i < 13 && m->focus != index; i++) vidaa_key(m, VIDAA_RIGHT);
     assert(m->focus == index);
@@ -670,6 +689,8 @@ static void model_test(void) {
     vidaa_key(&m, VIDAA_NONE);
     assert(!m.redraw);
     vidaa_key(&m, VIDAA_LEFT);
+    assert(m.focus == 3);
+    vidaa_key(&m, VIDAA_LEFT);
     assert(m.focus == 2);
     vidaa_key(&m, VIDAA_OK);
     assert(m.settings.english && m.notice == HINT);
@@ -749,6 +770,10 @@ static void model_test(void) {
     next_result = VIDEO_FAIL;
     vidaa_tick(&m);
     assert(m.page == HOME && m.notice == NO_VIDEO && !active);
+    choose(&m, 5);
+    assert(m.page == DIAGNOSTICS && strstr(m.report, "MM_Open 9") && strstr(m.report, "video stopped"));
+    assert(!strstr(m.qr_url, HOST));
+    vidaa_key(&m, VIDAA_BACK);
     choose(&m, 3);
     assert(m.page == FORGET && m.focus == 0);
     vidaa_key(&m, VIDAA_OK);
@@ -822,16 +847,48 @@ static void storage_test(const char *tmp) {
 
 static void volatile_test(void) {
     Model m = { 0 };
+    assert(!setenv(STORAGE, "invalid", 1));
     choose(&m, 2);
     assert(m.notice == NO_STORE);
     enter_pair(&m);
     next_result = PAIRED;
     vidaa_tick(&m);
-    assert(m.notice == LINK_TEMP && m.settings.paired);
+    assert(m.notice == LINK_TEMP && m.settings.paired && m.storage_code == EINVAL);
+    choose(&m, 3);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.notice == CANNOT_SAVE && m.settings.paired);
     verified_action(&m, false, READY_5 HOST_ID);
     assert(active);
     vidaa_key(&m, VIDAA_HOME);
     assert(m.quit && !active && !*m.digits);
+}
+
+static void diagnostics_test(void) {
+    Model m = {.boot=vidaa_time(), .nickname="private", .code="private123", .digits="987654321"};
+    choose(&m, 3);
+    assert(m.page == DIAGNOSTICS && !m.focus && !strcmp(m.report, m.qr_url));
+    assert(!strstr(m.report, "private") && !strstr(m.report, "987654321"));
+    vidaa_key(&m, VIDAA_OK);
+    assert(strstr(m.qr_url, "https://github.com/kostazol/hotaru-vidaa/issues/new?") == m.qr_url);
+    assert(strstr(m.qr_url, "&body=PS+Remote+Play%2F") && !strstr(m.qr_url, "private"));
+    vidaa_key(&m, VIDAA_0);
+    assert(m.page == LOG_ADDRESS && !*m.qr_url);
+    type(&m, "8.8.8.8");
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.notice == INVALID && logging == LOG_OFF);
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_0);
+    type(&m, HOST);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == DIAGNOSTICS && logging == LOG_CONNECTING && !*m.digits && !reports);
+    logging = LOG_ACTIVE;
+    diagnostic_tick(&m);
+    assert(m.logging == LOG_ACTIVE && reports == 1 && strstr(m.report, "enabled"));
+    vidaa_key(&m, VIDAA_0);
+    assert(logging == LOG_OFF && m.logging == LOG_OFF);
+    vidaa_key(&m, VIDAA_BACK);
+    assert(m.page == HOME && m.focus == 3);
 }
 
 int main(void) {
@@ -847,6 +904,7 @@ int main(void) {
     subnet_test();
     discovery_test();
     manual_search_test();
+    diagnostics_test();
     model_test();
     storage_test(tmp);
     assert(!rmdir(tmp) && !unsetenv(STORAGE));

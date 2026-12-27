@@ -13,7 +13,7 @@ key=$(python3 -B "$state" key)
 # Build a source snapshot from the gitlinks, so local experiments never change the static libraries.
 # git -c core.autocrlf=false submodule update --init --depth 1 -- chiaki-ng
 # git -C chiaki-ng -c core.autocrlf=false submodule update --init --depth 1 -- \
-#     third-party/curl third-party/nanopb third-party/jerasure third-party/gf-complete
+#     third-party/nanopb third-party/jerasure third-party/gf-complete
 submodules=(nanopb jerasure gf-complete)
 chiaki=$root/chiaki-ng
 sha=$(git -C "$root" rev-parse :chiaki-ng)
@@ -109,12 +109,13 @@ file test-arm
 # shellcheck disable=SC2016
 grep -E '^[a-f0-9].*\.tar.gz$' "$root/vidaa/deps.lock" | xargs -P 5 -n 2 bash -euc 'download "$1" "$2"' fetch
 grep -E '^[a-f0-9].*\.pem$' "$root/vidaa/deps.lock" | xargs -n 2 bash -euc 'download "$1" "$2"' fetch
+grep -E '^[a-f0-9].*\.tar.xz$' "$root/vidaa/deps.lock" | xargs -n 2 bash -euc 'download "$1" "$2"' fetch
 jobs=${JOBS:-$(nproc)}
 stage=$work/stage
 mkdir -p src build "$stage"/{include,lib,licenses}
 while read -r sum url; do
-    if [[ $url == *.tar.gz && ! -f src/$sum ]]; then
-        tar -xzf "downloads/${url##*/}" -C src
+    if [[ ( $url == *.tar.gz || $url == *.tar.xz ) && ! -f src/$sum ]]; then
+        tar -xf "downloads/${url##*/}" -C src
         touch "src/$sum"
     fi
 done < "$root/vidaa/deps.lock"
@@ -122,6 +123,24 @@ export PKG_CONFIG_LIBDIR=$stage/lib/pkgconfig
 unset PKG_CONFIG_PATH PKG_CONFIG_SYSROOT_DIR
 export CFLAGS="-O2 -fPIC -ffile-prefix-map=$work=. -ffunction-sections -fdata-sections"
 export CXXFLAGS="$CFLAGS"
+# Offline H.264 fallback. No file/network demuxers, encoders or external codecs.
+if [[ ! -s $stage/lib/libavcodec.a || ! -s $stage/lib/libavutil.a || ! -e build/ffmpeg/staged ]]; then
+    mkdir -p build/ffmpeg
+    (
+        cd build/ffmpeg
+        unset CC CXX AR CFLAGS CXXFLAGS
+        ../../src/ffmpeg-8.1.4/configure --prefix=/usr --enable-cross-compile --target-os=linux \
+            --arch=arm --cpu=cortex-a7 --cross-prefix="$target-" --enable-pic --enable-static \
+            --disable-shared --disable-debug --disable-doc --disable-programs --disable-autodetect \
+            --disable-network --disable-avformat --disable-avdevice --disable-avfilter --disable-swscale \
+            --disable-swresample --disable-everything --enable-decoder=h264 --enable-pthreads \
+            --extra-cflags='-O2 -ffunction-sections -fdata-sections -mfpu=neon-vfpv4'
+        make -j"$jobs" install-libs install-headers DESTDIR="$PWD/pkg"
+        cp -R pkg/usr/include/libav{codec,util} "$stage/include/"
+        cp pkg/usr/lib/libav{codec,util}.a "$stage/lib/"
+        touch staged
+    )
+fi
 if [[ ! -f build/openssl-static/staged || ! -s $stage/lib/libcrypto.a || ! -s $stage/lib/libssl.a ]]; then
     echo "Building OpenSSL"
     mkdir -p build/openssl-static
@@ -221,7 +240,7 @@ cmake -S "$source_dir" -B "$build" "${cmake_args[@]}" \
     -DCHIAKI_LIB_ENABLE_OPUS=ON -DCHIAKI_USE_SYSTEM_JERASURE=OFF -DCHIAKI_USE_SYSTEM_NANOPB=OFF \
     -DCHIAKI_USE_SYSTEM_CURL=OFF -Dnanopb_BUILD_GENERATOR=OFF \
     -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DUSE_LIBIDN2=OFF \
-    -DCURL_USE_OPENSSL=ON -DENABLE_THREADED_RESOLVER=ON -DCURL_USE_LIBUV=OFF -DCURL_USE_LIBSSH=OFF \
+    -DCURL_USE_OPENSSL=ON -DENABLE_THREADED_RESOLVER=ON -DCURL_USE_LIBUV=OFF \
     -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBSSH=OFF -DCURL_USE_GSSAPI=OFF \
     -DENABLE_ARES=OFF -DCURL_DISABLE_LDAP=ON -DCURL_USE_PKGCONFIG=OFF \
     -DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -DCURL_CA_PATH=/etc/ssl/certs -DCURL_CA_FALLBACK=ON \
@@ -235,7 +254,7 @@ for name in "${archives[@]}"; do
     archive=$(find "$build" -type f -name "$name" -print -quit)
     cp "$archive" "$stage/lib/$name"
 done
-archives+=(libjson-c.a libminiupnpc.a libevent.a libopus.a libssl.a libcrypto.a)
+archives+=(libjson-c.a libminiupnpc.a libevent.a libopus.a libssl.a libcrypto.a libavcodec.a libavutil.a)
 system_libs=(-lpthread -ldl -lrt -lm)
 { printf '@STAGING@/lib/%s ' "${archives[@]}"; echo "${system_libs[*]}"; } > "$stage/link.txt"
 cp "$source_dir/COPYING" "$stage/licenses/chiaki-ng.txt"
@@ -245,6 +264,7 @@ for name in gf-complete jerasure; do
     cp "$source_dir/third-party/$name/COPYING" "$stage/licenses/$name.txt"
 done
 cp src/openssl-3.5.10/LICENSE.txt "$stage/licenses/openssl.txt"
+cp src/ffmpeg-8.1.4/COPYING.LGPLv2.1 "$stage/licenses/ffmpeg.txt"
 cp downloads/cacert-2026-12-03.pem "$stage/include/vidaa-ca.pem"
 cp src/opus-1.4/COPYING "$stage/licenses/opus.txt"
 cp src/json-c-json-c-0.17-20230812/COPYING "$stage/licenses/json-c.txt"

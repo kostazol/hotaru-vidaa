@@ -13,6 +13,7 @@ The licenses directory contains the notices for the linked code and the embedded
 | chiaki-ng 43728af | chiaki-ng.txt |
 | OpenSSL 3.5.10 | openssl.txt |
 | libcurl 8.24.0 | curl.txt |
+| FFmpeg 8.1.4, libavcodec and libavutil (LGPL 2.1 or later) | ffmpeg.txt |
 | Project Nayuki QR Code generator (MIT) | qrcodegen.txt |
 | json-c 0.17 | json-c.txt |
 | Opus 1.4 | opus.txt |
@@ -22,6 +23,11 @@ The licenses directory contains the notices for the linked code and the embedded
 | nanopb | nanopb.txt |
 | Boost headers 1.83 | boost.txt |
 | DejaVu Sans | font-license.txt |
+
+The software video path uses [FFmpeg source](https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz).
+The decoder is built from unmodified sources. The public repository contains
+the source for the rest of the application and scripts to rebuild and relink it
+with a modified FFmpeg build. See vidaa/deps.lock, vidaa/deps.sh and vidaa/build.sh.
 
 The unmodified Mozilla CA certificate bundle in ca.pem is available from
 [curl, 2026-12-03](https://curl.se/ca/cacert-2026-12-03.pem)

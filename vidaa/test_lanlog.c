@@ -1,0 +1,232 @@
+/* Real libcurl handles. Mock the multi pump so tests never open a socket. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "version.h"
+#include "settings.c"
+#include <assert.h>
+#include <curl/curl.h>
+
+static CURLMcode pump(CURLM *, int *);
+static CURLMsg *pump_message(CURLM *, int *);
+static CURLcode response_status(CURL *, CURLINFO, long *);
+#undef curl_easy_getinfo
+#define curl_easy_getinfo response_status
+#define curl_multi_perform pump
+#define curl_multi_info_read pump_message
+#include "lanlog.c"
+#undef curl_multi_perform
+#undef curl_multi_info_read
+#undef curl_easy_getinfo
+
+VideoStatus remote_video_status(void) { return (VideoStatus){0}; }
+#include "diagnostics.c"
+
+#define HOST "172.20.1.25"
+#define SESSION "0123456789abcdef0123456789abcdef"
+static long status;
+static CURLcode result;
+static unsigned pumps;
+static const char report[] = VIDAA_VERSION "  VIDAA\nStore 0  Paired 1  MI 720p60\nMI OK  \n"
+                             "V 50  Err 0  PCM 2  Quit 0\n\n\n\n\n3s  connected";
+
+static CURLMcode pump(CURLM *multi, int *running) {
+    assert(multi && sender.multi == multi && sender.easy);
+    ++pumps;
+    *running = !status && result == CURLE_OK;
+    return CURLM_OK;
+}
+
+static CURLMsg *pump_message(CURLM *multi, int *remaining) {
+    static CURLMsg msg;
+    assert(multi == sender.multi);
+    *remaining = 0;
+    msg = (CURLMsg){.msg = CURLMSG_DONE, .easy_handle = sender.easy, .data.result = result};
+    return &msg;
+}
+
+static CURLcode response_status(CURL *easy, CURLINFO field, long *value) {
+    assert(easy == sender.easy && field == CURLINFO_RESPONSE_CODE);
+    *value = status;
+    return CURLE_OK;
+}
+
+static void check_request(bool identify) {
+    char *url = NULL;
+    assert(curl_easy_getinfo(sender.easy, CURLINFO_EFFECTIVE_URL, &url) == CURLE_OK);
+    assert(url && !strcmp(url, identify ? "http://" HOST ":18746/hotaru/identify" :
+                                         "http://" HOST ":18746/hotaru/event"));
+    if (identify) {
+        assert(!sender.headers);
+        return;
+    }
+    struct curl_slist *h = sender.headers;
+    assert(h && !strcmp(h->data, "X-Hotaru-Session: " SESSION));
+    assert(h->next && !strcmp(h->next->data, "Content-Type: text/plain") && !h->next->next);
+}
+
+static void reply(uint32_t now, long http, CURLcode transport) {
+    status = http;
+    result = transport;
+    lanlog_tick(now);
+    status = 0;
+    result = CURLE_OK;
+}
+
+static void identify(uint32_t now) {
+    assert(lanlog_state() == LOG_CONNECTING);
+    check_request(true);
+    assert(read_token(SESSION, 1, 13, NULL) == 13);
+    assert(read_token(SESSION + 13, 1, 19, NULL) == 19);
+    reply(now, 200, CURLE_OK);
+    assert(lanlog_state() == LOG_ACTIVE);
+}
+
+static void cleared(LanlogState expected) {
+    assert(lanlog_state() == expected);
+    assert(!sender.easy && !sender.multi && !sender.headers && !sender.attempts && !sender.queued);
+    assert(!sender.started && !sender.acknowledged && !sender.received);
+    assert(!memcmp(sender.events, (char[sizeof sender.events]){0}, sizeof sender.events));
+    assert(!memcmp(sender.token, (char[sizeof sender.token]){0}, sizeof sender.token));
+    assert(!memcmp(sender.ip, (char[sizeof sender.ip]){0}, sizeof sender.ip));
+}
+
+static void explicit_destination(void) {
+    const char *invalid[] = { NULL, "", "localhost", "http://" HOST, "192.168.0.1:8000", "127.0.0.1",
+                              "169.254.1.1", "172.32.0.1", "192.0.2.1", "::1", "10.0.0.1/other" };
+    cleared(LOG_OFF);
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        assert(!lanlog_begin(invalid[i], 20));
+        cleared(LOG_FAILED);
+        lanlog_send(report, 20);
+        lanlog_tick(21);
+    }
+    assert(!pumps);
+    assert(lanlog_begin("10.2.3.4", 40));
+    lanlog_send(report, 42);
+    assert(lanlog_begin(HOST, 44));
+    assert(!sender.queued && !pumps);
+    lanlog_stop();
+    lanlog_stop();
+    cleared(LOG_OFF);
+}
+
+static void strict_handshake(void) {
+    assert(lanlog_begin(HOST, 100));
+    assert(!read_token("A", 1, 1, NULL) && !read_token("x", SIZE_MAX, 5, NULL));
+    assert(!read_token("\0", 1, 1, NULL) && !read_token(SESSION "\n", 1, 33, NULL));
+    assert(read_token(SESSION, 1, 31, NULL) == 31);
+    reply(101, 200, CURLE_OK);
+    cleared(LOG_FAILED);
+    assert(lanlog_begin(HOST, 200));
+    assert(read_token(SESSION, 1, 32, NULL) == 32);
+    assert(read_token("\n", 1, 1, NULL) == 0);
+    reply(201, 200, CURLE_WRITE_ERROR);
+    cleared(LOG_FAILED);
+    assert(lanlog_begin(HOST, 300));
+    assert(read_token(SESSION, 1, 32, NULL) == 32);
+    reply(301, 302, CURLE_OK);
+    cleared(LOG_FAILED);
+}
+
+static void snapshots(void) {
+    assert(lanlog_begin(HOST, UINT32_MAX - 10));
+    lanlog_send(NULL, 0);
+    lanlog_send("Authorization: value", 0);
+    char data[514];
+    snprintf(data, sizeof data, "%s\n", report);
+    lanlog_send(data, 0);
+    snprintf(data, sizeof data, "%s\r", report);
+    lanlog_send(data, 0);
+    snprintf(data, sizeof data, "%s\xff", report);
+    lanlog_send(data, 0);
+    snprintf(data, sizeof data, "%s?code=secret", report);
+    lanlog_send(data, 0);
+    memset(data, 'a', sizeof data);
+    memcpy(data, report, sizeof report - 1);
+    data[512] = 0;
+    lanlog_send(data, 0);
+    memset(data, 'a', 512);
+    memcpy(data, report, sizeof VIDAA_VERSION "  VIDAA\nStore " - 1);
+    data[511] = '\n';
+    lanlog_send(data, 0);
+    assert(!sender.queued);
+    strcpy(data, report);
+    lanlog_send(data, 1);
+    memset(data, 0, sizeof data);
+    identify(2);
+    lanlog_tick(3);
+    check_request(false);
+    const char *first = sender.events[sender.head];
+    snprintf(data, sizeof data, "1 12\n%s", report);
+    assert(!strcmp(first, data));
+    for (uint32_t t = 4; t <= 40; ++t) lanlog_send(report, t);
+    assert(!strcmp(first, data) && sender.queued == QUEUE_SIZE);
+    reply(41, 204, CURLE_OK);
+    assert(!first[0] && sender.acknowledged == 1);
+    for (unsigned i = 2; i <= QUEUE_SIZE; ++i) {
+        lanlog_tick(42);
+        snprintf(data, sizeof data, "%u %u\n%s", i, i == QUEUE_SIZE ? 51 : i + 13, report);
+        assert(!strcmp(sender.events[sender.head], data));
+        reply(43, 204, CURLE_OK);
+    }
+    assert(!sender.queued && !sender.easy);
+    Model m = {.video = {.attempted = true, .software = true, .hardware = "MM_Open 9", .failure = "H.264 init"}};
+    strcpy(m.nickname, "SyntheticUser");
+    strcpy(m.code, "SyntheticCode");
+    strcpy(m.target.ip, HOST);
+    diagnostic_event(&m, HOME, NO_DECODER);
+    diagnostic_report(&m);
+    lanlog_send(m.report, 44);
+    lanlog_tick(45);
+    const char *body = sender.events[sender.head];
+    assert(sender.queued == 1 && strstr(body, "9 55\n" VIDAA_VERSION) == body);
+    assert(strstr(body, "MM_Open 9") && strstr(body, "video init failed"));
+    assert(!strstr(body, HOST) && !strstr(body, m.nickname) && !strstr(body, m.code));
+    lanlog_stop();
+    cleared(LOG_OFF);
+}
+
+static void retries_and_expiry(void) {
+    assert(lanlog_begin(HOST, 0));
+    lanlog_tick(TRANSFER_MS);
+    assert(!sender.easy && sender.attempts == 1);
+    lanlog_tick(TRANSFER_MS + 499);
+    assert(!sender.easy);
+    lanlog_tick(TRANSFER_MS + 500);
+    assert(sender.attempts == 2);
+    identify(TRANSFER_MS + 501);
+    lanlog_send(report, 3000);
+    reply(3001, 503, CURLE_OK);
+    assert(!sender.easy && sender.queued == 1 && sender.attempts == 1);
+    lanlog_tick(3501);
+    check_request(false);
+    assert(!strncmp(sender.events[sender.head], "1 3000\n", 7));
+    reply(3502, 0, CURLE_RECV_ERROR);
+    reply(4502, 0, CURLE_COULDNT_CONNECT);
+    cleared(LOG_FAILED);
+    assert(lanlog_begin(HOST, 5000));
+    identify(5001);
+    lanlog_send(report, 5002);
+    reply(5003, 200, CURLE_OK);
+    cleared(LOG_FAILED);
+    uint32_t start = UINT32_MAX - 1000;
+    assert(lanlog_begin(HOST, start));
+    identify(start + 1);
+    lanlog_send(report, start + SESSION_MS - 1);
+    lanlog_tick(start + SESSION_MS - 1);
+    check_request(false);
+    unsigned before = pumps;
+    lanlog_tick(start + SESSION_MS);
+    assert(before == pumps);
+    cleared(LOG_OFF);
+}
+
+int main(void) {
+    explicit_destination();
+    strict_handshake();
+    snapshots();
+    retries_and_expiry();
+    puts("PASS: LAN reports, private destinations, strict handshake, bounded queue, timeout, retry and cleanup");
+    return 0;
+}

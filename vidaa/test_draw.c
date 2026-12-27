@@ -6,6 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+uint32_t vidaa_time(void) { return 1000; }
+VideoStatus remote_video_status(void) { return (VideoStatus){0}; }
+void lanlog_send(const char *text, uint32_t now) { (void)text; (void)now; abort(); }
+void lanlog_tick(uint32_t now) { (void)now; }
+LanlogState lanlog_state(void) { return LOG_OFF; }
+
 static void dump(const char *name, const uint32_t *pixels, int width, int height) {
     char path[80];
     snprintf(path, sizeof path, "out/vidaa/%s-%d.bgra", name, height);
@@ -106,7 +112,7 @@ int main(int argc, char **argv) {
                     vidaa_draw(&m, pixels, w, h);
                     dump(en ? "address-en" : "address-ru", pixels, w, h);
                 }
-                if (p == ADDRESS || p == ACCOUNT || p == PIN || p == LOGIN) {
+                if (vidaa_ip_field(p) || p == ACCOUNT || p == PIN || p == LOGIN) {
                     for (int i = 0; i <= 12; ++i) {
                         m.focus = i;
                         m.digits[0] = 0;
@@ -126,6 +132,27 @@ int main(int argc, char **argv) {
                 vidaa_draw(&m, pixels, w, h);
                 if (argc > 1 && n == HINT) dump(en ? "paired-en" : "paired-ru", pixels, w, h);
             }
+            m.page = DIAGNOSTICS;
+            m.video = (VideoStatus){.attempted=true, .software=true, .hardware="MM_Open 9", .samples=187};
+            diagnostic_record(&m, "paired and saved");
+            diagnostic_record(&m, "check console");
+            diagnostic_record(&m, "connect");
+            diagnostic_record(&m, "connected");
+            diagnostic_record(&m, "user exit");
+            for (int j = 0; j < 2; ++j) {
+                m.focus = j;
+                diagnostic_report(&m);
+                assert(*m.qr_url && !strstr(m.qr_url, m.settings.pair.ip));
+                vidaa_draw(&m, pixels, w, h);
+                check_qr(m.qr_url, pixels, w);
+                if (argc > 1) dump(j ? (en ? "issue-en" : "issue-ru") :
+                                   (en ? "log-en" : "log-ru"), pixels, w, h);
+            }
+            m.logging = LOG_ACTIVE;
+            vidaa_draw(&m, pixels, w, h);
+            m.page = HOME;
+            m.storage_code = 13;
+            vidaa_draw(&m, pixels, w, h);
         }
         free(pixels);
     }

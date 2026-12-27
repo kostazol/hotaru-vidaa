@@ -1,6 +1,7 @@
 /* vidaa/hotaru.h - LAN-only model. Only the UI thread owns Model. */
 #pragma once
 #include "remote.h"
+#include "lanlog.h"
 #include "runtime.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,9 +13,12 @@ typedef struct {
 } Profile;
 
 typedef enum { HOME, SCANNING, ADDRESS, ACCOUNT, PIN, LINKING, CONNECTING, PLAYING, LOGIN, VERIFYING,
-               NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, FORGET } Page;
+               NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, DIAGNOSTICS, LOG_ADDRESS, FORGET } Page;
+static inline bool vidaa_ip_field(Page page) {
+    return page == ADDRESS || page == LOG_ADDRESS;
+}
 static inline bool vidaa_editing(Page page) {
-    return page == ADDRESS || page == ACCOUNT || page == PIN || page == LOGIN ||
+    return vidaa_ip_field(page) || page == ACCOUNT || page == PIN || page == LOGIN ||
            page == NICKNAME || page == SONY_CODE;
 }
 
@@ -37,6 +41,11 @@ typedef struct {
     char nickname[17], qr_url[768], code[129];
     bool uppercase, sony;
     Page account_method;
+    VideoStatus video;
+    int storage_code;
+    uint32_t boot, last_report;
+    LanlogState logging;
+    char events[5][32], report[512];
     uint32_t started;
     unsigned searched;
     bool redraw, quit, checking, waking, storage_error;
@@ -44,6 +53,11 @@ typedef struct {
 
 bool vidaa_account(const char *decimal, uint8_t account[8]);
 bool vidaa_load(Profile *profile);
+int vidaa_storage_error(void);
+void diagnostic_event(Model *m, Page next, Notice note);
+void diagnostic_record(Model *m, const char *event);
+void diagnostic_tick(Model *m);
+void diagnostic_report(Model *m);
 bool vidaa_save(const Profile *profile);
 void vidaa_key(Model *model, VidaaKey key);
 void vidaa_tick(Model *model);

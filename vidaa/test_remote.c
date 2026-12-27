@@ -9,11 +9,13 @@
 #include <opus/opus.h>
 #include <stdatomic.h>
 
-static bool fail_start;
+static bool fail_start, expect_cpu;
 static ChiakiErrorCode fake_start(ChiakiSession *s) {
     assert(s->connect_info.ps5 && s->connect_info.video_profile.codec == CHIAKI_CODEC_H264);
-    assert(s->connect_info.video_profile.width == 1280 && s->connect_info.video_profile.height == 720);
-    assert(s->connect_info.video_profile.max_fps == 60 && s->connect_info.video_profile.bitrate == 10000);
+    assert(s->connect_info.video_profile.width == (expect_cpu ? 960 : 1280));
+    assert(s->connect_info.video_profile.height == (expect_cpu ? 540 : 720));
+    assert(s->connect_info.video_profile.max_fps == (expect_cpu ? 30 : 60));
+    assert(s->connect_info.video_profile.bitrate == (expect_cpu ? 5000 : 10000));
     assert(s->video_sample_cb && s->audio_sink.frame_cb && s->event_cb);
     return fail_start ? CHIAKI_ERR_UNKNOWN : CHIAKI_ERR_SUCCESS;
 }
@@ -48,6 +50,17 @@ static ChiakiErrorCode fake_registration(ChiakiRegist *r, ChiakiLog *l, const Ch
 
 static atomic_int audio_frames, video_frames;
 static bool opened, allow_media;
+static bool allow_cpu, cpu_open;
+bool software_open(void) { return cpu_open = allow_cpu; }
+void software_close(void) { assert(cpu_open); cpu_open = false; }
+int software_decode(const uint8_t *buf, size_t n) {
+    assert(cpu_open && n == 5 && buf[4] == 0x65);
+    atomic_fetch_add(&video_frames, 1);
+    return 1;
+}
+bool media_busy(void) { return !allow_media; }
+const char *media_error(void) { return allow_media ? "" : "MM_Open 9"; }
+bool media_open_audio(void) { assert(cpu_open && !opened); return opened = true; }
 bool media_open(void) {
     assert(!opened);
     opened = allow_media;
@@ -99,6 +112,16 @@ int main(void) {
     remote_stop();
     assert(remote_wake(&p));
     assert(remote_connect(&p) == VIDEO_FAIL);
+    assert(remote_video_status().busy && !strcmp(remote_video_status().failure, "H.264 init"));
+    allow_cpu = expect_cpu = true;
+    assert(remote_connect(&p) == WAIT && cpu_open && remote_video_status().software);
+    send_media();
+    remote_stop();
+    VideoStatus snapshot = remote_video_status();
+    assert(snapshot.samples == 1 && snapshot.audio == 1 && !strcmp(snapshot.hardware, "MM_Open 9"));
+    assert(!opened && !cpu_open && !g_queue);
+    audio_frames = video_frames = 0;
+    expect_cpu = false;
     allow_media = true;
     fail_start = true;
     assert(remote_connect(&p) == IO_ERROR && !opened && !g_queue);

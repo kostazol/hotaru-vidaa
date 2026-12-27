@@ -13,9 +13,11 @@ An independent, experimental PS5 Remote Play client for Hisense VIDAA TVs. The T
 - For private profiles or lookup outages, select **Sign in to PSN (QR)**, sign in on Sony's site on your phone and enter the one-time `code` from the final URL on the TV. The app does not save PSN tokens. **Numeric Account ID** skips both online services.
 - Finish pairing with the separate eight-digit Remote Play code shown by the PS5.
 - Navigate English or Russian menus with the TV remote at 720p or 1080p.
-- Request a 720p60 H.264 SDR stream, decode Opus audio and send input from one gamepad.
+- Save the console and language between launches. Select **Forget console** before uninstalling to clear the local pairing.
+- Request 720p60 H.264 SDR using the TV's video plane, with a 540p30 software fallback if hardware startup fails. Decode Opus audio and send input from one gamepad.
+- Open **Diagnostics (QR)** for an offline report. Press OK to show a separate link to a prefilled GitHub issue. Opening the link sends the report to GitHub. Posting is manual.
 
-TV testing confirmed discovery and remote number keys in 0.1.4. The new account screens have been tested with Linux fixtures and ARM emulation. Real sign-in, pairing, playback and controller support still need verification on a TV. The screenshot comes from the software renderer. Local builds produce an unsigned IPK.
+TV testing confirmed discovery and remote number keys in 0.1.4 and pairing in 0.1.5. That build lost the pairing on exit and failed to start video. Persistence, playback and controller support in 0.1.6 still need verification on a TV. The screenshot comes from the software renderer. Local builds produce an unsigned IPK.
 
 ## Build
 
