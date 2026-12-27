@@ -32,9 +32,29 @@ static struct {
     unsigned init, deinit, closed, unsubscribed, stopped, display_closed, started, resumed, shown, pushed;
     unsigned system, caps, route_init, aspect, route_open, route_close, hints, fits;
     unsigned pcm_close, pcm_drop, waits, prepares, written;
-    int64_t pts;
+    int64_t pts, video_ms;
+    unsigned now, clock_calls;
+    bool no_clock, no_delay;
+    long queued;
     event_fn notify;
 } g_test;
+
+uint32_t vidaa_time(void) { return g_test.now; }
+
+static status_t read_clock(handle_t decoder, uint32_t id, const void *input, void *result) {
+    assert(decoder == DECODER && id == 0x2003 && !input && !((uintptr_t)result % 8));
+    ++g_test.clock_calls;
+    if (g_test.no_clock) return 7;
+    memcpy(result, &g_test.video_ms, sizeof g_test.video_ms);
+    return 0;
+}
+
+static int pcm_delay(pcm_t *pcm, long *delay) {
+    assert(pcm);
+    if (g_test.no_delay) return -EINVAL;
+    *delay = g_test.queued;
+    return 0;
+}
 
 static int fake_access(const char *path, int mode) {
     assert(!strcmp(path, "/dev/binder") && mode == (R_OK | W_OK));
@@ -300,6 +320,8 @@ static void *fake_symbol(void *library, const char *symbol) {
         OPTIONAL(MI_AOUT_Init, route_init),
         OPTIONAL(MI_AOUT_Open, open_route),
         OPTIONAL(MI_AOUT_Close, close_route),
+        OPTIONAL(MI_MM_GetAttr, read_clock),
+        OPTIONAL(snd_pcm_delay, pcm_delay),
         FAKE(snd_pcm_open, pcm_open),
         FAKE(snd_pcm_set_params, pcm_configure),
         FAKE(snd_pcm_writei, pcm_write),
@@ -402,25 +424,25 @@ static void optional_features(void) {
 
 static void playback(void) {
     memset(&g_test, 0, sizeof(g_test));
-    assert(!media_audio(g_samples, 4) && !media_video(g_unit, sizeof(g_unit), 0));
+    assert(!media_audio(g_samples, 4) && !media_video(g_unit, sizeof(g_unit), 0, true));
     assert(media_open(1280,720,60,false) && !media_open(1280,720,60,false) && g_test.notify);
-    assert(!media_video(NULL, 4, 0) && !media_video(g_unit, 4, 0));
+    assert(!media_video(NULL, 4, 0, true) && !media_video(g_unit, 4, 0, true));
     assert(!strcmp(media_error(), "Annex B"));
-    assert(media_video(g_unit, sizeof(g_unit), UINT32_MAX - 5) && g_test.pts == 0);
+    assert(media_video(g_unit, sizeof(g_unit), UINT32_MAX - 5, true) && g_test.pts == 0);
     assert(!media_error()[0]);
     g_test.notify(DECODER + 1, MI_FRAME_READY, NULL, NULL);
-    assert(media_video(g_unit, sizeof(g_unit), 10) && g_test.pts == 16 && !g_test.resumed);
+    assert(media_video(g_unit, sizeof(g_unit), 10, true) && g_test.pts == 16 && !g_test.resumed);
     g_test.notify(DECODER, MI_FRAME_READY, NULL, NULL);
-    assert(media_video(g_unit, sizeof(g_unit), 10) && g_test.pts == 17 && g_test.resumed == 1);
+    assert(media_video(g_unit, sizeof(g_unit), 10, true) && g_test.pts == 17 && g_test.resumed == 1);
     g_test.notify(DECODER, MI_FRAME_SHOWN, NULL, NULL);
-    assert(media_video(g_unit + 1, sizeof(g_unit) - 1, 26) && g_test.resumed == 1 && g_test.shown == 1);
+    assert(media_video(g_unit + 1, sizeof(g_unit) - 1, 26, true) && g_test.resumed == 1 && g_test.shown == 1);
     g_test.push_failure = true;
-    assert(!media_video(g_unit, sizeof(g_unit), 42));
+    assert(!media_video(g_unit, sizeof(g_unit), 42, true));
     assert(!strcmp(media_error(), "MM_PushStream 3"));
     g_test.push_failure = false;
-    assert(media_video(g_unit, sizeof(g_unit), 58) && !media_error()[0]);
+    assert(media_video(g_unit, sizeof(g_unit), 58, true) && !media_error()[0]);
     g_test.notify(DECODER, MI_ERROR, NULL, NULL);
-    assert(!media_video(g_unit, sizeof(g_unit), 74));
+    assert(!media_video(g_unit, sizeof(g_unit), 74, true));
 
     assert(!media_audio(NULL, 4) && !media_audio(g_samples, 0));
     g_test.starve = true;
@@ -434,34 +456,123 @@ static void playback(void) {
     media_close();
     assert(g_test.pcm_drop == 1 && g_test.pcm_close == 1 && !g_test.display_closed);
     assert(g_test.closed == 1 && g_test.stopped == 1 && g_test.unsubscribed == 1 && g_test.deinit == 1);
-    assert(!media_audio(g_samples, 4) && !media_video(g_unit, sizeof(g_unit), 90));
+    assert(!media_audio(g_samples, 4) && !media_video(g_unit, sizeof(g_unit), 90, true));
     assert(!strcmp(media_error(), "MM_Event 2"));
+}
+
+static void timestamp_test(void) {
+    const uint8_t header[] = {0,0,1,0x67,0x64};
+    memset(&g_test, 0, sizeof g_test);
+    assert(media_open(1280,720,60,false));
+    g_test.now = UINT32_MAX - 20;
+    assert(media_video(g_unit, sizeof g_unit, 1120, true) && g_test.pts == 0);
+    assert(media_video(header, sizeof header, 1010, false) && g_test.pts == 1);
+    g_test.now = 29;
+    g_test.notify(DECODER, MI_FRAME_READY, NULL, NULL);
+    assert(media_stats().ready == MI_FRAME_READY && media_stats().ready_ms == 50);
+    assert(media_video(g_unit, sizeof g_unit, 1136, true) && g_test.pts == 16);
+    assert(media_stats().resumed == 1);
+    g_test.now = 72;
+    g_test.notify(DECODER, MI_FRAME_SHOWN, NULL, NULL);
+    assert(media_stats().ready_ms == 50 && media_stats().ready == MI_FRAME_READY && media_shown() == 1);
+    assert(media_video(header, sizeof header, 0, false) && g_test.pts == 17);
+    assert(media_video(header, sizeof header, 5000, false) && g_test.pts == 18);
+    assert(media_video(g_unit, sizeof g_unit, 1136, true) && g_test.pts == 19);
+    assert(media_video(g_unit, sizeof g_unit, 1122, true) && g_test.pts == 20);
+    assert(media_video(g_unit, sizeof g_unit, 1152, true) && g_test.pts == 32);
+    media_close();
+    assert(media_stats().resumed && media_stats().ready_ms == 50);
+
+    assert(media_open(1280,720,60,false));
+    assert(!media_stats().resumed && !media_stats().ready);
+    assert(media_video(header, sizeof header, 9999, false) && g_test.pts == 0);
+    assert(media_video(g_unit, sizeof g_unit, UINT32_MAX - 9, true) && g_test.pts == 1);
+    assert(media_video(header, sizeof header, UINT32_MAX - 100, false) && g_test.pts == 2);
+    assert(media_video(g_unit, sizeof g_unit, 6, true) && g_test.pts == 17);
+    media_close();
+}
+
+static void early_ready(void) {
+    const uint8_t sps[] = {0,0,1,0x67,0x64};
+    memset(&g_test, 0, sizeof g_test);
+    assert(media_open(1280,720,60,false));
+    assert(media_video(sps, sizeof sps, 100, false));
+    g_test.notify(DECODER, MI_FRAME_CHANGED, NULL, NULL);
+    assert(media_stats().ready == MI_FRAME_CHANGED && media_stats().ready_ms == 0);
+    g_test.now = 180;
+    assert(media_video(g_unit, sizeof g_unit, 180, true) && !g_test.resumed);
+    assert(media_video(g_unit, sizeof g_unit, 196, true));
+    assert(g_test.resumed == 1 && g_test.shown == 1 && media_stats().resumed);
+    g_test.now = 240;
+    g_test.notify(DECODER, MI_FRAME_SHOWN, NULL, NULL);
+    assert(media_stats().ready == MI_FRAME_CHANGED && media_stats().ready_ms == 0);
+    media_close();
+}
+
+static void playback_metrics(void) {
+    memset(&g_test, 0, sizeof g_test);
+    assert(media_open(1280,720,60,false));
+    for (unsigned i = 0; i < 80; ++i) {
+        if (i == 1) g_test.notify(DECODER, MI_FRAME_CHANGED, NULL, NULL);
+        if (i == 31) g_test.video_ms = 480;
+        if (i == 63) g_test.no_clock = true;
+        assert(media_video(g_unit, sizeof g_unit, i * 16, true));
+    }
+    MediaStats v = media_stats();
+    assert(g_test.clock_calls == 4 && v.clock_samples == 3 && v.clock_advances == 1);
+    assert(v.lag_ms == 47 * 16 - 480 && v.ready == MI_FRAME_CHANGED);
+    assert(media_pcm_delay() == 0);
+    g_test.queued = 2400;
+    assert(media_audio(g_samples, 1));
+    assert(media_pcm_delay() == 50);
+    g_test.queued = 960;
+    assert(media_pcm_delay() == 20);
+    assert(media_audio(g_samples + 2, 1));
+    assert(media_pcm_delay() == 20);
+    g_test.queued = -1;
+    assert(media_audio(g_samples + 4, 1));
+    assert(media_pcm_delay() == -1);
+    g_test.no_delay = true;
+    assert(media_audio(g_samples + 6, 1));
+    assert(media_pcm_delay() == -1);
+    v = media_stats();
+    assert(v.pcm_samples == 2 && v.pcm_peak_ms == 50 && v.pcm_ms == 20);
+    media_close();
+    assert(media_pcm_delay() == -1);
+    g_test.no_helpers = true;
+    g_test.written = 0;
+    assert(media_open(1280,720,60,false));
+    assert(media_audio(g_samples, 1));
+    for (unsigned i = 0; i < 16; ++i) assert(media_video(g_unit, sizeof g_unit, i * 16, true));
+    assert(!media_stats().clock_samples && !media_stats().pcm_samples && !media_stats().pcm_peak_ms);
+    assert(media_pcm_delay() == -1);
+    media_close();
 }
 
 static void faults(void) {
     memset(&g_test, 0, sizeof(g_test));
     g_test.no_audio = true;
     assert(media_open(1280,720,60,false) && !media_audio(g_samples, 4));
-    assert(media_video(g_unit, sizeof(g_unit), 10));
-    assert(!media_video(g_unit, sizeof(g_unit), 3010));
+    assert(media_video(g_unit, sizeof(g_unit), 10, true));
+    assert(!media_video(g_unit, sizeof(g_unit), 3010, true));
     media_close();
     assert(!strcmp(media_error(), "FRAME_READY timeout"));
     g_test.no_audio = false;
     g_test.bad_pcm = g_test.resume_failure = true;
     assert(media_open(1280,720,60,false) && !media_audio(g_samples, 4) && g_test.pcm_close == 1);
-    assert(media_video(g_unit, sizeof(g_unit), 10));
+    assert(media_video(g_unit, sizeof(g_unit), 10, true));
     g_test.notify(DECODER, MI_FRAME_READY, NULL, NULL);
-    assert(!media_video(g_unit, sizeof(g_unit), 26));
-    assert(!media_video(g_unit, sizeof(g_unit), 42) && g_test.resumed == 1);
+    assert(!media_video(g_unit, sizeof(g_unit), 26, true));
+    assert(!media_video(g_unit, sizeof(g_unit), 42, true) && g_test.resumed == 1);
     media_close();
     assert(g_test.pcm_close == 1 && !g_test.pcm_drop);
     assert(!strcmp(media_error(), "MM_Resume 3"));
     g_test.resume_failure = false;
     g_test.show_failure = true;
     assert(media_open(1280,720,60,false) && !media_error()[0]);
-    assert(media_video(g_unit, sizeof(g_unit), 10));
+    assert(media_video(g_unit, sizeof(g_unit), 10, true));
     g_test.notify(DECODER, MI_FRAME_READY, NULL, NULL);
-    assert(!media_video(g_unit, sizeof(g_unit), 26));
+    assert(!media_video(g_unit, sizeof(g_unit), 26, true));
     media_close();
     assert(!strcmp(media_error(), "DISP_UnMute 3") && g_test.resumed == 1);
     g_test.show_failure = false;
@@ -479,9 +590,12 @@ int main(void) {
     g_test.hevc = true;
     assert(media_open(1920,1080,60,true));
     const uint8_t sps[] = {0,0,1,0x42,1,1,2};
-    assert(media_video(sps, sizeof sps, 0) && g_test.pushed == 1);
+    assert(media_video(sps, sizeof sps, 0, false) && g_test.pushed == 1);
     media_close();
     playback();
+    timestamp_test();
+    early_ready();
+    playback_metrics();
     faults();
     puts("VIDAA media fake MI/ALSA checks passed");
     return 0;

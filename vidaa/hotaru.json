@@ -1,6 +1,8 @@
 {
   "reviewed": "9f80f93820af958cc08d7721824fba0bfa38490f",
   "inputs": {
+    "src/input/haptic.c": "5ab101fe7d6740b5cb2499d8bf29cfdf28176a25",
+    "src/input/haptic.h": "6fbeb1f919543040045f0ecf119cef50662eb58e",
     "src/chiaki/session_real.c": "03889a5894f889bf29ad37d2a20b01a65c7f049f",
     "src/vendor/qrcodegen.c": "2cf0e24d93dbe923de84196df8b472a1e1a9ffbb",
     "src/vendor/qrcodegen.h": "55e024eae09906eea114671625a89b44cde796d0",

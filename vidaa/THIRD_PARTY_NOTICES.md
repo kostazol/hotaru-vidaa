@@ -1,6 +1,6 @@
 # PS Remote Play for VIDAA
 
-This client uses the threaded media queues from [Hotaru](https://github.com/renjfk/hotaru-webos)
+This client uses the threaded media queues, pacer and haptics converter from [Hotaru](https://github.com/renjfk/hotaru-webos)
 and the [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) Remote Play library.
 Their AGPLv3 terms with additional OpenSSL permissions are in LICENSE and licenses/chiaki-ng.txt.
 The VIDAA frontend, controller drawing, launcher and packaging are specific to this port.

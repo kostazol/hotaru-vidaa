@@ -4,7 +4,10 @@
 
 #include <stdlib.h>
 
-enum { VIDEO_SLOTS = 12, AUDIO_SLOTS = 10, MAX_VIDEO_BYTES = 4 * 1024 * 1024, MAX_AUDIO_BYTES = 65536 };
+/* At 60 fps a 200 ms delay occupies 12 slots. Keep room for a burst and
+ * retain the old 48 MiB video payload ceiling (plus feeder's 25% headroom).
+ * A libchiaki frame of 512 LAN MTU-sized units fits well below 2 MiB. */
+enum { VIDEO_SLOTS = 24, AUDIO_SLOTS = 32, MAX_VIDEO_BYTES = 2 * 1024 * 1024, MAX_AUDIO_BYTES = 65536 };
 
 struct VidaaMediaQueue {
     feeder_t *video, *audio;
@@ -17,15 +20,13 @@ _Static_assert(_Generic(&feeder_push, bool (*)(feeder_t *, int, const void *, si
                "Review feeder_push ownership and return semantics after the Hotaru update");
 
 static void deliver_video(int tag, uint8_t *data, size_t size, uint32_t pushed_ms, void *user) {
-    (void)tag;
     VidaaMediaQueue *queue = user;
-    queue->on_video(data, size, pushed_ms);
+    queue->on_video(data, size, pushed_ms, (unsigned)tag);
 }
 
 static void deliver_audio(int tag, uint8_t *data, size_t size, uint32_t pushed_ms, void *user) {
-    (void)pushed_ms;
     VidaaMediaQueue *queue = user;
-    queue->on_audio((VidaaAudioType)tag, data, size);
+    queue->on_audio((VidaaAudioType)tag, data, size, pushed_ms);
 }
 
 VidaaMediaQueue *hotaru_queue_start(VidaaVideoConsumer video, VidaaAudioConsumer audio) {
@@ -43,8 +44,8 @@ VidaaMediaQueue *hotaru_queue_start(VidaaVideoConsumer video, VidaaAudioConsumer
     return queue;
 }
 
-bool hotaru_queue_video(VidaaMediaQueue *queue, const uint8_t *data, size_t size) {
-    return queue && data && size && size <= MAX_VIDEO_BYTES && feeder_push(queue->video, 0, data, size);
+bool hotaru_queue_video(VidaaMediaQueue *queue, const uint8_t *data, size_t size, unsigned epoch) {
+    return queue && data && size && size <= MAX_VIDEO_BYTES && feeder_push(queue->video, (int)epoch, data, size);
 }
 
 bool hotaru_queue_audio(VidaaMediaQueue *queue, VidaaAudioType type, const void *data, size_t size) {
@@ -62,6 +63,13 @@ void hotaru_queue_stop(VidaaMediaQueue *queue) {
 void hotaru_queue_stats(VidaaMediaQueue *queue, unsigned *dropped, unsigned *depth_max) {
     feeder_stats_t stats = {0};
     if (queue) feeder_stats(queue->video, &stats, false);
+    *dropped = stats.dropped;
+    *depth_max = stats.depth_max;
+}
+
+void hotaru_queue_audio_stats(VidaaMediaQueue *queue, unsigned *dropped, unsigned *depth_max) {
+    feeder_stats_t stats = {0};
+    if (queue) feeder_stats(queue->audio, &stats, false);
     *dropped = stats.dropped;
     *depth_max = stats.depth_max;
 }

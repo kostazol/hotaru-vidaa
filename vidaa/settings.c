@@ -107,38 +107,38 @@ typedef struct {
     uint8_t english, paired;
     Pair pair;
 } Record;
+/* HT01 ends after the pairing. HT02..04 append the first 4, 5 or 6
+ * quality bytes, followed by the same 16-byte diagnostic address. */
 typedef struct {
     Record base;
-    uint8_t resolution, fps, bitrate, smoothing;
-    char log_ip[16];
-} Record2;
-typedef struct {
-    Record base;
-    VideoQuality quality;
-    char log_ip[16];
-} Record3;
-_Static_assert(sizeof(Record) == 68 && sizeof(Record2) == 88, "legacy settings record sizes");
-_Static_assert(sizeof(Record3) == 89 && offsetof(VideoQuality, codec) == 4, "HT03 layout");
+    uint8_t extra[6 + 16];
+} Stored;
+_Static_assert(sizeof(Record) == 68 && sizeof(Stored) == 90, "settings layout");
+_Static_assert(sizeof(VideoQuality) == 6 && offsetof(VideoQuality, codec) == 4 &&
+               offsetof(VideoQuality, stock_buffer) == 5, "quality layout");
 
-/* HT02 placed the IP immediately after smoothing. Decode the old record
- * explicitly so the first digit of the IP can never be taken as a codec. */
-static bool decode_record(Record3 *full, size_t size) {
+static bool decode_record(const Stored *full, size_t size, Profile *p) {
     if (size == sizeof(Record)) return !memcmp(full->base.magic, "HT01", 4);
-    if (size == sizeof(Record2)) {
-        Record2 old;
-        memcpy(&old, full, sizeof old);
-        if (memcmp(old.base.magic, "HT02", 4) || old.bitrate >= 7) return false;
-        full->quality = (VideoQuality){old.resolution, old.fps, old.bitrate, old.smoothing, STREAM_AVC};
-        memcpy(full->log_ip, old.log_ip, sizeof old.log_ip);
-    } else if (size != sizeof *full || memcmp(full->base.magic, "HT03", 4)) return false;
-    return quality_valid(full->quality) && !full->log_ip[15] &&
-           (!full->log_ip[0] || vidaa_private(full->log_ip));
+    size_t width;
+    if (!memcmp(full->base.magic, "HT02", 4)) width = 4;
+    else if (!memcmp(full->base.magic, "HT03", 4)) width = 5;
+    else if (!memcmp(full->base.magic, "HT04", 4)) width = 6;
+    else return false;
+    if (size != sizeof(Record) + width + sizeof p->log_ip) return false;
+    VideoQuality quality = {0};
+    memcpy(&quality, full->extra, width);
+    const char *ip = (const char *)full->extra + width;
+    if (!quality_valid(quality) || (width == 4 && quality.bitrate >= 7) ||
+        (width < 6 && quality.smoothing >= 3) || ip[15] || (*ip && !vidaa_private(ip))) return false;
+    p->quality = quality;
+    memcpy(p->log_ip, ip, sizeof p->log_ip);
+    return true;
 }
 
 static bool read_record(int d, Profile *p) {
     int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT;
-    Record3 full = {0};
+    Stored full = {0};
     struct stat s;
     bool ok = !fstat(fd, &s);
     if (ok && (!S_ISREG(s.st_mode) || s.st_uid != geteuid() ||
@@ -158,17 +158,16 @@ static bool read_record(int d, Profile *p) {
     close_preserving_errno(fd);
     if (!ok) return false;
     Record r = full.base;
-    if (!decode_record(&full, (size_t)s.st_size) || r.english > 1 || r.paired > 1 ||
+    if (r.english > 1 || r.paired > 1 ||
         (r.paired && (r.pair.ip[15] || !vidaa_private(r.pair.ip) ||
-                      !memcmp(r.pair.mac, (uint8_t[6]){0}, 6)))) {
+                      !memcmp(r.pair.mac, (uint8_t[6]){0}, 6))) ||
+        !decode_record(&full, (size_t)s.st_size, p)) {
         errno = EBADMSG;
         return false;
     }
     p->english = r.english;
     p->paired = r.paired;
     if (r.paired) p->pair = r.pair;
-    p->quality = full.quality;
-    memcpy(p->log_ip, full.log_ip, sizeof p->log_ip);
     return true;
 }
 
@@ -177,13 +176,20 @@ static bool write_record(int d, const Profile *p) {
         errno = EINVAL;
         return false;
     }
-    Record3 r = {.base = {.magic = "HT01", .english = p->english, .paired = p->paired}, .quality = p->quality};
+    Stored r = {.base = {.magic = "HT01", .english = p->english, .paired = p->paired}};
     if (p->paired) r.base.pair = p->pair;
-    memcpy(r.log_ip, p->log_ip, sizeof r.log_ip);
-    bool extended = p->quality.resolution || p->quality.fps || p->quality.bitrate ||
-                    p->quality.smoothing || p->quality.codec || p->log_ip[0];
-    size_t size = extended ? sizeof r : sizeof r.base;
-    if (extended) memcpy(r.base.magic, "HT03", 4);
+    VideoQuality q = p->quality;
+    /* Choose the oldest lossless representation, including after reverting a setting. */
+    size_t width = q.stock_buffer || q.smoothing >= 3 ? 6 :
+                   q.codec || q.bitrate >= 7 ? 5 :
+                   q.resolution || q.fps || q.bitrate || q.smoothing || p->log_ip[0] ? 4 : 0;
+    size_t size = sizeof r.base;
+    if (width) {
+        r.base.magic[3] = (char)('2' + width - 4);
+        memcpy(r.extra, &q, width);
+        memcpy(r.extra + width, p->log_ip, strlen(p->log_ip));
+        size += width + sizeof p->log_ip;
+    }
     char tmp[64];
     snprintf(tmp, sizeof tmp, ".hotaru-%ld-%u", (long)getpid(), vidaa_time());
     int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);

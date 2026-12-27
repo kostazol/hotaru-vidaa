@@ -11,7 +11,7 @@
 
 enum {
     SESSION_MS = 30 * 60 * 1000, TRANSFER_MS = 2000, ATTEMPTS = 3,
-    QUEUE_SIZE = 8, BODY_SIZE = 640, TOKEN_SIZE = 32
+    QUEUE_SIZE = 8, BODY_SIZE = LAN_REPORT_SIZE + 32, TOKEN_SIZE = 32
 };
 
 static struct {
@@ -132,20 +132,43 @@ bool lanlog_begin(const char *ip, uint32_t now) {
 
 /* Restrict the wire format independently of the QR renderer. In particular,
  * reject URLs, key/value input, control characters and extra lines. */
+static bool metrics(const char *line) {
+    static const struct { const char *tag; unsigned fields; } rows[] = {
+        {"T2", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6}
+    };
+    for (unsigned i = 0; i < sizeof rows / sizeof *rows; ++i) {
+        if (i && *line++ != '\n') return false;
+        size_t n = strlen(rows[i].tag);
+        if (strncmp(line, rows[i].tag, n)) return false;
+        line += n;
+        for (unsigned j = 0; j < rows[i].fields; ++j) {
+            if (*line++ != ' ' || *line < '0' || *line > '9') return false;
+            if (*line == '0' && line[1] >= '0' && line[1] <= '9') return false;
+            uint32_t v = 0;
+            while (*line >= '0' && *line <= '9') {
+                unsigned digit = (unsigned)(*line++ - '0');
+                if (v > (UINT32_MAX - digit) / 10u) return false;
+                v = v * 10u + digit;
+            }
+        }
+    }
+    return !*line;
+}
+
 static bool is_report(const char *report) {
     const char prefix[] = VIDAA_VERSION "  VIDAA\nStore ";
-    if (!report || strncmp(report, prefix, sizeof prefix - 1)) return false;
+    if (!report || strncmp(report, prefix, sizeof prefix - 1) || strlen(report) >= LAN_REPORT_SIZE) return false;
     unsigned line = 1;
     const char *mi = NULL, *video = NULL, *codec = NULL;
     for (size_t i = 0; i < 512; ++i) {
         char c = report[i];
-        if (!c) return line == 12 && !strncmp(mi, "MI ", 3) && !strncmp(video, "V ", 2) &&
-                       !strncmp(codec, "C ", 2);
+        if (!c) return false;
         if (c == '\n') {
             if (++line == 3) mi = report + i + 1;
             if (line == 4) video = report + i + 1;
             if (line == 7) codec = report + i + 1;
-            if (line > 12) return false;
+            if (line == 13) return !strncmp(mi, "MI ", 3) && !strncmp(video, "V ", 2) &&
+                                   !strncmp(codec, "C ", 2) && metrics(report + i + 1);
         } else if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'z') &&
                    !(c >= 'A' && c <= 'Z') && !strchr(" .-_/", c)) return false;
     }
@@ -158,7 +181,7 @@ void lanlog_send(const char *report, uint32_t now) {
      * the newest pending snapshot, which also includes recent history. */
     if (sender.queued < QUEUE_SIZE) ++sender.queued;
     unsigned slot = (sender.head + sender.queued - 1) % QUEUE_SIZE;
-    snprintf(sender.events[slot], BODY_SIZE, "%" PRIu32 " %" PRIu32 "\n%.511s",
+    snprintf(sender.events[slot], BODY_SIZE, "%" PRIu32 " %" PRIu32 "\n%s",
              sender.acknowledged + sender.queued, now - sender.started, report);
 }
 
@@ -174,7 +197,8 @@ static void complete(CURLcode result, long status, uint32_t now) {
     } else {
         bool temporary = result == CURLE_OPERATION_TIMEDOUT || result == CURLE_COULDNT_CONNECT ||
                          result == CURLE_RECV_ERROR || result == CURLE_SEND_ERROR || result == CURLE_GOT_NOTHING ||
-                         (result == CURLE_OK && status >= 500 && status < 600);
+                         /* read_token rejects a server's optional error page. */
+                         ((result == CURLE_OK || result == CURLE_WRITE_ERROR) && status >= 500 && status < 600);
         if (temporary && sender.attempts < ATTEMPTS) sender.last_try = now;
         else fail();
         return;

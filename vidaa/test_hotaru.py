@@ -9,6 +9,18 @@ import hotaru
 
 
 class AdapterTests(unittest.TestCase):
+    def test_direct_sources_also_get_behavior_routes(self):
+        hint = hotaru.route("src/chiaki/session_real.c")
+        self.assertIn("PSN OAuth", hint)
+        self.assertIn("LAN session", hint)
+        self.assertIn("controller:", hotaru.route("src/input/haptic.c"))
+
+    def test_coverage_cannot_drop_core_scenarios(self):
+        rows = hotaru.behaviors(hotaru.ROOT, hotaru.manifest(hotaru.ROOT)["reviewed"])
+        expected = set("socket session timing pacing audio storage wake recovery reconnect hdr "
+                       "discovery controller menu telemetry touch haptics psn focus quality cpu qr queue".split())
+        self.assertLessEqual(expected, {row["id"] for row in rows if row["status"] in {"direct", "adapted"}})
+
     def test_upstream_headers_stay_in_their_adapters(self):
         root = hotaru.ROOT / "vidaa"
         includes = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)', re.MULTILINE)
@@ -19,6 +31,7 @@ class AdapterTests(unittest.TestCase):
                 if "src/" in name:
                     self.assertIn((path.name, name), {("hotaru_queue.c", "../src/media/feeder.h"),
                                                      ("remote.c", "../src/media/pacer.h"),
+                                                     ("remote.c", "../src/input/haptic.h"),
                                                      ("draw.c", "../src/vendor/qrcodegen.h")})
                 if "chiaki/" in name:
                     self.assertEqual(path.name, "remote.c")
@@ -115,3 +128,34 @@ class HotaruTests(unittest.TestCase):
         (self.root / "vidaa/hotaru.json").write_text(json.dumps(self.data))
         with self.assertRaisesRegex(ValueError, "direct inputs"):
             hotaru.manifest(self.root)
+
+    def test_behavior_debt_and_reverted_changes_stay_visible(self):
+        row = dict(id="session", behavior="Handle connection errors", status="deferred",
+                   source=["src/chiaki/session_real.c"], adapters=["remote.c"], tests=["test_remote.c"],
+                   tv="pending", reason="Confirm status codes")
+        folder = self.root / "vidaa"
+        for name in row["adapters"] + row["tests"]:
+            (folder / name).touch()
+        def validate(*items):
+            (folder / "behaviors.json").write_text(json.dumps(dict(revision=self.base, scenarios=items)))
+            return hotaru.behaviors(self.root, self.base)
+        rows = validate(row)
+        self.assertIn("DEFERRED session", hotaru.report(self.root, self.data, self.base, scenarios=rows))
+        with self.assertRaisesRegex(ValueError, "Missing source"):
+            hotaru.report(self.root, self.data, self.base, scenarios=[dict(row, source=["src/typo.c"])])
+        source = self.root / row["source"][0]
+        source.write_bytes(b"test\n")
+        self.git("add", "src")
+        interim = commit(self.root, "temporary", "-p", self.base)
+        source.write_bytes(b"fixture\n")
+        self.git("add", "src")
+        tip = commit(self.root, "revert", "-p", interim)
+        self.assertIn("REVIEW session", hotaru.report(self.root, self.data, tip, scenarios=rows))
+        for change in (dict(tests=[]), dict(tests=["test_gone.c"]), dict(tv="passed"),
+                       dict(reason=""), dict(adapters=["../other"]), dict(status="unknown")):
+            with self.assertRaises(ValueError):
+                validate(dict(row, **change))
+        with self.assertRaises(ValueError):
+            validate(row, row)
+        with self.assertRaisesRegex(ValueError, "advancing"):
+            hotaru.behaviors(self.root, tip)

@@ -1,0 +1,139 @@
+{
+  "revision": "9f80f93820af958cc08d7721824fba0bfa38490f",
+  "scenarios": [
+    {
+      "id": "queue", "status": "direct", "behavior": "Bounded, ordered audio and video workers",
+      "source": ["src/media/feeder.c","src/media/feeder.h"], "adapters": ["hotaru_queue.c"],
+      "tests": ["test_hotaru_queue.c"], "tv": "pending"
+    },
+    {
+      "id": "pacing", "status": "direct", "behavior": "Live smoothing and restart after gaps",
+      "source": ["src/media/pacer.c","src/media/pacer.h"], "adapters": ["remote.c"],
+      "tests": ["test_remote.c"], "tv": "pending"
+    },
+    {
+      "id": "socket", "status": "adapted", "behavior": "Receive buffer comparison and per-socket drops",
+      "source": ["src/chiaki/session_real.c"], "adapters": ["stream_socket.h","remote.c"],
+      "tests": ["test_remote.c"], "tv": "pending"
+    },
+    {
+      "id": "session", "status": "adapted", "behavior": "Attempt-local events, quit priority, stop and deferred cleanup",
+      "source": ["src/chiaki/session_real.c","src/app.c"], "adapters": ["session_events.h","remote.c"],
+      "tests": ["test_remote.c"], "tv": "pending"
+    },
+    {
+      "id": "audio", "status": "adapted", "behavior": "Audio queue target and measured PCM delay",
+      "source": ["src/chiaki/session_real.c","src/media/ndl.c"], "adapters": ["remote.c","media.c"],
+      "tests": ["test_remote.c","test_media.c"], "tv": "pending"
+    },
+    {
+      "id": "timing", "status": "adapted", "behavior": "Picture timestamps across headers and timer wrap",
+      "source": ["src/media/ndl.c"], "adapters": ["media.c"],
+      "tests": ["test_media.c"], "tv": "pending"
+    },
+    {
+      "id": "hdr", "status": "adapted", "behavior": "Separate SPS and HDR metadata from panel output",
+      "source": ["src/media/ndl.c","src/chiaki/session_real.c"], "adapters": ["annexb.h","media.c"],
+      "tests": ["test_annexb.c","test_media.c"], "tv": "pending"
+    },
+    {
+      "id": "recovery", "status": "adapted", "behavior": "Retry rejected headers and request IDR after downstream loss",
+      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c"],
+      "tests": ["test_remote.c"], "tv": "pending"
+    },
+    {
+      "id": "cpu", "status": "adapted", "behavior": "AVC fallback through temporary busy state without changing HEVC",
+      "source": ["src/chiaki/session_real.c"], "adapters": ["software.c","remote.c"],
+      "tests": ["test_remote.c","test_software.c"], "tv": "pending"
+    },
+    {
+      "id": "menu", "status": "adapted", "behavior": "Open the overlay, change pacing, restart or request rest",
+      "source": ["src/ui/stream_menu.c","src/app.c"], "adapters": ["draw.c","model.c","display.c"],
+      "tests": ["test_draw.c","test_model.c","test_display.c"], "tv": "pending"
+    },
+    {
+      "id": "quality", "status": "adapted", "behavior": "Three LAN presets, independent codec and UDP settings",
+      "source": ["src/ui/home_settings.c","src/chiaki/session_real.c"], "adapters": ["quality.h","model.c"],
+      "tests": ["test_model.c","test_storage.c"], "tv": "pending"
+    },
+    {
+      "id": "discovery", "status": "adapted", "behavior": "Follow the paired host across DHCP or change address manually",
+      "source": ["src/app.c","src/chiaki/session_real.c"], "adapters": ["search.c","model.c"],
+      "tests": ["test_model.c"], "tv": "pending"
+    },
+    {
+      "id": "wake", "status": "adapted", "behavior": "Wake, recheck, connect and cancel with a deadline",
+      "source": ["src/app.c"], "adapters": ["model.c"],
+      "tests": ["test_model.c"], "tv": "pending"
+    },
+    {
+      "id": "reconnect", "status": "adapted", "behavior": "Bounded retry only for busy after intentional restart",
+      "source": ["src/app.c","src/chiaki/session_real.c"], "adapters": ["model.c","remote.c"],
+      "tests": ["test_model.c","test_remote.c"], "tv": "pending"
+    },
+    {
+      "id": "controller", "status": "adapted", "behavior": "Neutral capture, linked devices and dropped evdev events",
+      "source": ["src/input/gamepad.c"], "adapters": ["pad.c"],
+      "tests": ["test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "touch", "status": "adapted", "behavior": "Touch, sensor, battery and feedback capability detection",
+      "source": ["src/input/gamepad.c","src/chiaki/session_real.c"], "adapters": ["pad.c","remote.c"],
+      "tests": ["test_pad.c","test_remote.c"], "tv": "pending"
+    },
+    {
+      "id": "haptics", "status": "direct", "behavior": "Convert PS5 samples to ordinary evdev rumble",
+      "source": ["src/input/haptic.c","src/input/haptic.h"], "adapters": ["remote.c","pad.c"],
+      "tests": ["test_remote.c","test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "psn", "status": "adapted", "behavior": "Sony authorization code and account lookup without stored tokens",
+      "source": ["src/chiaki/session_real.c","src/ui/register.c","chiaki-ng"], "adapters": ["psn.c","lookup.c","resources.py"],
+      "tests": ["test_psn.c","test_lookup.c"], "tv": "pending"
+    },
+    {
+      "id": "qr", "status": "direct", "behavior": "Encode phone, Sony and diagnostic QR payloads",
+      "source": ["src/vendor/qrcodegen.c","src/vendor/qrcodegen.h"], "adapters": ["draw.c","phone.c"],
+      "tests": ["test_draw.c","test_phone.c"], "tv": "pending"
+    },
+    {
+      "id": "storage", "status": "adapted", "behavior": "Retry a failed write, protect corrupt data and read older formats",
+      "source": ["src/config/config.c","src/app.c"], "adapters": ["settings.c","model.c"],
+      "tests": ["test_storage.c","test_model.c"], "tv": "pending"
+    },
+    {
+      "id": "focus", "status": "adapted", "behavior": "Close the active session on application suspension and release input",
+      "source": ["src/main.c","src/platform/display.c"], "adapters": ["main.c","lifecycle.cpp","display.c"],
+      "tests": ["test_lifecycle.cpp","test_model.c","test_display.c"], "tv": "pending"
+    },
+    {
+      "id": "telemetry", "status": "adapted", "behavior": "Window statistics and opt-in sanitized reports",
+      "source": ["src/chiaki/session_real.c","src/ui/log_view.c"], "adapters": ["diagnostics.c","lanlog.c"],
+      "tests": ["test_lanlog.c","test_remote.c"], "tv": "pending"
+    },
+    {
+      "id": "panel", "status": "deferred", "behavior": "Automatic HDR and low-latency display mode",
+      "source": ["src/media/ndl.c"], "adapters": ["media.c"],
+      "tests": ["test_media.c"], "tv": "pending",
+      "reason": "Need a verified MI interface and a comparison on target hardware. Never copy LG display structures."
+    },
+    {
+      "id": "push-retry", "status": "deferred", "behavior": "Bounded retry of transient driver errors",
+      "source": ["src/media/ndl.c"], "adapters": ["media.c","remote.c"],
+      "tests": ["test_media.c","test_remote.c"], "tv": "pending",
+      "reason": "Need a confirmed transient MI push code and a measured retry deadline."
+    },
+    {
+      "id": "webos", "status": "excluded", "behavior": "LG display, update and installation APIs",
+      "source": ["src/media/ndl_v1.c","src/net/update.c"], "adapters": [],
+      "tests": [], "tv": "n/a",
+      "reason": "VIDAA uses its own runtime and a manual store release."
+    },
+    {
+      "id": "wan", "status": "excluded", "behavior": "PS4, Internet play and saved PSN sessions",
+      "source": ["src/chiaki/session_real.c","src/app.c"], "adapters": [],
+      "tests": [], "tv": "n/a",
+      "reason": "This client targets one PS5 on the local network."
+    }
+  ]
+}

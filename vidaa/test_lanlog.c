@@ -20,6 +20,7 @@ static CURLcode response_status(CURL *, CURLINFO, long *);
 #undef curl_easy_getinfo
 
 VideoStatus remote_video_status(void) { return (VideoStatus){0}; }
+uint32_t remote_window_number(void) { return 0; }
 #include "diagnostics.c"
 
 #define HOST "172.20.1.25"
@@ -29,7 +30,38 @@ static CURLcode result;
 static unsigned pumps;
 static const char report[] = VIDAA_VERSION "  VIDAA\nStore 0  Paired 1  MI 720p60 10M 60ms\nMI OK  \n"
                              "V 50  Err 0  PCM 2  Quit 0\nRX 50 L 0 R 0 Q 0/1\nG 20 P 2 S 50 Re 0 Grab 2/0\n"
-                             "C HDR/Main10 KB 1024 F 2 I 1\n\n\n\n\n3s  connected";
+                             "C HDR/Main10 KB 1024 F 2 I 1\n\n\n\n\n3s  connected"
+#include "test_metrics.inc"
+;
+
+static void schema(void) {
+    Model m = {.video = {
+        .rcvbuf_before=204800, .rcvbuf_target=4194304, .rcvbuf_after=8388608,
+        .rcvbuf_set=true, .drops_known=true, .socket_drops=3,
+        .window={.number=42,.ms=1001,.frames=60,.kib=1960,.fps10=599,.kbps=16040,.lost=1,.restarts=2,
+                 .drops_known=true,.drops=3,.gap_ms=107,.gap50=2,.gap100=1,.queue_ms=8,.push_ms=3},
+        .queue_ms=20,.delay_ms=57,.audio_peak=2,.audio_skips=1,.idr_requests=3,
+        .media={.ready=19,.ready_ms=43,.resumed=1,.clock_samples=7,.clock_advances=6,.lag_ms=23,
+                .pcm_samples=30,.pcm_ms=18,.pcm_peak_ms=42},
+        .info={.width=1920,.height=1080,.profile=2,.sps=true,.vui=true,.pq=true,.bt2020=true,.sei137=true}
+    }, .controller={.connected=true,.touch=true,.rumble=true,.scan_us=120,.gap_ms=7}};
+    char wire[LAN_REPORT_SIZE];
+    assert(wire_report(&m, wire) && is_report(wire) && !is_report(m.report));
+    const char expected[] =
+#include "test_metrics.inc"
+    ;
+    assert(!strcmp(wire + strlen(m.report), expected));
+    char *end = strstr(wire, "PAD ");
+    assert(end);
+    strcpy(end, "PAD 1 0 1 1 2 4294967296");
+    assert(!is_report(wire));
+    strcpy(end, "PAD 1 0 1 1 2 01");
+    assert(!is_report(wire));
+    strcpy(end, "PAD 1 0 1 1 2 private");
+    assert(!is_report(wire));
+    strcpy(end, "PAD 1 0 1");
+    assert(!is_report(wire));
+}
 
 static CURLMcode pump(CURLM *multi, int *running) {
     assert(multi && sender.multi == multi && sender.easy);
@@ -178,7 +210,9 @@ static void snapshots(void) {
     strcpy(m.target.ip, HOST);
     diagnostic_event(&m, HOME, NO_DECODER);
     diagnostic_report(&m);
-    lanlog_send(m.report, 44);
+    char wire[LAN_REPORT_SIZE];
+    assert(wire_report(&m, wire));
+    lanlog_send(wire, 44);
     lanlog_tick(45);
     const char *body = sender.events[sender.head];
     assert(sender.queued == 1 && strstr(body, "9 55\n" VIDAA_VERSION) == body);
@@ -189,6 +223,18 @@ static void snapshots(void) {
 }
 
 static void retries_and_expiry(void) {
+    assert(lanlog_begin(HOST, 0));
+    assert(!read_token("Busy", 1, 4, NULL));
+    reply(1, 503, CURLE_WRITE_ERROR);
+    assert(lanlog_state() == LOG_CONNECTING && sender.attempts == 1);
+    lanlog_tick(501);
+    identify(502);
+    lanlog_send(report, 503);
+    reply(504, 503, CURLE_WRITE_ERROR);
+    assert(lanlog_state() == LOG_ACTIVE && sender.queued == 1);
+    reply(1004, 204, CURLE_OK);
+    assert(!sender.queued && sender.acknowledged == 1);
+    lanlog_stop();
     assert(lanlog_begin(HOST, 0));
     lanlog_tick(TRANSFER_MS);
     assert(!sender.easy && sender.attempts == 1);
@@ -224,6 +270,7 @@ static void retries_and_expiry(void) {
 }
 
 int main(void) {
+    schema();
     explicit_destination();
     strict_handshake();
     snapshots();

@@ -5,6 +5,7 @@
 
 static int stage;
 static HttpResult result;
+static const char *expected_code = "A1_b-X";
 
 void http_cancel(Http *q) {
     memset(q, 0, sizeof *q);
@@ -15,8 +16,11 @@ bool http_begin(Http *q, const char *url, const char *post, const char *basic) {
     assert(basic && *basic);
     if (post) {
         assert(!strcmp(url, PSN_TOKEN_URL));
-        assert(strstr(post, "grant_type=authorization_code&code=A1_b-X&"));
-        assert(strstr(post, "redirect_uri=" PSN_REDIRECT));
+        const char prefix[] = "grant_type=authorization_code&code=";
+        assert(!strncmp(post, prefix, sizeof prefix - 1));
+        post += sizeof prefix - 1;
+        assert(!strncmp(post, expected_code, strlen(expected_code)));
+        assert(!strcmp(post + strlen(expected_code), "&scope=" PSN_SCOPE "&redirect_uri=" PSN_REDIRECT "&"));
         stage = 1;
     } else {
         assert(stage == 1 && !strcmp(url, PSN_TOKEN_URL "/example%2B%2F%3D"));
@@ -47,7 +51,18 @@ int main(void) {
     assert(!psn_begin("") && !psn_begin("code=x") && !psn_begin("https://example.invalid/"));
     assert(!psn_begin("x&y") && !psn_begin("abc xyz") && !psn_begin(NULL));
     uint8_t id[8] = {0};
-    const char *code = "A1_b-X";
+    const char *code = expected_code;
+    char long_code[VIDAA_PSN_CODE_MAX + 2] = {0};
+    expected_code = long_code;
+    for (size_t n = 1; n <= VIDAA_PSN_CODE_MAX + 1; ++n) {
+        long_code[n-1] = 'A';
+        if (n == 128 || n == 129 || n == 1024) assert(psn_begin(long_code));
+    }
+    assert(!psn_begin(long_code));
+    long_code[1024] = 0;
+    long_code[1000] = '&';
+    assert(!psn_begin(long_code));
+    expected_code = code;
     assert(psn_begin(code) && stage == 1);
     result = HTTP_WAIT;
     assert(psn_poll(id) == LOOKUP_WAIT);

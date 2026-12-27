@@ -2,18 +2,22 @@
 #define _POSIX_C_SOURCE 200809L
 #include "pad.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #define NODE_LIMIT 64
 #define RESCAN_MS  1000
 #define NAV_LEVEL  16384
+#define CHORD_MS   100
+#define NODE_BIT(i) (UINT64_C(1) << (i))
 #define HAS(bits, code) ((bits)[(code) / 8] & (1u << ((code) % 8)))
 
 /* Bit positions in ChiakiControllerButton. Triggers have dedicated pressure fields. */
@@ -28,6 +32,9 @@ enum {
 typedef struct {
     int fd;
     bool active, gamepad, digits_only, auxiliary, grabbed;
+    bool touch, motion;
+    int slot;
+    struct input_absinfo x, y;
 } Device;
 typedef struct {
     struct input_id id;
@@ -37,14 +44,26 @@ typedef struct {
 
 typedef struct {
     bool attached, raw_hid;
+    int node, ff_fd, effect, battery;
+    uint64_t battery_at, buzz_at;
+    uint8_t left, right;
     struct input_absinfo axes[ABS_RZ + 1];
     VidaaPad state;
     PadIdentity identity;
+    unsigned hidden;
+    bool hide_touch, hide_left, hide_right, hide_l2, hide_r2;
+    struct { bool pending; uint64_t at; } chord[2];
+    bool menu;
+    struct { int raw[6], resolution[6]; uint32_t timestamp; bool dirty, timed; } sensor;
 } Controller;
 
 static Device g_devices[NODE_LIMIT];
-static uint64_t g_next_scan;
+static uint64_t g_next_scan, g_full_scan, g_retry, g_nodes, g_now;
+static bool g_streaming;
+static bool g_overlay;
 static Controller g_pad;
+static uint32_t g_motion_seq;
+static uint32_t g_scan_us, g_gap_ms;
 
 static PadIdentity identify_pad(int fd) {
     PadIdentity identity = {0};
@@ -69,13 +88,38 @@ static bool same_pad(PadIdentity candidate) {
     return id->physical[0] && candidate.physical[0] && !strcmp(id->physical, candidate.physical);
 }
 
-static void capture(Device *dev) {
-    dev->grabbed = ioctl(dev->fd, EVIOCGRAB, (void *)(uintptr_t)1) == 0;
+/* The system may already have seen a press. Let it see the release too.
+ * Check axes by layout, never infer a trigger from a stick being fully left.
+ * Adapted from Hotaru e8652ff, src/input/gamepad.c. */
+static bool idle(int fd, const unsigned char *axes, bool raw) {
+    unsigned char down[(KEY_CNT + 7) / 8] = {0};
+    if (ioctl(fd, EVIOCGKEY(sizeof down), down) < 0) return false;
+    for (size_t i = 0; i < sizeof down; ++i) if (down[i]) return false;
+    if (!axes) return true;
+    static const unsigned check[] = {ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y};
+    for (size_t i = 0; i < sizeof check / sizeof check[0]; ++i) {
+        unsigned code = check[i];
+        if (!HAS(axes, code)) continue;
+        struct input_absinfo a;
+        if (ioctl(fd, EVIOCGABS(code), &a) < 0) return false;
+        if (code == ABS_HAT0X || code == ABS_HAT0Y) {
+            if (a.value) return false;
+            continue;
+        }
+        bool trigger = raw ? (code == ABS_RX || code == ABS_RY) : (code == ABS_Z || code == ABS_RZ);
+        int64_t span = (int64_t)a.maximum - a.minimum;
+        int64_t offset = (int64_t)a.value - a.minimum;
+        if (span <= 0) continue;
+        if (trigger ? offset * 10 > span : offset * 10 < span * 3 || offset * 10 > span * 7) return false;
+    }
+    return true;
 }
 
 void pad_capture_status(unsigned *grabbed, unsigned *failed) {
-    *grabbed = *failed = 0;
+    *grabbed = 0;
+    *failed = 0;
     for (int i = 0; i < NODE_LIMIT; ++i) {
+        if (g_retry & NODE_BIT(i)) ++*failed;
         const Device *dev = &g_devices[i];
         if (!dev->active || (!dev->gamepad && !dev->auxiliary)) continue;
         if (dev->grabbed) ++*grabbed;
@@ -83,17 +127,108 @@ void pad_capture_status(unsigned *grabbed, unsigned *failed) {
     }
 }
 
+static int capacity(int node) {
+    char dir[96], path[400];
+    snprintf(dir, sizeof dir, "/sys/class/input/event%d/device/../../power_supply", node);
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    int value = -1;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(path, sizeof path, "%s/%s/capacity", dir, e->d_name);
+        FILE *file = fopen(path, "r");
+        if (!file) continue;
+        int n;
+        bool valid = fscanf(file, "%4d", &n) == 1 && n >= 0 && n <= 100;
+        fclose(file);
+        if (valid) { value = n; break; }
+    }
+    closedir(d);
+    return value;
+}
+
+PadStatus pad_status(void) {
+    PadStatus result = {.connected=g_pad.attached, .battery=-1, .scan_us=g_scan_us, .gap_ms=g_gap_ms};
+    if (!g_pad.attached) return result;
+    result.battery = g_pad.battery;
+    result.rumble = g_pad.ff_fd >= 0;
+    for (int i = 0; i < NODE_LIMIT; ++i) {
+        result.touch |= g_devices[i].touch;
+        result.motion |= g_devices[i].motion;
+    }
+    return result;
+}
+
+/* An output descriptor is opened only for an identified, grabbed gamepad
+ * advertising FF_RUMBLE. Check the node again in case of a hotplug race. */
+static int open_ff(int fd, const char *path) {
+    unsigned char ff[(FF_CNT + 7) / 8] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof ff), ff) < 0 || !HAS(ff, FF_RUMBLE)) return -1;
+    int out = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (out < 0) return -1;
+    struct stat a, b;
+    if (!fstat(fd, &a) && !fstat(out, &b) && S_ISCHR(b.st_mode) &&
+        a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_rdev == b.st_rdev) return out;
+    close(out);
+    return -1;
+}
+
+static void close_ff(void) {
+    if (!g_pad.attached || g_pad.ff_fd < 0) return;
+    if (g_pad.effect >= 0) ioctl(g_pad.ff_fd, EVIOCRMFF, (void *)(intptr_t)g_pad.effect);
+    close(g_pad.ff_fd);
+    g_pad.ff_fd = -1;
+    g_pad.effect = -1;
+}
+
+void pad_rumble(uint8_t left, uint8_t right) {
+    if (!g_pad.attached || g_pad.ff_fd < 0) return;
+    bool on = left || right;
+    if (on && (!g_streaming || (left == g_pad.left && right == g_pad.right && g_now - g_pad.buzz_at < 90))) return;
+    if (!on && !g_pad.left && !g_pad.right) return;
+    if (on) {
+        /* Bound each pulse even when the network or UI stalls. */
+        struct ff_effect e = {.type=FF_RUMBLE, .id=g_pad.effect, .replay.length=300};
+        e.u.rumble.strong_magnitude = (uint16_t)left * 257;
+        e.u.rumble.weak_magnitude = (uint16_t)right * 257;
+        if (ioctl(g_pad.ff_fd, EVIOCSFF, &e) < 0 || e.id < 0) { close_ff(); return; }
+        g_pad.effect = e.id;
+    }
+    struct input_event ev = {.type=EV_FF, .code=g_pad.effect, .value=on};
+    if (write(g_pad.ff_fd, &ev, sizeof ev) != (ssize_t)sizeof ev) { close_ff(); return; }
+    g_pad.left = left;
+    g_pad.right = right;
+    g_pad.buzz_at = g_now;
+}
+
 static void detach(Device *dev) {
     if (!dev->active) return;
+    if (dev->gamepad) {
+        pad_rumble(0, 0);
+        close_ff();
+        for (int i = 0; i < NODE_LIMIT; ++i)
+            if (g_devices[i].auxiliary) detach(&g_devices[i]);
+    }
+    if (dev->touch) {
+        g_pad.state.touch_down = false;
+        g_pad.state.buttons &= ~TOUCH;
+        g_pad.hidden &= ~TOUCH;
+        g_pad.hide_touch = false;
+    }
+    if (dev->motion) g_pad.state.motion = false;
     if (dev->grabbed) ioctl(dev->fd, EVIOCGRAB, (void *)0);
     close(dev->fd);
     if (dev->gamepad) g_pad = (Controller){ 0 };
     *dev = (Device){ 0 };
+    g_full_scan = 0;
 }
 
 void pad_close(void) {
     for (int i = 0; i < NODE_LIMIT; i++) detach(&g_devices[i]);
-    g_next_scan = 0;
+    g_next_scan = g_full_scan = g_nodes = g_retry = 0;
+    g_scan_us = g_gap_ms = 0;
+    g_streaming = false;
+    g_overlay = false;
 }
 
 /* Linux keypad codes are not contiguous. These codes are independent of VIDAA KeySet tokens. */
@@ -164,6 +299,19 @@ static VidaaKey button(unsigned code, int value) {
     }
     unsigned pressed = value ? mask & ~pad->buttons : 0;
     pad->buttons = value ? pad->buttons | mask : pad->buttons & ~mask;
+    g_pad.hidden &= pad->buttons;
+    if ((g_streaming || g_overlay) && pressed && (mask == SHARE || mask == OPTIONS)) {
+        int i = mask == SHARE ? 0 : 1;
+        if ((pad->buttons & ~g_pad.hidden & (SHARE | OPTIONS)) == (SHARE | OPTIONS) &&
+            g_pad.chord[1-i].pending && g_now - g_pad.chord[1-i].at <= CHORD_MS) {
+            g_pad.menu = true;
+            g_pad.hidden |= SHARE | OPTIONS;
+            memset(g_pad.chord, 0, sizeof g_pad.chord);
+        } else {
+            g_pad.chord[i].pending = true;
+            g_pad.chord[i].at = g_now;
+        }
+    }
     switch (pressed) {
         case CROSS: return VIDAA_OK;
         case CIRCLE: return VIDAA_BACK;
@@ -182,6 +330,7 @@ static VidaaKey axis(unsigned code, int value) {
         unsigned direction = value < 0 ? (x ? LEFT : UP) : (x ? RIGHT : DOWN);
         unsigned old = pad->buttons;
         pad->buttons &= ~(x ? LEFT | RIGHT : UP | DOWN);
+        if (!(old & direction) || !value) g_pad.hidden &= pad->buttons;
         if (!value) return VIDAA_NONE;
         pad->buttons |= direction;
         if (old & direction) return VIDAA_NONE;
@@ -212,70 +361,196 @@ static VidaaKey axis(unsigned code, int value) {
     return VIDAA_NONE;
 }
 
-static bool identify(Device *dev, int fd) {
-    PadIdentity identity = identify_pad(fd);
-    /* A Bluetooth controller may publish distinct gamepad, touchpad and keyboard
-     * nodes. Exclude only nodes with the same physical controller identity. */
-    if (same_pad(identity)) {
-        *dev = (Device){.fd=fd, .active=true, .auxiliary=true};
-        capture(dev);
-        return true;
+static bool touch_ranges(Device *dev, const unsigned char *axes) {
+    return HAS(axes, ABS_MT_POSITION_X) && HAS(axes, ABS_MT_POSITION_Y) &&
+           !ioctl(dev->fd, EVIOCGABS(ABS_MT_POSITION_X), &dev->x) && dev->x.maximum > dev->x.minimum &&
+           !ioctl(dev->fd, EVIOCGABS(ABS_MT_POSITION_Y), &dev->y) && dev->y.maximum > dev->y.minimum;
+}
+
+static bool motion_ranges(Device *dev, const unsigned char *axes) {
+    /* Use the driver's units, do not guess a scale for an unknown sensor. */
+    for (unsigned i = 0; i <= ABS_RZ; ++i) {
+        struct input_absinfo a;
+        if (!HAS(axes, i) || ioctl(dev->fd, EVIOCGABS(i), &a) || a.resolution <= 0) return false;
+        g_pad.sensor.raw[i] = a.value;
+        g_pad.sensor.resolution[i] = a.resolution;
     }
-    unsigned char keys[(KEY_CNT + 7) / 8] = { 0 }, axes[(ABS_CNT + 7) / 8] = { 0 };
-    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) < 0) return false;
-    /* Never read an event from a keyboard, including a composite keyboard/gamepad node. */
-    if (HAS(keys, KEY_A) || HAS(keys, KEY_Q) || HAS(keys, KEY_Z)) return false;
-    bool remote = HAS(keys, KEY_UP) && HAS(keys, KEY_DOWN) &&
-                  (HAS(keys, KEY_ENTER) || HAS(keys, KEY_OK) || HAS(keys, KEY_SELECT) || HAS(keys, KEY_KPENTER));
-    bool pad = HAS(keys, BTN_SOUTH) && HAS(keys, BTN_EAST) &&
-               ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(axes)), axes) >= 0 && HAS(axes, ABS_X) && HAS(axes, ABS_Y);
-    if (!pad && !remote && !remote_digits(keys)) return false;
-    if (pad) {
-        if (g_pad.attached) return false;
-        g_pad.attached = true;
-        g_pad.identity = identity;
-        g_pad.raw_hid = HAS(keys, BTN_C) && HAS(keys, BTN_Z);
-        for (int i = ABS_X; i <= ABS_RZ; i++) {
-            if (HAS(axes, i) && ioctl(fd, EVIOCGABS(i), &g_pad.axes[i]) == 0) axis(i, g_pad.axes[i].value);
-        }
-    }
-    *dev = (Device){ .fd = fd, .active = true, .gamepad = pad, .digits_only = !pad && !remote };
-    if (pad) capture(dev);
+    g_pad.sensor.timed = g_pad.sensor.dirty = false;
     return true;
 }
 
-static void scan(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return;
-    uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-    if (now < g_next_scan) return;
-    g_next_scan = now + RESCAN_MS;
-    for (int i = 0; i < NODE_LIMIT; i++) {
-        if (g_devices[i].active) continue;
-        char path[40];
-        snprintf(path, sizeof(path), "/dev/input/event%d", i);
-        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-        if (fd >= 0 && !identify(&g_devices[i], fd)) close(fd);
+static void auxiliary(Device *dev, int fd, int node) {
+    unsigned char keys[(KEY_CNT + 7) / 8] = {0}, axes[(ABS_CNT + 7) / 8] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0 ||
+        (HAS(keys, BTN_SOUTH) && HAS(keys, BTN_EAST))) return;
+    if (!idle(fd, NULL, false) || ioctl(fd, EVIOCGRAB, (void *)(uintptr_t)1)) {
+        g_retry |= NODE_BIT(node);
+        return;
     }
-    /* Repeat classification once the primary node has been seen. Some aux nodes
-     * have a lower event number, or were previously classified as a remote. */
-    if (g_pad.attached && g_pad.identity.valid) for (int i = 0; i < NODE_LIMIT; ++i) {
+    *dev = (Device){.fd=fd, .active=true, .auxiliary=true, .grabbed=true};
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) < 0) return;
+    if (HAS(keys, BTN_LEFT)) {
+        dev->touch = true;
+        if (!touch_ranges(dev, axes)) dev->x = dev->y = (struct input_absinfo){0};
+    } else if (g_pad.identity.id.vendor == 0x054c && !pad_status().motion) {
+        dev->motion = motion_ranges(dev, axes);
+    }
+}
+
+static void node_path(char path[40], int n) {
+    snprintf(path, 40, "/dev/input/event%d", n);
+}
+
+static bool primary(Device *dev, int fd, int node) {
+    unsigned char keys[(KEY_CNT + 7) / 8] = {0}, axes[(ABS_CNT + 7) / 8] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0) return false;
+    if (HAS(keys, KEY_A) || HAS(keys, KEY_Q) || HAS(keys, KEY_Z)) return false;
+    if (!HAS(keys, BTN_SOUTH) || !HAS(keys, BTN_EAST) ||
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) < 0 || !HAS(axes, ABS_X) || !HAS(axes, ABS_Y))
+        return false;
+    bool raw = HAS(keys, BTN_C) && HAS(keys, BTN_Z);
+    if (!idle(fd, axes, raw)) {
+        g_retry |= NODE_BIT(node);
+        return false;
+    }
+    bool grabbed = ioctl(fd, EVIOCGRAB, (void *)(uintptr_t)1) == 0;
+    if (!grabbed && errno != ENOTTY && errno != EACCES && errno != EPERM) {
+        g_retry |= NODE_BIT(node);
+        return false;
+    }
+    /* A firmware without grab support can still expose basic read-only controls. */
+    g_pad = (Controller){.attached=true, .raw_hid=raw, .identity=identify_pad(fd),
+                         .ff_fd=-1, .effect=-1, .battery=-1, .node=node};
+    *dev = (Device){.fd=fd, .active=true, .gamepad=true, .grabbed=grabbed};
+    dev->touch = touch_ranges(dev, axes);
+    for (int i = ABS_X; i <= ABS_RZ; i++) {
+        if (HAS(axes, i) && ioctl(fd, EVIOCGABS(i), &g_pad.axes[i]) == 0) axis(i, g_pad.axes[i].value);
+    }
+    if (grabbed) {
+        char path[40];
+        node_path(path, node);
+        g_pad.ff_fd = open_ff(fd, path);
+    }
+    return true;
+}
+
+static bool remote(Device *dev, int fd) {
+    unsigned char keys[(KEY_CNT + 7) / 8] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0 ||
+        HAS(keys, KEY_A) || HAS(keys, KEY_Q) || HAS(keys, KEY_Z) ||
+        (HAS(keys, BTN_SOUTH) && HAS(keys, BTN_EAST))) return false;
+    bool nav = HAS(keys, KEY_UP) && HAS(keys, KEY_DOWN) &&
+               (HAS(keys, KEY_ENTER) || HAS(keys, KEY_OK) || HAS(keys, KEY_SELECT) || HAS(keys, KEY_KPENTER));
+    if (!nav && !remote_digits(keys)) return false;
+    *dev = (Device){.fd=fd, .active=true, .digits_only=!nav};
+    return true;
+}
+
+static uint64_t event_nodes(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    uint64_t mask = 0;
+    for (struct dirent *entry; (entry = readdir(d));) {
+        unsigned n;
+        char tail;
+        if (sscanf(entry->d_name, "event%2u%c", &n, &tail) == 1 && n < NODE_LIMIT) mask |= NODE_BIT(n);
+    }
+    closedir(d);
+    return mask;
+}
+
+static void scan(void) {
+    if (g_now < g_next_scan) return;
+    g_next_scan = g_now + RESCAN_MS;
+    /* Drivers can pre-create event files. Use the actual set in sysfs when present.
+     * Keep an occasional fallback scan if devices/permissions change in place. */
+    uint64_t nodes = event_nodes("/sys/class/input");
+    if (!nodes) nodes = event_nodes("/dev/input");
+    uint64_t probe = nodes ? nodes : UINT64_MAX;
+    if (nodes == g_nodes && g_now < g_full_scan) {
+        if (!g_retry) return;
+        /* When the first grab was delayed, reconsider its siblings as well. */
+        if (g_pad.attached) probe &= g_retry;
+    } else g_full_scan = g_now + 10000;
+    g_nodes = nodes;
+    g_retry = 0;
+    int opened[NODE_LIMIT];
+    bool had_pad = g_pad.attached;
+    /* Keep candidate fds for a single pass, so a touchpad with a lower event
+     * number can be matched after the main controller has been identified. */
+    for (int i = 0; i < NODE_LIMIT; ++i) {
+        opened[i] = -1;
+        if (!(probe & NODE_BIT(i)) || g_devices[i].active) continue;
+        char path[40];
+        node_path(path, i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) continue;
+        if (!g_pad.attached && primary(&g_devices[i], fd, i)) continue;
+        opened[i] = fd;
+    }
+    for (int i = 0; i < NODE_LIMIT; ++i) {
         Device *dev = &g_devices[i];
-        if (dev->active) {
-            if (!dev->gamepad && !dev->auxiliary && same_pad(identify_pad(dev->fd))) {
-                dev->auxiliary = true;
-                capture(dev);
-            }
-        } else {
-            char path[40];
-            snprintf(path, sizeof path, "/dev/input/event%d", i);
-            int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-            if (fd < 0) continue;
-            if (same_pad(identify_pad(fd))) {
-                *dev = (Device){.fd=fd, .active=true, .auxiliary=true};
-                capture(dev);
-            } else close(fd);
+        int fd = opened[i];
+        if (!had_pad && g_pad.attached && dev->active && !dev->gamepad && !dev->auxiliary &&
+            same_pad(identify_pad(dev->fd))) {
+            fd = dev->fd;
+            *dev = (Device){0};
         }
+        if (fd < 0) continue;
+        if (g_pad.attached && same_pad(identify_pad(fd))) auxiliary(dev, fd, i);
+        else if (!(g_retry & NODE_BIT(i))) remote(dev, fd);
+        if (!dev->active) close(fd);
+    }
+}
+
+static uint16_t touch_scale(const struct input_absinfo *a, int value, unsigned max) {
+    if (value <= a->minimum) return 0;
+    if (value >= a->maximum) return (uint16_t)max;
+    return (uint16_t)(((int64_t)value - a->minimum) * max / ((int64_t)a->maximum - a->minimum));
+}
+
+static void touch_event(Device *dev, const struct input_event *e) {
+    if (e->type == EV_KEY && e->code == BTN_LEFT) {
+        if (e->value) g_pad.state.buttons |= TOUCH;
+        else {
+            g_pad.state.buttons &= ~TOUCH;
+            g_pad.hidden &= ~TOUCH;
+        }
+    }
+    if (e->type != EV_ABS || dev->x.maximum <= dev->x.minimum) return;
+    if (e->code == ABS_MT_SLOT) dev->slot = e->value;
+    if (dev->slot != 0) return;
+    if (e->code == ABS_MT_TRACKING_ID) {
+        g_pad.state.touch_down = e->value >= 0;
+        if (!g_pad.state.touch_down) g_pad.hide_touch = false;
+    } else if (e->code == ABS_MT_POSITION_X) g_pad.state.touch_x = touch_scale(&dev->x, e->value, 1919);
+    else if (e->code == ABS_MT_POSITION_Y) g_pad.state.touch_y = touch_scale(&dev->y, e->value, 1079);
+}
+
+/* hid-playstation: assemble one sample at SYN_REPORT, preserving the sensor
+ * clock across UI stalls (Hotaru 4f13286). */
+static void motion_event(const struct input_event *e) {
+    if (e->type == EV_ABS && e->code <= ABS_RZ) {
+        g_pad.sensor.raw[e->code] = e->value;
+        g_pad.sensor.dirty = true;
+    } else if (e->type == EV_MSC && e->code == MSC_TIMESTAMP) {
+        g_pad.sensor.timestamp = (uint32_t)e->value;
+        g_pad.sensor.dirty = g_pad.sensor.timed = true;
+    } else if (e->type == EV_SYN && e->code == SYN_REPORT && g_pad.sensor.dirty) {
+        int *raw = g_pad.sensor.raw, *resolution = g_pad.sensor.resolution;
+        const float radians = 0.01745329252f;
+        VidaaPad *s = &g_pad.state;
+        s->accel_x = (float)raw[0] / resolution[0];
+        s->accel_y = (float)raw[1] / resolution[1];
+        s->accel_z = (float)raw[2] / resolution[2];
+        s->gyro_x = radians * raw[3] / resolution[3];
+        s->gyro_y = radians * raw[4] / resolution[4];
+        s->gyro_z = radians * raw[5] / resolution[5];
+        s->motion = true;
+        s->motion_seq = ++g_motion_seq;
+        s->motion_ts = g_pad.sensor.timed ? g_pad.sensor.timestamp :
+            (uint32_t)((uint64_t)e->time.tv_sec * 1000000 + e->time.tv_usec);
+        g_pad.sensor.dirty = g_pad.sensor.timed = false;
     }
 }
 
@@ -296,6 +571,8 @@ static VidaaKey drain(Device *dev, bool streaming) {
                 detach(dev);
                 return VIDAA_NONE;
             }
+            if (dev->motion) motion_event(&e);
+            if (dev->touch) touch_event(dev, &e);
             if (dev->auxiliary) continue;
             if (dev->gamepad) {
                 VidaaKey key = VIDAA_NONE;
@@ -313,16 +590,82 @@ static VidaaKey drain(Device *dev, bool streaming) {
     return result;
 }
 
-VidaaKey pad_poll(bool streaming, VidaaPad *state) {
-    scan();
+static bool tilted(int16_t x, int16_t y) {
+    return x < -8192 || x > 8192 || y < -8192 || y > 8192;
+}
+
+VidaaKey pad_poll(PadMode mode, VidaaPad *state) {
+    bool streaming = mode == PAD_PLAY, overlay = mode == PAD_OVERLAY;
+    struct timespec ts;
+    uint64_t previous = g_now;
+    bool timed = !clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (timed)
+        g_now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    if (streaming && !g_streaming && !g_overlay) g_gap_ms = 0;
+    if (streaming && g_streaming && g_now >= previous && g_now - previous > g_gap_ms)
+        g_gap_ms = (uint32_t)(g_now - previous);
+    if (streaming != g_streaming || overlay != g_overlay) {
+        /* A Cross that selected Play or Resume belongs to the UI until key up. */
+        g_pad.hidden = streaming ? g_pad.state.buttons : 0;
+        g_pad.hide_touch = streaming && g_pad.state.touch_down;
+        g_pad.hide_left = streaming && tilted(g_pad.state.lx, g_pad.state.ly);
+        g_pad.hide_right = streaming && tilted(g_pad.state.rx, g_pad.state.ry);
+        g_pad.hide_l2 = streaming && g_pad.state.l2 > 25;
+        g_pad.hide_r2 = streaming && g_pad.state.r2 > 25;
+        memset(g_pad.chord, 0, sizeof g_pad.chord);
+        if (!streaming) pad_rumble(0, 0);
+        g_streaming = streaming;
+        g_overlay = overlay;
+    }
+    if (g_now >= g_next_scan) {
+        scan();
+        struct timespec end;
+        if (timed && !clock_gettime(CLOCK_MONOTONIC, &end)) {
+            int64_t ns = (int64_t)(end.tv_sec - ts.tv_sec) * 1000000000 + end.tv_nsec - ts.tv_nsec;
+            g_scan_us = ns > 0 ? (uint32_t)(ns / 1000) : 0;
+        }
+    }
     VidaaKey key = VIDAA_NONE;
     for (int i = 0; i < NODE_LIMIT; i++) {
         Device *dev = &g_devices[i];
-        if (dev->active && dev->auxiliary && !g_pad.attached) { detach(dev); continue; }
         if (!dev->active || (key && !dev->gamepad && !dev->auxiliary)) continue;
         VidaaKey next = drain(dev, streaming);
         if (!key) key = next;
     }
+    if (g_pad.attached && g_now >= g_pad.battery_at) {
+        g_pad.battery = capacity(g_pad.node);
+        g_pad.battery_at = g_now + 30000;
+    }
     *state = g_pad.state;
+    if (streaming) {
+        state->buttons &= ~g_pad.hidden;
+        if (g_pad.hide_touch) state->touch_down = false;
+        if (g_pad.hide_left) {
+            g_pad.hide_left = tilted(state->lx, state->ly);
+            state->lx = state->ly = 0;
+        }
+        if (g_pad.hide_right) {
+            g_pad.hide_right = tilted(state->rx, state->ry);
+            state->rx = state->ry = 0;
+        }
+        if (g_pad.hide_l2) { g_pad.hide_l2 = state->l2 > 25; state->l2 = 0; }
+        if (g_pad.hide_r2) { g_pad.hide_r2 = state->r2 > 25; state->r2 = 0; }
+        for (int i = 0; i < 2; ++i) {
+            if (!g_pad.chord[i].pending) continue;
+            unsigned mask = i ? OPTIONS : SHARE;
+            if ((state->buttons & mask) && g_now - g_pad.chord[i].at < CHORD_MS)
+                state->buttons &= ~mask;
+            else {
+                /* A short single tap must survive even a press/release in one poll. */
+                state->buttons |= mask;
+                g_pad.chord[i].pending = false;
+            }
+        }
+    }
+    if (g_pad.menu) {
+        g_pad.menu = false;
+        *state = (VidaaPad){0};
+        if (key != VIDAA_HOME) key = VIDAA_BACK;
+    }
     return key;
 }

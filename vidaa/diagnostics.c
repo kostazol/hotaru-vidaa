@@ -28,6 +28,16 @@ void diagnostic_event(Model *m, Page next, Notice note) {
         case PHONE_FAILED: event = "phone unavailable"; break;
         case QR_EXPIRED: event = "QR expired"; break;
         case WOKE: event = "wake sent"; break;
+        case ADDRESS_UPDATED: event = "address updated"; break;
+        case WAKE_TIMEOUT: event = "wake timeout"; break;
+        case BUSY_CONSOLE: event = "console busy"; break;
+        case REFUSED: event = "refused"; break;
+        case INCOMPATIBLE: event = "wrong version"; break;
+        case TIMED_OUT: event = "timed out"; break;
+        case REST_FAILED: event = "rest failed"; break;
+        case REST_SENT: event = "rest requested"; break;
+        case SUSPENDED: event = "suspended"; break;
+        case WAIT_DECODER: event = "decoder closing"; break;
         case FOUND: event = "found"; break;
         default: break;
     }
@@ -36,7 +46,11 @@ void diagnostic_event(Model *m, Page next, Notice note) {
         case VERIFYING: event = "check console"; break;
         case LINKING: event = "pair"; break;
         case CONNECTING: event = "connect"; break;
-        case PLAYING: event = "connected"; break;
+        case RELOCATING: event = "locate paired"; break;
+        case WAKING: event = "waking"; break;
+        case RETRYING: event = "retry"; break;
+        case RESTING: event = "request rest"; break;
+        case PLAYING: if (m->page == CONNECTING || m->page == LOGIN) event = "connected"; break;
         case LOGIN: event = "login required"; break;
         case HOME: if (m->page == PLAYING) event = "user exit"; break;
         default: break;
@@ -102,10 +116,42 @@ static int format_report(Model *m) {
     return count;
 }
 
+/* Keep the on-screen QR small. The wire extension contains fixed numeric
+ * fields only, all from the same observation as the compact report. */
+static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
+    if (!format_report(m)) return false;
+    const VideoStatus *v = &m->video;
+    const VideoWindow *w = &v->window;
+    const MediaStats *d = &v->media;
+    const AnnexBInfo *a = &v->info;
+    int n = snprintf(out, LAN_REPORT_SIZE,
+        "%s\nT2 %u %u %u %u %u %u\n"
+        "W %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
+        "AV %u %u %u %u %u %u %u\n"
+        "MI2 %u %u %u %u %u %u %u %u %u\n"
+        "SPS %u %u %u %u %u %u %u %u %u\n"
+        "PAD %u %u %u %u %u %u",
+        m->report, v->rcvbuf_before, v->rcvbuf_target, v->rcvbuf_after, (unsigned)v->rcvbuf_set,
+        (unsigned)v->drops_known, v->socket_drops,
+        w->number, w->ms, w->frames, w->kib, w->fps10, w->kbps, w->lost, w->fec, w->restarts,
+        (unsigned)w->drops_known, w->drops, w->gap_ms, w->gap50, w->gap100, w->queue_ms,
+        w->push_ms, w->queue_drops, w->audio_drops,
+        v->queue_ms, v->delay_ms, v->audio_drops, v->audio_peak, v->audio_skips, v->audio_errors, v->idr_requests,
+        d->ready, d->ready_ms, d->resumed, d->clock_samples, d->clock_advances, d->lag_ms,
+        d->pcm_samples, d->pcm_ms, d->pcm_peak_ms,
+        a->width, a->height, a->profile, (unsigned)a->sps, (unsigned)a->vui, (unsigned)a->pq,
+        (unsigned)a->bt2020, (unsigned)a->sei137, (unsigned)a->sei144,
+        (unsigned)m->controller.connected, (unsigned)m->controller.touch, (unsigned)m->controller.motion,
+        (unsigned)m->controller.rumble, m->controller.scan_us, m->controller.gap_ms);
+    return n > 0 && n < LAN_REPORT_SIZE;
+}
+
 static void snapshot(Model *m) {
     m->last_report = vidaa_time();
-    if (m->page == PLAYING || m->page == CONNECTING) m->video = remote_video_status();
-    if (format_report(m)) lanlog_send(m->report, m->last_report);
+    if (vidaa_streaming(m) || m->page == CONNECTING) m->video = remote_video_status();
+    m->last_window = m->video.window.number;
+    char report[LAN_REPORT_SIZE];
+    if (wire_report(m, report)) lanlog_send(report, m->last_report);
 }
 
 void diagnostic_tick(Model *m) {
@@ -117,9 +163,11 @@ void diagnostic_tick(Model *m) {
         if (m->page == DIAGNOSTICS) diagnostic_report(m);
         m->redraw = true;
     }
-    if (m->logging == LOG_ACTIVE && (m->page == PLAYING || m->page == CONNECTING) &&
-        now - m->last_report >= 6000) {
-        m->video = remote_video_status();
+    /* Align with completed windows. Two independent one-second timers can
+     * drift, duplicate an interval and omit the next one after a slow tick. */
+    if (m->logging == LOG_ACTIVE &&
+        ((vidaa_streaming(m) && m->last_window != remote_window_number()) ||
+         (m->page == CONNECTING && now - m->last_report >= 1000))) {
         snapshot(m);
     }
 }

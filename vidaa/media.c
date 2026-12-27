@@ -1,5 +1,6 @@
 /* vidaa/media.c - MediaTek live AVC/HEVC video plane and nonblocking ALSA audio. */
 #include "media.h"
+#include "runtime.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -55,6 +56,7 @@ enum {
     MI_FORMAT = 0x1014,
     MI_VIDEO_ONLY = 0x1013,
     MI_LIVE = 0x1022,
+    MI_TIME_INFO = 0x2003,
     MI_STOPPED = 0x00,
     MI_ERROR = 0x02,
     MI_FRAME_READY = 0x13,
@@ -91,6 +93,7 @@ static struct {
     status_t (*subscribe)(handle_t, const void *, void *);
     status_t (*unsubscribe)(handle_t, const void *);
     status_t (*set)(handle_t, uint32_t, const void *);
+    status_t (*get)(handle_t, uint32_t, const void *, void *);
     status_t (*start)(handle_t, const void *);
     status_t (*stop)(handle_t);
     status_t (*resume)(handle_t);
@@ -102,6 +105,7 @@ static struct {
     int (*open)(pcm_t **, const char *, int, int);
     int (*configure)(pcm_t *, int, int, unsigned, unsigned, int, unsigned);
     long (*write)(pcm_t *, const void *, unsigned long);
+    int (*delay)(pcm_t *, long *);
     int (*prepare)(pcm_t *);
     int (*wait)(pcm_t *, int);
     int (*drop)(pcm_t *);
@@ -111,8 +115,9 @@ static struct {
 static struct {
     bool initialized, subscribed, owns_display, started, resumed, failed;
     handle_t decoder, display, aout;
-    uint32_t token[8], last_arrival;
-    int64_t pts;
+    uint32_t token[8], last_picture, pictures;
+    int64_t pts, picture_pts, previous_clock;
+    bool no_clock;
     pcm_t *pcm;
 } g_session;
 
@@ -136,10 +141,47 @@ static bool problem_code(const char *step, status_t code) {
 
 /* The driver can call from its own thread. Never issue nested driver calls here. */
 static _Atomic handle_t g_active;
-static atomic_bool g_ready;
 static atomic_uint g_terminal = UINT32_MAX;
 static atomic_uint g_shown;
 unsigned media_shown(void) { return atomic_load(&g_shown); }
+
+static struct {
+    atomic_bool measuring;
+    atomic_uint first_push, first_ready, resumed;
+    atomic_uint clock_samples, clock_advances, lag_ms;
+    atomic_uint pcm_ms, pcm_samples, pcm_peak_ms;
+} metrics;
+
+static void reset_metrics(void) {
+    atomic_store(&g_shown, 0);
+    atomic_store(&metrics.measuring, false);
+    atomic_store(&metrics.first_push, 0);
+    atomic_store(&metrics.first_ready, 0);
+    atomic_store(&metrics.resumed, 0);
+    atomic_store(&metrics.clock_samples, 0);
+    atomic_store(&metrics.clock_advances, 0);
+    atomic_store(&metrics.lag_ms, 0);
+    atomic_store(&metrics.pcm_ms, 0);
+    atomic_store(&metrics.pcm_samples, 0);
+    atomic_store(&metrics.pcm_peak_ms, 0);
+}
+
+int media_pcm_delay(void) {
+    long queued;
+    if (!g_session.pcm || !g_alsa.delay || g_alsa.delay(g_session.pcm, &queued) != 0 ||
+        queued < 0 || queued > PCM_RATE * 60) return -1;
+    return (int)(queued / (PCM_RATE / 1000));
+}
+
+MediaStats media_stats(void) {
+    unsigned first = atomic_load(&metrics.first_ready);
+    return (MediaStats){
+        .ready = first & 255, .ready_ms = first >> 8, .resumed = atomic_load(&metrics.resumed),
+        .clock_samples = atomic_load(&metrics.clock_samples), .clock_advances = atomic_load(&metrics.clock_advances),
+        .lag_ms = atomic_load(&metrics.lag_ms), .pcm_ms = atomic_load(&metrics.pcm_ms),
+        .pcm_samples = atomic_load(&metrics.pcm_samples), .pcm_peak_ms = atomic_load(&metrics.pcm_peak_ms)
+    };
+}
 
 static bool healthy(void) {
     if (g_session.failed) return false;
@@ -154,9 +196,21 @@ static status_t on_event(handle_t decoder, uint32_t event, void *details, void *
     (void)user;
     if (!decoder || decoder != atomic_load(&g_active)) return 0;
     switch (event) {
-        case MI_FRAME_SHOWN: atomic_fetch_add(&g_shown, 1); atomic_store(&g_ready, true); break;
+        case MI_FRAME_SHOWN:
         case MI_FRAME_READY:
-        case MI_FRAME_CHANGED: atomic_store(&g_ready, true); break;
+        case MI_FRAME_CHANGED:
+            if (event == MI_FRAME_SHOWN) atomic_fetch_add(&g_shown, 1);
+            if (!atomic_load(&metrics.first_ready)) {
+                /* MI may signal readiness on the SPS before the first picture.
+                 * Latch it with zero elapsed time so Resume needs no second
+                 * event. Publish the event and elapsed time as one ARM32 word. */
+                uint32_t ms = atomic_load(&metrics.measuring)
+                    ? vidaa_time() - atomic_load(&metrics.first_push) : 0;
+                if (ms > 0xffffffu) ms = 0xffffffu;
+                unsigned none = 0;
+                atomic_compare_exchange_strong(&metrics.first_ready, &none, (ms << 8) | event);
+            }
+            break;
         case MI_STOPPED:
         case MI_ERROR: {
             unsigned none = UINT32_MAX;
@@ -199,6 +253,7 @@ static bool load_video(void) {
     bind_symbol(g_system, "MI_AOUT_Init", &g_mi.aout_init);
     bind_symbol(g_system, "MI_AOUT_Open", &g_mi.aout_open);
     bind_symbol(g_system, "MI_AOUT_Close", &g_mi.aout_close);
+    bind_symbol(g_client, "MI_MM_GetAttr", &g_mi.get);
     return require_mi(g_system, "MI_SYS_Init", &g_mi.system_init) &&
            require_mi(g_system, "MI_DISP_GetHandle", &g_mi.find_display) &&
            require_mi(g_system, "MI_DISP_Open", &g_mi.open_display) &&
@@ -219,6 +274,7 @@ static bool load_video(void) {
 
 static bool load_audio(void) {
     if (!g_sound) g_sound = dlopen("libasound.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (g_sound) bind_symbol(g_sound, "snd_pcm_delay", &g_alsa.delay);
     return g_sound && bind_symbol(g_sound, "snd_pcm_open", &g_alsa.open) &&
            bind_symbol(g_sound, "snd_pcm_set_params", &g_alsa.configure) &&
            bind_symbol(g_sound, "snd_pcm_writei", &g_alsa.write) &&
@@ -242,6 +298,7 @@ static pcm_t *start_audio(void) {
 static bool accepted(status_t status) { return status <= 2; }
 
 bool media_open_audio(void) {
+    if (!g_session.initialized && !g_session.pcm) reset_metrics();
     if (!g_session.pcm) g_session.pcm = start_audio();
     return g_session.pcm != NULL;
 }
@@ -288,7 +345,6 @@ static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned
     }
     if (!decoder) return problem("MM_Open null");
     g_session.decoder = decoder;
-    atomic_store(&g_ready, false);
     atomic_store(&g_terminal, UINT32_MAX);
     atomic_store(&g_active, decoder);
     const subscription_t events = { .notify = on_event, .mask = 0xf0000000U };
@@ -332,7 +388,7 @@ static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned
 
 bool media_open(unsigned width, unsigned height, unsigned fps, bool hevc) {
     if (g_session.initialized || g_session.pcm) return false;
-    atomic_store(&g_shown, 0);
+    reset_metrics();
     g_busy = false;
     g_error[0] = 0;
     if (!load_video()) return false;
@@ -353,19 +409,40 @@ bool media_open(unsigned width, unsigned height, unsigned fps, bool hevc) {
     return true;
 }
 
-bool media_video(const uint8_t *data, size_t size, uint32_t arrival_ms) {
+/* Sample the optional presentation clock on the video worker. Unsupported
+ * queries have no bearing on whether a firmware can actually play video. */
+static void sample_clock(void) {
+    if (!g_mi.get || g_session.no_clock || (g_session.pictures % 16)) return;
+    _Alignas(8) int64_t time_info[8] = {-1};
+    if (!accepted(g_mi.get(g_session.decoder, MI_TIME_INFO, NULL, time_info))) {
+        g_session.no_clock = true;
+        return;
+    }
+    int64_t clock = time_info[0];
+    if (clock < 0 || clock > g_session.pts || g_session.pts - clock > UINT32_MAX) return;
+    if (atomic_load(&metrics.clock_samples) && clock > g_session.previous_clock)
+        atomic_fetch_add(&metrics.clock_advances, 1);
+    g_session.previous_clock = clock;
+    atomic_store(&metrics.lag_ms, (unsigned)(g_session.pts - clock));
+    atomic_fetch_add(&metrics.clock_samples, 1);
+}
+
+bool media_video(const uint8_t *data, size_t size, uint32_t scheduled_ms, bool picture) {
     if (!g_session.started || !healthy()) return false;
     if (!data || size < 4 || size > UINT32_MAX || data[0] || data[1] ||
         (data[2] != 1 && (data[2] || data[3] != 1 || size < 5))) return problem("Annex B");
 
-    /* A delayed or repeated millisecond tick must never make the video clock run backwards. */
-    int64_t pts = 0;
-    if (g_session.pts >= 0) {
-        uint32_t delta = arrival_ms - g_session.last_arrival;
-        pts = g_session.pts + ((delta && delta <= INT32_MAX) ? delta : 1);
+    /* A late header may have a raw arrival timestamp older than the last
+     * scheduled picture. Keep packet monotonicity separate from picture time. */
+    int64_t pts = g_session.pts + 1;
+    int64_t picture_pts = g_session.picture_pts;
+    uint32_t elapsed = scheduled_ms - g_session.last_picture;
+    if (picture && g_session.pictures && elapsed <= INT32_MAX) {
+        picture_pts += elapsed;
+        if (picture_pts > pts) pts = picture_pts;
     }
-    if (!g_session.resumed) {
-        if (g_session.pts >= 0 && atomic_load(&g_ready)) {
+    if (picture && g_session.pictures && !g_session.resumed) {
+        if (atomic_load(&metrics.first_ready)) {
             status_t rc = g_mi.show(g_session.display, 1);
             if (!accepted(rc)) {
                 g_session.failed = true;
@@ -377,17 +454,31 @@ bool media_video(const uint8_t *data, size_t size, uint32_t arrival_ms) {
                 return problem_code("MM_Resume", rc);
             }
             g_session.resumed = true;
-        } else if (pts > START_TIMEOUT_MS) {
+            atomic_store(&metrics.resumed, 1);
+        } else if (picture_pts > START_TIMEOUT_MS) {
             g_session.failed = true;
             return problem("FRAME_READY timeout");
         }
     }
     packet_t packet = { .pts_ms = pts, .payload = data, .bytes = (uint32_t)size, .track = 1 };
+    if (picture && !g_session.pictures) {
+        picture_pts = pts;
+        atomic_store(&metrics.first_push, vidaa_time());
+        atomic_store(&metrics.measuring, true);
+    }
     status_t rc = g_mi.push(g_session.decoder, &packet);
-    if (!accepted(rc)) return problem_code("MM_PushStream", rc);
+    if (!accepted(rc)) {
+        if (!g_session.pictures) atomic_store(&metrics.measuring, false);
+        return problem_code("MM_PushStream", rc);
+    }
     g_error[0] = 0;
     g_session.pts = pts;
-    g_session.last_arrival = arrival_ms;
+    if (picture) {
+        if (!g_session.pictures || elapsed <= INT32_MAX) g_session.last_picture = scheduled_ms;
+        ++g_session.pictures;
+        g_session.picture_pts = picture_pts;
+        sample_clock();
+    }
     return healthy();
 }
 
@@ -410,6 +501,13 @@ bool media_audio(const int16_t *samples, size_t frames) {
         } else {
             return false;
         }
+    }
+    int observed = media_pcm_delay();
+    if (observed >= 0) {
+        unsigned delay = (unsigned)observed;
+        atomic_store(&metrics.pcm_ms, delay);
+        if (delay > atomic_load(&metrics.pcm_peak_ms)) atomic_store(&metrics.pcm_peak_ms, delay);
+        atomic_fetch_add(&metrics.pcm_samples, 1);
     }
     return true;
 }

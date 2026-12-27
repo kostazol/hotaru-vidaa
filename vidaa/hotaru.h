@@ -15,9 +15,10 @@ typedef struct {
 } Profile;
 
 typedef enum { HOME, SCANNING, ADDRESS, ACCOUNT, PIN, LINKING, CONNECTING, PLAYING, LOGIN, VERIFYING,
-               NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, DIAGNOSTICS, LOG_ADDRESS, QUALITY, FORGET } Page;
+               NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, DIAGNOSTICS, LOG_ADDRESS, QUALITY,
+               CHANGE_IP, RELOCATING, WAKING, RETRYING, RESTING, FORGET } Page;
 static inline bool vidaa_ip_field(Page page) {
-    return page == ADDRESS || page == LOG_ADDRESS;
+    return page == ADDRESS || page == LOG_ADDRESS || page == CHANGE_IP;
 }
 static inline bool vidaa_editing(Page page) {
     return vidaa_ip_field(page) || page == ACCOUNT || page == PIN || page == LOGIN ||
@@ -31,7 +32,11 @@ static inline char vidaa_letter(int index, bool uppercase) {
 
 typedef enum { HINT, NO_REPLY, ASLEEP, NETWORK, INVALID, FAILED, LINKED, OFFLINE, NO_VIDEO, NO_STORE,
                NO_DECODER, TRY_PIN, LINK_TEMP, CLEARED, FOUND, CANNOT_SAVE, AWAKE, WRONG_HOST, CHECK_PAIR, WOKE,
-               BAD_NAME, NO_NAME, LOOKUP_FAILED, PHONE_FAILED, QR_EXPIRED, PHONE_RECEIVED, SIGNIN_FAILED, BAD_CODE } Notice;
+               BAD_NAME, NO_NAME, LOOKUP_FAILED, PHONE_FAILED, QR_EXPIRED, PHONE_RECEIVED, SIGNIN_FAILED, BAD_CODE,
+               ADDRESS_UPDATED, WAKE_TIMEOUT, BUSY_CONSOLE, REFUSED, INCOMPATIBLE, TIMED_OUT,
+               REST_FAILED, REST_SENT, SUSPENDED, WAIT_DECODER } Notice;
+
+enum { VIDAA_PSN_CODE_MAX = 1024 };
 
 typedef struct {
     Profile settings;
@@ -40,20 +45,31 @@ typedef struct {
     Notice notice;
     int focus;
     char digits[21];
-    char nickname[17], qr_url[768], code[129];
-    bool uppercase, sony;
+    char nickname[17], qr_url[768], code[VIDAA_PSN_CODE_MAX + 1];
+    bool uppercase, sony, replace_ip;
     Page account_method;
     VideoStatus video;
+    PadStatus controller;
     VideoQuality draft_quality;
+    unsigned preset;
+    bool stream_menu, rest_confirm;
+    int stream_focus;
     int storage_code;
-    uint32_t boot, last_report;
+    uint32_t boot, last_report, last_window;
     unsigned pad_grabbed, pad_failed;
     LanlogState logging;
     char events[5][32], report[512];
     uint32_t started;
     unsigned searched;
-    bool redraw, quit, checking, waking, storage_error;
+    uint32_t last_wake, last_probe;
+    unsigned retries;
+    bool changing_ip, relocated, saw_other, restarting;
+    bool redraw, quit, checking, waking, storage_error, dirty;
 } Model;
+
+static inline bool vidaa_streaming(const Model *m) {
+    return m->page == PLAYING || m->page == RESTING || (m->page == QUALITY && m->stream_menu);
+}
 
 bool vidaa_account(const char *decimal, uint8_t account[8]);
 bool vidaa_load(Profile *profile);
@@ -66,4 +82,5 @@ bool vidaa_save(const Profile *profile);
 void vidaa_key(Model *model, VidaaKey key);
 void vidaa_tick(Model *model);
 void vidaa_suspend(Model *model);
+void vidaa_stream_error(Model *model);
 void vidaa_draw(const Model *model, uint32_t *pixels, int width, int height);

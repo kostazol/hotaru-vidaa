@@ -141,8 +141,9 @@ bool display_open(void) {
 }
 
 bool display_present(const Model *m) {
-    bool cpu = m->page == PLAYING && m->video.software;
-    if (m->page == PLAYING && !cpu) {
+    bool playing = m->page == PLAYING && !m->stream_menu;
+    bool cpu = playing && m->video.software;
+    if (playing && !cpu) {
         g_requested = false;
         return !g_window->opacity(g_window, 0);
     }

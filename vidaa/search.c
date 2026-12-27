@@ -55,7 +55,9 @@ static void add_lan(uint32_t ip, uint32_t mask, unsigned flags) {
     uint32_t span = hosts & 255u;
     for (unsigned i = 0; i < g_auto.count; ++i)
         if (g_auto.networks[i].broadcast == broadcast) return;
-    g_auto.networks[g_auto.count++] = (Lan){broadcast, (ip & ~span) + 1, ip | span};
+    uint32_t first = ip & ~span, last = ip | span;
+    /* .0 and .255 may be valid hosts on a wider subnet. */
+    g_auto.networks[g_auto.count++] = (Lan){broadcast, first + (first == network), last + (last != broadcast)};
 }
 
 static void local_networks(void) {

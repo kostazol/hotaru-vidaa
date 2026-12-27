@@ -8,6 +8,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECT = {
+    "src/input/haptic.c": "haptic samples to rumble: remote.c, test_remote.c",
+    "src/input/haptic.h": "haptic samples to rumble: remote.c, test_remote.c",
     "src/chiaki/session_real.c": "PSN OAuth definitions: resources.py, psn.c, test_psn.c. Review session changes separately.",
     "src/vendor/qrcodegen.c": "QR encoding: draw.c, test_draw.c",
     "src/vendor/qrcodegen.h": "QR encoding: draw.c, test_draw.c",
@@ -38,12 +40,13 @@ ROUTES = [
 
 
 def route(path):
+    hints = []
     if path in DIRECT:
-        return "DIRECT: " + DIRECT[path]
+        hints.append("DIRECT: " + DIRECT[path])
     for prefixes, hint in ROUTES:
         if path.startswith(prefixes):
-            return hint
-    return "UNCLASSIFIED: inspect manually"
+            hints.append(hint)
+    return " | ".join(hints) or "UNCLASSIFIED: inspect manually"
 
 
 def git(root, *args):
@@ -90,7 +93,45 @@ def resolve(root, ref):
     return git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
 
 
-def report(root, data, target, since=None):
+def behaviors(root, reviewed):
+    """A pinned source proves provenance, not that any given feature is wired up."""
+    data = json.loads((root / "vidaa/behaviors.json").read_text(encoding="utf-8"))
+    if data["revision"] != reviewed:
+        raise ValueError("Review behavior coverage before advancing reviewed")
+    rows = data["scenarios"]
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Missing behavior coverage")
+    seen = set()
+    for row in rows:
+        key, status = row["id"], row["status"]
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", key) or key in seen or not row["behavior"].strip():
+            raise ValueError(f"Bad or duplicate scenario: {key}")
+        seen.add(key)
+        if status not in {"direct", "adapted", "deferred", "excluded"}:
+            raise ValueError(f"{key}: unsupported status")
+        if status in {"deferred", "excluded"} and not row.get("reason", "").strip():
+            raise ValueError(f"{key}: missing reason or revisit condition")
+        if row["tv"] not in {"pending", "passed", "failed", "n/a"} or (
+                row["tv"] in {"passed", "failed"} and not row.get("evidence", "").strip()):
+            raise ValueError(f"{key}: missing TV result or evidence")
+        for field in ("source", "adapters", "tests"):
+            paths = row[field]
+            if not isinstance(paths, list) or (not paths and (field == "source" or status != "excluded")):
+                raise ValueError(f"{key}: missing {field}")
+            for name in paths:
+                if not re.fullmatch(r"[\w./-]+", name) or name.startswith("/") or ".." in name:
+                    raise ValueError(f"{key}: invalid path {name}")
+                if field == "source":
+                    if status == "direct" and name not in DIRECT:
+                        raise ValueError(f"{key}: direct source is not pinned: {name}")
+                    continue  # Reviewed sources need not be checked out in this port.
+                path = root / "vidaa" / name
+                if not path.is_file() or path.is_symlink() or name.startswith("test_") != (field == "tests"):
+                    raise ValueError(f"{key}: check {field} path {name}")
+    return rows
+
+
+def report(root, data, target, since=None, scenarios=()):
     base = resolve(root, since or data["reviewed"])
     tip = resolve(root, target)
     try:
@@ -98,10 +139,14 @@ def report(root, data, target, since=None):
     except ValueError as exc:
         raise ValueError("Target does not descend from review base. Check history and fetch depth") from exc
     lines = [f"Hotaru {base}..{tip}"]
+    touched = set()
     if base == tip:
         lines.append("No new commits in this range.")
     else:
         span = base + ".." + tip
+        # A later revert can hide an important fix in a cumulative diff.
+        touched.update(git(root, "log", "--format=", "--name-only", "--no-renames", "-m", span, "--")
+                       .decode(errors="replace").splitlines())
         lines.append(git(root, "log", "--reverse", "--topo-order", "--format=%h %s", span, "--")
                      .decode(errors="replace").rstrip())
         # Treat renames as both a deletion and an addition so both routes get reviewed.
@@ -119,6 +164,26 @@ def report(root, data, target, since=None):
         proposed = objects.get(path, "MISSING")
         if proposed != current:
             lines.append(f"PIN {path}  {current} -> {proposed}")
+    if scenarios:
+        # The source commit may be absent from a shallow build checkout.
+        # Validate source paths here, where a history review already requires it.
+        sources = {path for row in scenarios for path in row["source"]}
+        actual = git(root, "ls-tree", "--name-only", data["reviewed"], "--", *sorted(sources))
+        missing = sources.difference(actual.decode().splitlines())
+        if missing:
+            raise ValueError("Missing source at reviewed revision: " + ", ".join(sorted(missing)))
+        lines.append(f"Behavior review: {len(scenarios)} scenarios in vidaa/behaviors.json")
+        for row in scenarios:
+            changed = touched.intersection(row["source"])
+            if changed:
+                lines.append(f"REVIEW {row['id']} ({', '.join(sorted(changed))}) -> "
+                             f"{', '.join(row['tests']) or row['reason']}")
+            if row["status"] in {"deferred", "excluded"}:
+                lines.append(f"{row['status'].upper()} {row['id']}: {row['reason']}")
+        for state in ("pending", "failed"):
+            names = [row["id"] for row in scenarios if row["tv"] == state]
+            if names:
+                lines.append(f"TV {state}: {', '.join(names)}")
     return "\n".join(lines)
 
 
@@ -131,11 +196,12 @@ def main():
     review.add_argument("--since", help="override the review base for a one-off comparison")
     args = parser.parse_args()
     data = manifest(ROOT)
+    scenarios = behaviors(ROOT, data["reviewed"])
     if args.command == "check":
         check(ROOT, data["inputs"])
-        print("Hotaru inputs OK")
+        print(f"Hotaru inputs OK, {len(scenarios)} behavior entries checked")
     else:
-        print(report(ROOT, data, args.target, args.since))
+        print(report(ROOT, data, args.target, args.since, scenarios))
 
 
 if __name__ == "__main__":

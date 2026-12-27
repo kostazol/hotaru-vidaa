@@ -211,7 +211,7 @@ static void *fake_sym(void *lib, const char *name) {
     return NULL;
 }
 void vidaa_draw(const Model *m, uint32_t *pixels, int x, int y) {
-    assert(m->page == HOME && x == w && y == h);
+    assert((m->page == HOME || (m->page == PLAYING && m->stream_menu)) && x == w && y == h);
     for (int i = 0; i < x*y; ++i) pixels[i] = (uint32_t)(i+1);
 }
 
@@ -262,6 +262,14 @@ int main(void) {
     pending = true;
     assert(display_present(&m) && flips == before+1 && opacity == 255);
     assert(!pending && data[h-1][w-1] == 0xff789abc);
+    m.stream_menu = true;
+    assert(display_present(&m) && flips == before+2 && opacity == 255);
+    m.video.software = false;
+    m.stream_menu = false;
+    assert(display_present(&m) && flips == before+2 && !opacity);
+    m.stream_menu = true;
+    assert(display_present(&m) && flips == before+3 && opacity == 255);
+    m.stream_menu = false;
     m.page = ADDRESS;
     count = 0;
     display_input(&m, VIDAA_0);

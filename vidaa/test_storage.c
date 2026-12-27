@@ -58,7 +58,7 @@ static void formats(const char *path) {
     assert(!mkdir(path, 0700));
     int d = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     assert(d >= 0);
-    unsigned char data[89] = "HT01\1\1";
+    unsigned char data[90] = "HT01\1\1";
     memcpy(data + 6, &fixture.pair, 62);
     Profile p;
     put_bytes(d, data, 68);
@@ -80,10 +80,9 @@ static void formats(const char *path) {
         assert(p.quality.codec == STREAM_AVC && !strcmp(p.log_ip, address));
         assert(vidaa_save(&p));
         int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
-        unsigned char encoded[90];
-        assert(fd >= 0 && read(fd, encoded, sizeof encoded) == 89 && !close(fd));
-        assert(!memcmp(encoded, "HT03", 4) && !memcmp(encoded + 4, data + 4, 68));
-        assert(encoded[72] == STREAM_AVC && !memcmp(encoded + 73, address, sizeof address));
+        unsigned char encoded[91];
+        assert(fd >= 0 && read(fd, encoded, sizeof encoded) == 88 && !close(fd));
+        assert(!memcmp(encoded, data, 88));
     }
     data[70] = 7; /* An index added in HT03 must not validate a corrupt HT02. */
     put_bytes(d, data, 88);
@@ -93,11 +92,42 @@ static void formats(const char *path) {
     assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
     memcpy(data + 73, address, sizeof address);
     data[72] = STREAM_HDR + 1;
-    put_bytes(d, data, sizeof data);
+    put_bytes(d, data, 89);
     assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
     data[72] = STREAM_HEVC;
-    put_bytes(d, data, sizeof data);
+    put_bytes(d, data, 89);
     assert(vidaa_load(&p) && p.quality.codec == STREAM_HEVC && quality_mbps(p.quality) == 12);
+    assert(!p.quality.stock_buffer && !strcmp(p.log_ip, address));
+    assert(vidaa_save(&p));
+    unsigned char saved[91];
+    int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
+    assert(fd >= 0 && read(fd, saved, sizeof saved) == 89 && !close(fd) && !memcmp(saved, data, 89));
+    data[71] = 3;
+    put_bytes(d, data, 89);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    memcpy(data, "HT04", 4);
+    data[73] = 1;
+    memcpy(data + 74, address, sizeof address);
+    put_bytes(d, data, 90);
+    assert(vidaa_load(&p) && p.quality.stock_buffer && quality_delay(p.quality) == 150);
+    assert(p.quality.codec == STREAM_HEVC && !strcmp(p.log_ip, address));
+    assert(vidaa_save(&p));
+    fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
+    assert(fd >= 0 && read(fd, saved, sizeof saved) == 90 && !close(fd) && !memcmp(saved, data, 90));
+    data[73] = 2;
+    put_bytes(d, data, 90);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    data[73] = 0;
+    data[71] = 4;
+    put_bytes(d, data, 89);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    put_bytes(d, data, 90);
+    assert(vidaa_load(&p) && !p.quality.stock_buffer && quality_delay(p.quality) == 200);
+    p.quality.smoothing = 5;
+    assert(vidaa_save(&p) && vidaa_load(&p) && quality_delay(p.quality) == 100);
+    p.quality.smoothing = 6;
+    assert(!vidaa_save(&p) && vidaa_storage_error() == EINVAL);
+    p.quality.smoothing = 2;
     for (unsigned i = 7; i < sizeof rates / sizeof rates[0]; ++i) {
         p.quality.bitrate = i;
         p.quality.codec = STREAM_HDR;
@@ -111,6 +141,17 @@ static void formats(const char *path) {
     p = fixture;
     p.quality.codec = STREAM_HEVC;
     assert(vidaa_save(&p) && vidaa_load(&p) && p.quality.codec == STREAM_HEVC && !p.log_ip[0]);
+    p.quality = (VideoQuality){.stock_buffer=1};
+    assert(vidaa_save(&p) && vidaa_load(&p) && p.quality.stock_buffer && !p.log_ip[0]);
+    p.quality.stock_buffer = 0;
+    p.quality.bitrate = 7;
+    assert(vidaa_save(&p));
+    fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
+    assert(fd >= 0 && read(fd, saved, sizeof saved) == 89 && !close(fd) && !memcmp(saved, "HT03", 4));
+    p.quality.bitrate = 6;
+    assert(vidaa_save(&p));
+    fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
+    assert(fd >= 0 && read(fd, saved, sizeof saved) == 88 && !close(fd) && !memcmp(saved, "HT02", 4));
     assert(!close(d));
     remove_profile(path);
 }
@@ -186,6 +227,6 @@ int main(void) {
     assert(!chmod(custom, 0700) && vidaa_load(&current) && current.paired && !vidaa_storage_error());
     remove_profile(custom);
     assert(!rmdir(tmp));
-    puts("PASS: HT01/02/03 profiles, codecs, pairing across processes, fallback, forget and permissions");
+    puts("PASS: HT01/02/03/04 profiles, rollback, codecs, pairing, fallback, forget and permissions");
     return 0;
 }

@@ -8,6 +8,7 @@
 
 uint32_t vidaa_time(void) { return 1000; }
 VideoStatus remote_video_status(void) { return (VideoStatus){0}; }
+uint32_t remote_window_number(void) { return 0; }
 void lanlog_send(const char *text, uint32_t now) { (void)text; (void)now; abort(); }
 void lanlog_tick(uint32_t now) { (void)now; }
 LanlogState lanlog_state(void) { return LOG_OFF; }
@@ -63,6 +64,21 @@ static void account_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     if (save) dump(nick ? (en ? "nick-en" : "nick-ru") : (en ? "code-en" : "code-ru"), pixels, w, h);
     strcpy(m->nickname, "WWWWWWWWWWWWWWWW");
     memset(m->code, 'X', sizeof m->code-1);
+    if (!nick) {
+        /* Replacing an entire sign-in code at fixed length must change no visible pixel. */
+        size_t bytes = (size_t)w*h*sizeof *pixels;
+        uint32_t *masked = malloc(bytes);
+        assert(masked);
+        for (size_t n = 4; n <= VIDAA_PSN_CODE_MAX; n *= 2) {
+            memset(m->code, 'A', n);
+            m->code[n] = 0;
+            vidaa_draw(m, masked, w, h);
+            memset(m->code, 'b', n);
+            vidaa_draw(m, pixels, w, h);
+            assert(!memcmp(masked, pixels, bytes));
+        }
+        free(masked);
+    }
     for (int i = 0; i <= (nick ? 43 : 40); ++i) {
         m->uppercase = i % 2;
         m->focus = i;
@@ -89,14 +105,15 @@ static void account_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
 static void quality_screens(Model *m, uint32_t *pixels, int w, int h, bool save) {
     bool en = m->settings.english;
     m->notice = HINT;
-    m->draft_quality = (VideoQuality){.resolution=1, .smoothing=1, .bitrate=11};
+    m->draft_quality = (VideoQuality){.resolution=1, .smoothing=4, .bitrate=11};
     for (unsigned codec = STREAM_AVC; codec < STREAM_CODEC_COUNT; ++codec) {
         m->page = QUALITY;
         m->draft_quality.codec = codec;
-        for (int i = 0; i <= 5; ++i) {
+        m->draft_quality.stock_buffer = codec == STREAM_HEVC;
+        for (int i = 0; i <= 7; ++i) {
             m->focus = i;
             vidaa_draw(m, pixels, w, h);
-            int y = i == 5 ? 542 : 207 + 64*i;
+            int y = i == 7 ? 572 : 191 + 54*i;
             assert(pixels[(y*w/1280)*w + 633*w/1280] == 0xff81f5ce);
             if (save && codec == STREAM_HDR && i == 4)
                 dump(en ? "quality-en" : "quality-ru", pixels, w, h);
@@ -115,6 +132,56 @@ static void quality_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
             if (save) dump(en ? "hevc-error-en" : "hevc-error-ru", pixels, w, h);
         }
     }
+    m->page = QUALITY;
+    m->stream_menu = true;
+    m->focus = 6;
+    for (unsigned i = 0; i < 4; ++i) {
+        m->preset = i;
+        quality_set_preset(&m->draft_quality, i);
+        vidaa_draw(m, pixels, w, h);
+        if (save && i == 3) dump(en ? "preset-en" : "preset-ru", pixels, w, h);
+    }
+    m->preset = 0;
+    m->stream_menu = false;
+}
+
+static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save) {
+    bool en = m->settings.english;
+    m->page = PLAYING;
+    m->notice = HINT;
+    m->stream_menu = true;
+    m->video = (VideoStatus){.attempted=true, .codec=STREAM_HDR, .stream=VIDEO_MAIN10,
+        .height=1080, .fps=60, .mbps=30, .delay=150};
+    m->settings.quality.smoothing = 3;
+    vidaa_draw(m, pixels, w, h);
+    m->controller = (PadStatus){.connected=true, .touch=true, .motion=true, .battery=100, .rumble=true};
+    m->video.window = (VideoWindow){.ms=2000, .frames=119, .fps10=595, .kbps=29435, .queue_ms=153,
+                                    .lost=4, .drops_known=true, .drops=1};
+    for (int i = 0; i < 5; ++i) {
+        m->stream_focus = i;
+        vidaa_draw(m, pixels, w, h);
+        assert(pixels[((155+54*i)*w/1280)*w + 112*w/1280] == 0xff81f5ce);
+        for (int y = 0; y < h; ++y)
+            for (int x = w/2; x < w; ++x) assert(!pixels[y*w+x]);
+        if (save && i == 1) dump(en ? "stream-en" : "stream-ru", pixels, w, h);
+    }
+    m->controller = (PadStatus){.connected=true, .battery=-1};
+    m->notice = REST_FAILED;
+    m->settings.quality.smoothing = 2;
+    m->video.window = (VideoWindow){.ms=1000, .fps10=UINT32_MAX, .kbps=UINT32_MAX,
+                                    .lost=UINT32_MAX, .queue_ms=UINT32_MAX};
+    vidaa_draw(m, pixels, w, h);
+    m->rest_confirm = true;
+    for (int i = 0; i < 2; ++i) {
+        m->focus = i;
+        vidaa_draw(m, pixels, w, h);
+        assert(!pixels[0] && pixels[h/2*w+w/2]);
+        assert(pixels[(406*w/1280)*w + (335+338*i)*w/1280] == 0xff81f5ce);
+        if (save && !i) dump(en ? "rest-en" : "rest-ru", pixels, w, h);
+    }
+    m->rest_confirm = m->stream_menu = false;
+    vidaa_draw(m, pixels, w, h);
+    for (int i = 0; i < w*h; ++i) assert(!pixels[i]);
 }
 
 int main(int argc, char **argv) {
@@ -137,11 +204,14 @@ int main(int argc, char **argv) {
                 }
                 if (argc > 1 && p == HOME) dump(en ? "home-en" : "home-ru", pixels, w, h);
                 if (argc > 1 && p == ACCOUNT) dump(en ? "id-en" : "id-ru", pixels, w, h);
-                if (argc > 1 && p == ADDRESS) {
-                    strcpy(m.digits, "192.0");
-                    m.focus = 9;
+                if (p == ADDRESS || p == CHANGE_IP) {
+                    m.replace_ip = p == CHANGE_IP;
+                    strcpy(m.digits, m.replace_ip ? "192.0.2.1" : "192.0");
+                    m.focus = m.replace_ip ? 12 : 9;
                     vidaa_draw(&m, pixels, w, h);
-                    dump(en ? "address-en" : "address-ru", pixels, w, h);
+                    if (argc > 1) dump(p == ADDRESS ? (en ? "address-en" : "address-ru") :
+                                                       (en ? "change-ip-en" : "change-ip-ru"), pixels, w, h);
+                    m.replace_ip = false;
                 }
                 if (vidaa_ip_field(p) || p == ACCOUNT || p == PIN || p == LOGIN) {
                     for (int i = 0; i <= 12; ++i) {
@@ -156,11 +226,12 @@ int main(int argc, char **argv) {
             }
             m.page = HOME;
             m.settings.paired = true;
-            strcpy(m.settings.pair.ip, "192.0.2.1");
-            for (Notice n = HINT; n <= WOKE; ++n) {
+            strcpy(m.settings.pair.ip, "192.168.254.254");
+            for (Notice n = HINT; n <= WAIT_DECODER; ++n) {
                 m.notice = n;
-                m.focus = (int)n % 5;
+                m.focus = (int)n % 8;
                 vidaa_draw(&m, pixels, w, h);
+                assert(pixels[((254+47*m.focus)*w/1280)*w + 101*w/1280] == 0xff81f5ce);
                 if (argc > 1 && n == HINT) dump(en ? "paired-en" : "paired-ru", pixels, w, h);
             }
             m.page = DIAGNOSTICS;
@@ -194,6 +265,7 @@ int main(int argc, char **argv) {
             m.logging = LOG_ACTIVE;
             vidaa_draw(&m, pixels, w, h);
             quality_screens(&m, pixels, w, h, argc > 1);
+            playing_screens(&m, pixels, w, h, argc > 1);
             m.page = HOME;
             m.notice = NO_STORE;
             m.video = (VideoStatus){0};
@@ -202,5 +274,5 @@ int main(int argc, char **argv) {
         }
         free(pixels);
     }
-    puts("720p and 1080p layouts, EN/RU, keyboards, QR modules, quiet zones and transparent play surface passed");
+    puts("720p and 1080p layouts, EN/RU, keyboards, masked codes, QR modules, quiet zones, stream panel and transparency passed");
 }

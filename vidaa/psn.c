@@ -27,7 +27,7 @@ bool psn_url(char out[768]) {
 bool psn_valid(const char *code) {
     const char symbols[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
     size_t n = code ? strlen(code) : 0;
-    return n > 0 && n <= 128 && strspn(code, symbols) == n;
+    return n > 0 && n <= VIDAA_PSN_CODE_MAX && strspn(code, symbols) == n;
 }
 
 void psn_cancel(void) {
@@ -38,7 +38,7 @@ void psn_cancel(void) {
 bool psn_begin(const char *code) {
     psn_cancel();
     if (!psn_valid(code)) return false;
-    char form[768];
+    char form[VIDAA_PSN_CODE_MAX + sizeof PSN_SCOPE + sizeof PSN_REDIRECT + 64];
     int n = snprintf(form, sizeof form, "grant_type=authorization_code&code=%s&scope=%s&redirect_uri=%s&",
                      code, PSN_SCOPE, PSN_REDIRECT);
     bool ok = n > 0 && (size_t)n < sizeof form &&

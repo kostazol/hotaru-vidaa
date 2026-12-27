@@ -22,6 +22,8 @@
 #include <unistd.h>
 
 #define HOST    "10.98.76.54"
+#define MOVED   "10.98.76.66"
+#define LOG_IP  "10.98.76.3"
 #define READY_5 "HTTP/1.1 200 Ok\r\nhost-type:PS5\r\ndevice-discovery-protocol-version:00030010\r\n"
 #define REST_5  "HTTP/1.1 620 Server Standby\nDEVICE-DISCOVERY-PROTOCOL-VERSION: 00030010\nHost-Type: ps5\n"
 #define HOST_ID "host-id:010203040506\n"
@@ -108,7 +110,8 @@ static ssize_t local_send(int fd, const void *buf, size_t size, int flags, const
         }
         return drop_broadcast ? -1 : (ssize_t)size;
     }
-    assert(in->sin_addr.s_addr == INADDR_BROADCAST || in->sin_addr.s_addr == inet_addr(HOST));
+    assert(in->sin_addr.s_addr == INADDR_BROADCAST || in->sin_addr.s_addr == inet_addr(HOST) ||
+           in->sin_addr.s_addr == inet_addr(MOVED));
     if (send_failed) return -1;
     assert(peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
     return sendto(fd, buf, size, flags, (struct sockaddr *)&peer, sizeof(peer));
@@ -174,7 +177,7 @@ static void subnet_test(void) {
     add_lan(tv, 0xffff0000, flags);
     add_lan(tv, 0xffff0000, flags);
     assert(g_auto.count == 1 && g_auto.networks[0].broadcast == 0x0a62ffff);
-    assert(g_auto.networks[0].next == 0x0a624c01 && g_auto.networks[0].end == 0x0a624cff);
+    assert(g_auto.networks[0].next == 0x0a624c00 && g_auto.networks[0].end == 0x0a624d00);
     add_lan(0xc0a80213, 0xfffffff0, flags);
     assert(g_auto.count == 2 && g_auto.networks[1].next == 0xc0a80211 && g_auto.networks[1].end == 0xc0a8021f);
     fake_lan = true;
@@ -333,7 +336,9 @@ static void discovery_test(void) {
 
 /* The console backend is the only simulated part of the pairing and login paths. */
 static Result next_result, connect_result;
-static bool allow_link, allow_wake, active;
+static bool allow_link, allow_wake, allow_rest, active;
+static unsigned rest_count, live_delay;
+static const char *expected_ip = HOST;
 static int login_count, wake_count, connect_count;
 static const Pair paired = { .ip = HOST, .account = { 2, 1 }, .registration = { 0x4a }, .key = { 0x57 },
                              .mac = { 1, 2, 3, 4, 5, 6 } };
@@ -345,16 +350,24 @@ bool remote_link(const Pair *p, uint32_t pin) {
     return active;
 }
 
+static void check_identity(const Pair *p) {
+    Pair expected = paired;
+    strcpy(expected.ip, expected_ip);
+    assert(!memcmp(p, &expected, sizeof expected));
+}
+
 Result remote_connect(const Pair *p, VideoQuality quality) {
     assert(quality_valid(quality));
-    assert(!active && !memcmp(p, &paired, sizeof(paired)));
+    assert(!active);
+    check_identity(p);
     connect_count++;
     active = connect_result == WAIT;
     return connect_result;
 }
 
 bool remote_wake(const Pair *p) {
-    assert(!active && !memcmp(p, &paired, sizeof(paired)));
+    assert(!active);
+    check_identity(p);
     wake_count++;
     return allow_wake;
 }
@@ -372,17 +385,30 @@ void remote_login(const char *pin) {
     login_count++;
 }
 
+bool remote_rest(void) {
+    assert(active);
+    ++rest_count;
+    return allow_rest;
+}
+
+void remote_set_delay(unsigned ms) {
+    assert(active);
+    live_delay = ms;
+}
+
 void remote_stop(void) { active = false; }
 
+static uint32_t window_number;
+uint32_t remote_window_number(void) { return window_number; }
 VideoStatus remote_video_status(void) {
-    return (VideoStatus){.attempted=true, .software=true, .hardware="MM_Open 9"};
+    return (VideoStatus){.attempted=true, .software=true, .hardware="MM_Open 9", .window.number=window_number};
 }
 static LanlogState logging;
 static int reports;
 LanlogState lanlog_state(void) { return logging; }
 bool lanlog_begin(const char *ip, uint32_t now) {
     (void)now;
-    assert(!strcmp(ip, HOST));
+    assert(!strcmp(ip, HOST) || !strcmp(ip, LOG_IP) || !strcmp(ip, LOG_IP "4"));
     logging = LOG_CONNECTING;
     return true;
 }
@@ -408,13 +434,13 @@ static void type(Model *m, const char *s) {
 }
 
 static void check_unicast(Model *m, const char *response) {
-    assert(g_dest.sin_addr.s_addr == inet_addr(HOST));
+    assert(g_dest.sin_addr.s_addr == inet_addr(from_ip));
     vidaa_tick(m);
     expect_search();
     if (response) reply(response, strlen(response));
     else m->started = vidaa_time() - 10000;
     vidaa_tick(m);
-    assert(g_socket == -1);
+    assert(g_socket == -1 || m->page == RELOCATING || m->page == WAKING);
 }
 
 static void verified_action(Model *m, bool wake, const char *response) {
@@ -424,21 +450,26 @@ static void verified_action(Model *m, bool wake, const char *response) {
     check_unicast(m, response);
 }
 
+static void miss(Model *m, Notice notice) {
+    assert(m->page == RELOCATING && g_socket >= 0);
+    m->started -= 4800;
+    vidaa_tick(m);
+    assert(m->page == HOME && m->notice == notice && g_socket == -1 && m->focus == 5);
+}
+
 static void identity_test(Model *m) {
     verified_action(m, false, READY_5 OTHER_ID);
-    assert(m->page == HOME && m->notice == WRONG_HOST);
+    miss(m, WRONG_HOST);
     verified_action(m, true, REST_5 OTHER_ID);
-    assert(m->page == HOME && m->notice == WRONG_HOST);
+    miss(m, WRONG_HOST);
     verified_action(m, true, REST_5);
-    assert(m->page == HOME && m->notice == WRONG_HOST);
+    miss(m, WRONG_HOST);
     verified_action(m, false, NULL);
-    assert(m->page == HOME && m->notice == OFFLINE);
+    miss(m, OFFLINE);
     verified_action(m, true, NULL);
-    assert(m->page == HOME && m->notice == OFFLINE);
+    miss(m, OFFLINE);
     verified_action(m, true, READY_5 HOST_ID);
     assert(m->page == HOME && m->notice == AWAKE);
-    verified_action(m, false, REST_5 HOST_ID);
-    assert(m->page == HOME && m->notice == ASLEEP);
     choose(m, 1);
     assert(m->page == VERIFYING);
     vidaa_key(m, VIDAA_BACK);
@@ -449,6 +480,109 @@ static void identity_test(Model *m) {
     allow_wake = true;
     verified_action(m, true, REST_5 HOST_ID);
     assert(m->page == HOME && m->notice == WOKE && wake_count == 2 && !connect_count);
+}
+
+static void check_saved_pair(void) {
+    Profile loaded;
+    assert(vidaa_load(&loaded) && loaded.english && loaded.paired);
+    check_identity(&loaded.pair);
+}
+
+static void relocation_test(Model *m) {
+    int calls = wake_count + connect_count;
+    verified_action(m, false, NULL);
+    assert(m->page == RELOCATING);
+    vidaa_key(m, VIDAA_BACK);
+    assert(m->page == HOME && g_socket < 0);
+
+    /* A foreign, ready console at the old IP cannot beat our sleeping PS5. */
+    verified_action(m, false, READY_5 OTHER_ID);
+    assert(m->page == RELOCATING);
+    vidaa_tick(m);
+    expect_search();
+    reply(READY_5 OTHER_ID, sizeof(READY_5 OTHER_ID));
+    vidaa_tick(m);
+    assert(m->page == RELOCATING);
+    from_ip = MOVED;
+    reply(REST_5 HOST_ID, sizeof(REST_5 HOST_ID));
+    vidaa_tick(m);
+    assert(m->page == VERIFYING && !strcmp(m->settings.pair.ip, HOST));
+    check_unicast(m, READY_5 OTHER_ID);
+    assert(m->page == HOME && m->notice == WRONG_HOST && calls == wake_count + connect_count);
+    check_saved_pair();
+
+    from_ip = HOST;
+    verified_action(m, false, NULL);
+    assert(m->page == RELOCATING);
+    vidaa_tick(m);
+    expect_search();
+    from_ip = MOVED;
+    reply(REST_5 HOST_ID, sizeof(REST_5 HOST_ID));
+    vidaa_tick(m);
+    assert(m->page == VERIFYING);
+    expected_ip = MOVED;
+    check_unicast(m, REST_5 HOST_ID);
+    assert(m->page == WAKING && wake_count + connect_count == calls+1 && !active);
+    check_saved_pair();
+    check_unicast(m, READY_5 HOST_ID);
+    assert(m->page == CONNECTING && active);
+    vidaa_key(m, VIDAA_BACK);
+    assert(!active);
+
+    /* An explicit edit only updates a verified address, with no login, wake
+     * or automatic fallback even if another PS5 answers. */
+    calls = wake_count + connect_count;
+    from_ip = HOST;
+    choose(m, 5);
+    assert(m->page == CHANGE_IP && m->focus == 12 && !strcmp(m->digits, MOVED));
+    type(m, HOST);
+    vidaa_key(m, VIDAA_OK);
+    assert(m->page == VERIFYING);
+    check_unicast(m, READY_5);
+    assert(m->page == HOME && m->notice == WRONG_HOST);
+    check_saved_pair();
+    choose(m, 5);
+    type(m, HOST);
+    vidaa_key(m, VIDAA_OK);
+    check_unicast(m, NULL);
+    assert(m->page == HOME && m->notice == OFFLINE);
+    check_saved_pair();
+    choose(m, 5);
+    type(m, HOST);
+    vidaa_key(m, VIDAA_OK);
+    check_unicast(m, REST_5 HOST_ID);
+    assert(m->page == HOME && m->notice == ADDRESS_UPDATED && calls == wake_count + connect_count);
+    expected_ip = HOST;
+    check_saved_pair();
+}
+
+static void wake_test(Model *m) {
+    int connects = connect_count, wakes = wake_count;
+    verified_action(m, false, REST_5 HOST_ID);
+    ++wakes;
+    assert(m->page == WAKING && wake_count == wakes);
+    check_unicast(m, REST_5 HOST_ID);
+    assert(wake_count == wakes && m->page == WAKING);
+    m->last_wake -= 1000;
+    reply(REST_5 HOST_ID, sizeof(REST_5 HOST_ID));
+    vidaa_tick(m);
+    ++wakes;
+    assert(m->page == WAKING && wake_count == wakes);
+    m->last_wake -= 1000;
+    reply(READY_5 OTHER_ID, sizeof(READY_5 OTHER_ID));
+    vidaa_tick(m);
+    assert(m->page == HOME && m->notice == WRONG_HOST && wake_count == wakes);
+    verified_action(m, false, REST_5 HOST_ID);
+    assert(m->page == WAKING);
+    m->started -= 25000;
+    vidaa_tick(m);
+    assert(m->page == HOME && m->notice == WAKE_TIMEOUT && g_socket == -1);
+    verified_action(m, false, REST_5 HOST_ID);
+    vidaa_key(m, VIDAA_BACK);
+    assert(m->page == HOME && g_socket == -1 && connect_count == connects);
+    verified_action(m, false, REST_5 HOST_ID);
+    vidaa_suspend(m);
+    assert(m->page == HOME && m->notice == SUSPENDED && g_socket == -1);
 }
 
 static bool phone_open, querying, authorizing;
@@ -528,7 +662,8 @@ static void account_test(void) {
     assert(!phone_open && !*m.qr_url && m.notice == QR_EXPIRED);
     vidaa_key(&m, VIDAA_OK);
     vidaa_suspend(&m);
-    assert(!phone_open && !*m.qr_url && m.page == NICKNAME);
+    assert(!phone_open && !*m.qr_url && m.page == HOME && !*m.nickname && !*m.target.ip);
+    m = (Model){.page = NICKNAME, .target.ip = HOST};
     vidaa_key(&m, VIDAA_LEFT);
     vidaa_key(&m, VIDAA_OK);
     phone_result = PHONE_READY;
@@ -567,9 +702,12 @@ static void account_test(void) {
     assert(m.page == NICKNAME && m.focus == 42);
     vidaa_key(&m, VIDAA_OK);
     vidaa_key(&m, VIDAA_OK);
+    for (int i = 0; i < 1024; ++i) vidaa_key(&m, VIDAA_3);
+    assert(m.focus == 40 && strlen(m.code) == 1024);
     vidaa_key(&m, VIDAA_3);
+    assert(m.notice == BAD_CODE && strlen(m.code) == 1024);
     vidaa_suspend(&m);
-    assert(!*m.code && !*m.qr_url && m.page == NICKNAME);
+    assert(!*m.code && !*m.qr_url && m.page == HOME && !*m.target.ip);
 }
 
 static void manual_search_test(void) {
@@ -718,6 +856,8 @@ static void model_test(void) {
     m = (Model){ 0 };
     assert(vidaa_load(&m.settings) && m.settings.english && m.settings.paired);
     identity_test(&m);
+    relocation_test(&m);
+    wake_test(&m);
     choose(&m, 4);
     assert(m.page == ADDRESS && m.settings.paired);
     vidaa_key(&m, VIDAA_BACK);
@@ -735,14 +875,14 @@ static void model_test(void) {
     assert(m.page == CONNECTING && active);
     m.started = vidaa_time() - 30000;
     vidaa_tick(&m);
-    assert(m.page == HOME && m.notice == OFFLINE && !active);
+    assert(m.page == HOME && m.notice == TIMED_OUT && !active);
     verified_action(&m, false, READY_5 HOST_ID);
     next_result = LOGIN_PIN;
     vidaa_tick(&m);
     assert(m.page == LOGIN);
     m.started = vidaa_time() - 60000;
     vidaa_tick(&m);
-    assert(m.page == HOME && m.notice == OFFLINE && !active);
+    assert(m.page == HOME && m.notice == TIMED_OUT && !active);
     verified_action(&m, false, READY_5 HOST_ID);
     next_result = LOGIN_PIN;
     vidaa_tick(&m);
@@ -767,12 +907,16 @@ static void model_test(void) {
     vidaa_key(&m, VIDAA_OK);
     assert(m.page == PLAYING && active);
     vidaa_key(&m, VIDAA_BACK);
+    assert(m.stream_menu && active && !m.stream_focus);
+    vidaa_key(&m, VIDAA_UP);
+    vidaa_key(&m, VIDAA_UP);
+    vidaa_key(&m, VIDAA_OK);
     assert(m.page == HOME && !active && !m.quit);
     verified_action(&m, false, READY_5 HOST_ID);
     next_result = VIDEO_FAIL;
     vidaa_tick(&m);
     assert(m.page == HOME && m.notice == NO_VIDEO && !active);
-    choose(&m, 6);
+    choose(&m, 7);
     assert(m.page == DIAGNOSTICS && strstr(m.report, "MM_Open 9") && strstr(m.report, "video stopped"));
     assert(!strstr(m.qr_url, HOST));
     vidaa_key(&m, VIDAA_BACK);
@@ -787,6 +931,196 @@ static void model_test(void) {
     assert(vidaa_load(&m.settings) && m.settings.english && !m.settings.paired);
     vidaa_key(&m, VIDAA_BACK);
     assert(m.quit);
+}
+
+static void open_stream_menu(Model *m, int item) {
+    verified_action(m, false, READY_5 HOST_ID);
+    assert(active);
+    next_result = LIVE;
+    vidaa_tick(m);
+    assert(vidaa_streaming(m) && !m->stream_menu);
+    vidaa_key(m, VIDAA_BACK);
+    for (int i = 0; i < item; ++i) vidaa_key(m, VIDAA_DOWN);
+    assert(m->stream_menu && m->stream_focus == item);
+}
+
+static void begin_restart(Model *m) {
+    open_stream_menu(m, 2);
+    vidaa_key(m, VIDAA_OK);
+    assert(m->page == QUALITY && vidaa_streaming(m));
+    vidaa_key(m, VIDAA_RIGHT);
+    vidaa_key(m, VIDAA_UP);
+    vidaa_key(m, VIDAA_OK);
+    assert(m->page == RETRYING && m->restarting && m->retries == 1 && !active && !m->stream_menu);
+    Profile loaded;
+    assert(vidaa_load(&loaded) && loaded.quality.resolution == m->settings.quality.resolution);
+}
+
+static void retry_tick(Model *m, unsigned attempt) {
+    assert(m->page == RETRYING && m->retries == attempt && !active);
+    vidaa_tick(m);
+    assert(m->page == RETRYING && !active);
+    m->started -= 2000;
+    vidaa_tick(m);
+    assert(m->page == VERIFYING);
+    check_unicast(m, READY_5 HOST_ID);
+    assert(m->page == CONNECTING && active);
+}
+
+static void stream_test(void) {
+    Model m = {.settings = {.paired = true, .english = true, .pair = paired}};
+    connect_result = WAIT;
+    assert(vidaa_save(&m.settings));
+    open_stream_menu(&m, 0);
+    vidaa_key(&m, VIDAA_BACK);
+    assert(vidaa_streaming(&m) && !m.stream_menu && active);
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_OK);
+    assert(!m.stream_menu && active);
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_LEFT);
+    Profile loaded;
+    assert(!live_delay && active && vidaa_load(&loaded) && !quality_delay(loaded.quality));
+    vidaa_key(&m, VIDAA_LEFT);
+    assert(live_delay == 200 && active && vidaa_load(&loaded) && quality_delay(loaded.quality) == 200);
+    vidaa_key(&m, VIDAA_LEFT);
+    assert(live_delay == 150 && m.stream_menu);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == QUALITY && vidaa_streaming(&m));
+    vidaa_key(&m, VIDAA_RIGHT);
+    char events[sizeof m.events];
+    memcpy(events, m.events, sizeof events);
+    vidaa_key(&m, VIDAA_BACK);
+    assert(!memcmp(events, m.events, sizeof events));
+    assert(m.page == PLAYING && m.stream_menu && m.stream_focus == 2 && !m.settings.quality.resolution);
+    vidaa_key(&m, VIDAA_OK);
+    m.started -= 120000;
+    vidaa_tick(&m);
+    assert(m.page == QUALITY && active);
+    next_result = VIDEO_FAIL;
+    vidaa_tick(&m);
+    assert(m.page == HOME && m.notice == NO_VIDEO && !active && !m.stream_menu);
+    open_stream_menu(&m, 4);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.rest_confirm && !m.focus);
+    vidaa_key(&m, VIDAA_OK);
+    assert(!m.rest_confirm && !rest_count && active);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_RIGHT);
+    vidaa_key(&m, VIDAA_BACK);
+    assert(!m.rest_confirm && !rest_count && active);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_RIGHT);
+    vidaa_key(&m, VIDAA_OK);
+    assert(!m.rest_confirm && rest_count == 1 && active && m.notice == REST_FAILED);
+    allow_rest = true;
+    for (int i = 0; i < 3; ++i) {
+        if (i) open_stream_menu(&m, 4);
+        vidaa_key(&m, VIDAA_OK);
+        vidaa_key(&m, VIDAA_RIGHT);
+        vidaa_key(&m, VIDAA_OK);
+        assert(m.page == RESTING && m.stream_menu && active && vidaa_streaming(&m));
+        vidaa_tick(&m);
+        assert(active);
+        if (i == 0) next_result = DISCONNECTED;
+        if (i == 1) m.started -= 3000;
+        if (i == 2) vidaa_key(&m, VIDAA_BACK);
+        vidaa_tick(&m);
+        assert(m.page == HOME && m.notice == REST_SENT && !active);
+    }
+
+    verified_action(&m, false, READY_5 HOST_ID);
+    next_result = RP_IN_USE;
+    vidaa_tick(&m);
+    assert(m.page == HOME && m.notice == BUSY_CONSOLE);
+    begin_restart(&m);
+    vidaa_key(&m, VIDAA_BACK);
+    assert(m.page == HOME && !m.restarting && !active);
+    begin_restart(&m);
+    for (unsigned attempt = 1; attempt <= 10; ++attempt) {
+        retry_tick(&m, attempt);
+        next_result = RP_IN_USE;
+        vidaa_tick(&m);
+    }
+    assert(m.page == HOME && m.notice == BUSY_CONSOLE && !m.restarting && !active);
+    connect_result = OUTPUT_BUSY;
+    verified_action(&m, false, READY_5 HOST_ID);
+    assert(m.page == HOME && m.notice == WAIT_DECODER && !active && !m.restarting);
+    connect_result = WAIT;
+    const Result reasons[] = {RP_REFUSED, RP_VERSION, RP_TIMEOUT, REQUEST_FAILED, VIDEO_FAIL, OUTPUT_BUSY};
+    const Notice notices[] = {REFUSED, INCOMPATIBLE, TIMED_OUT, CHECK_PAIR, NO_VIDEO, WAIT_DECODER};
+    for (unsigned i = 0; i < sizeof reasons / sizeof reasons[0]; ++i) {
+        begin_restart(&m);
+        retry_tick(&m, 1);
+        next_result = reasons[i];
+        vidaa_tick(&m);
+        assert(m.page == HOME && m.notice == notices[i] && !m.restarting && !active);
+    }
+    begin_restart(&m);
+    retry_tick(&m, 1);
+    next_result = RP_IN_USE;
+    vidaa_tick(&m);
+    retry_tick(&m, 2);
+    next_result = LIVE;
+    vidaa_tick(&m);
+    assert(vidaa_streaming(&m) && !m.restarting && !m.stream_menu);
+    vidaa_stream_error(&m);
+    assert(m.page == HOME && !active && m.notice == NO_VIDEO && !m.quit);
+    open_stream_menu(&m, 2);
+    vidaa_key(&m, VIDAA_OK);
+    logging = m.logging = LOG_ACTIVE;
+    vidaa_suspend(&m);
+    assert(!active && m.page == HOME && m.notice == SUSPENDED && m.settings.paired);
+    assert(logging == LOG_OFF && m.logging == LOG_OFF);
+    check_saved_pair();
+    assert(vidaa_save(&(Profile){.english = true}));
+}
+
+static void recovery_test(const char *tmp) {
+    Model m = {.settings = {.paired = true, .pair = paired, .log_ip = LOG_IP}};
+    Profile loaded;
+    assert(vidaa_save(&m.settings) && !chmod(tmp, 0755));
+    choose(&m, 2);
+    assert(m.settings.english && m.storage_error && m.storage_code && m.notice == NO_STORE);
+    assert(!chmod(tmp, 0700));
+    choose(&m, 6);
+    vidaa_key(&m, VIDAA_RIGHT);
+    vidaa_key(&m, VIDAA_UP);
+    vidaa_key(&m, VIDAA_OK);
+    assert(!m.storage_error && !m.storage_code && m.page == HOME);
+    assert(vidaa_load(&loaded) && loaded.english && quality_height(loaded.quality) == 1080);
+    choose(&m, 7);
+    vidaa_key(&m, VIDAA_0);
+    assert(m.page == LOG_ADDRESS && m.replace_ip && m.focus == 12);
+    type(&m, LOG_IP "4");
+    assert(!strcmp(m.digits, LOG_IP "4") && !m.replace_ip);
+    assert(!chmod(tmp, 0755));
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == DIAGNOSTICS && m.storage_error && m.dirty);
+    assert(!chmod(tmp, 0700) && vidaa_load(&loaded) && !strcmp(loaded.log_ip, LOG_IP));
+    vidaa_key(&m, VIDAA_0);
+    vidaa_key(&m, VIDAA_0);
+    /* A retry must save the same address already in memory. */
+    vidaa_key(&m, VIDAA_OK);
+    assert(!m.storage_error && !m.dirty && vidaa_load(&loaded));
+    assert(!strcmp(loaded.log_ip, LOG_IP "4") && loaded.english && quality_height(loaded.quality) == 1080);
+    check_identity(&loaded.pair);
+    vidaa_suspend(&m);
+    open_stream_menu(&m, 2);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_RIGHT);
+    vidaa_key(&m, VIDAA_UP);
+    assert(!chmod(tmp, 0755));
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == RETRYING && m.notice == NO_STORE && m.dirty && m.storage_error);
+    assert(!chmod(tmp, 0700));
+    retry_tick(&m, 1);
+    assert(!m.storage_error && !m.dirty && vidaa_load(&loaded));
+    assert(loaded.quality.resolution == m.settings.quality.resolution && quality_height(loaded.quality) == 360);
+    vidaa_suspend(&m);
+    assert(vidaa_save(&(Profile){.english = true}));
 }
 
 static void storage_test(const char *tmp) {
@@ -889,6 +1223,19 @@ static void diagnostics_test(void) {
     logging = LOG_ACTIVE;
     diagnostic_tick(&m);
     assert(m.logging == LOG_ACTIVE && reports == 1 && strstr(m.report, "enabled"));
+    m.page = PLAYING;
+    m.last_report -= 1300;
+    diagnostic_tick(&m);
+    assert(reports == 1);
+    ++window_number;
+    diagnostic_tick(&m);
+    diagnostic_tick(&m);
+    assert(reports == 2 && m.last_window == 1);
+    ++window_number;
+    diagnostic_tick(&m);
+    assert(reports == 3 && m.last_window == 2);
+    window_number = 0;
+    m.page = DIAGNOSTICS;
     vidaa_key(&m, VIDAA_0);
     assert(logging == LOG_OFF && m.logging == LOG_OFF);
     vidaa_key(&m, VIDAA_BACK);
@@ -909,9 +1256,18 @@ static void quality_test(void) {
     choose(&m, 3);
     assert(m.page == QUALITY && !m.focus && m.draft_quality.codec == STREAM_AVC);
     vidaa_key(&m, VIDAA_UP);
-    assert(m.focus == 5);
+    assert(m.focus == 7);
     vidaa_key(&m, VIDAA_LEFT);
-    assert(m.focus == 5 && m.draft_quality.codec == STREAM_AVC);
+    assert(m.focus == 7 && m.draft_quality.codec == STREAM_AVC);
+    vidaa_key(&m, VIDAA_UP);
+    assert(m.focus == 6 && !m.preset);
+    vidaa_key(&m, VIDAA_LEFT);
+    assert(m.preset == 3 && quality_height(m.draft_quality) == 1080 && quality_mbps(m.draft_quality) == 30);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.preset == 1 && quality_height(m.draft_quality) == 720 && quality_mbps(m.draft_quality) == 8);
+    vidaa_key(&m, VIDAA_RIGHT);
+    assert(m.preset == 2 && quality_height(m.draft_quality) == 1080 && quality_mbps(m.draft_quality) == 15);
+    vidaa_key(&m, VIDAA_UP);
     vidaa_key(&m, VIDAA_UP);
     assert(m.focus == 4);
     vidaa_key(&m, VIDAA_LEFT);
@@ -937,6 +1293,8 @@ static void quality_test(void) {
     assert(quality_mbps(m.draft_quality) == 50);
     vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_OK);
+    assert(quality_delay(m.draft_quality) == 100);
+    vidaa_key(&m, VIDAA_OK);
     assert(quality_delay(m.draft_quality) == 120);
     vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_OK);
@@ -947,12 +1305,17 @@ static void quality_test(void) {
     assert(m.draft_quality.codec == STREAM_AVC);
     vidaa_key(&m, VIDAA_LEFT);
     vidaa_key(&m, VIDAA_DOWN);
+    assert(m.focus == 5 && !m.draft_quality.stock_buffer);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.draft_quality.stock_buffer && !m.preset);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_OK);
     assert(m.page == HOME && m.focus == 3 && m.notice == HINT);
     assert(vidaa_load(&remembered) && quality_height(remembered.quality) == 1080 &&
            quality_fps(remembered.quality) == 30 && quality_mbps(remembered.quality) == 50 &&
            quality_delay(remembered.quality) == 120 && remembered.quality.codec == STREAM_HDR &&
-           !strcmp(remembered.log_ip, HOST));
+           remembered.quality.stock_buffer && !strcmp(remembered.log_ip, HOST));
     assert(vidaa_save(&(Profile){0}));
 }
 
@@ -972,10 +1335,12 @@ int main(void) {
     diagnostics_test();
     quality_test();
     model_test();
+    stream_test();
+    recovery_test(tmp);
     storage_test(tmp);
     assert(!rmdir(tmp) && !unsetenv(STORAGE));
     volatile_test();
     assert(!close(server));
-    puts("PASS: loopback discovery and host ID, remote keys, mock pairing/wake/login, timeouts and private storage");
+    puts("PASS: loopback discovery, DHCP, remote keys, wake, pairing, stream menu, restart, sleep and storage");
     return 0;
 }

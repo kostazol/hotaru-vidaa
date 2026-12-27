@@ -14,11 +14,25 @@ typedef struct {
     uint32_t buttons;
     int16_t lx, ly, rx, ry;
     uint8_t l2, r2;
+    bool touch_down, motion;
+    uint16_t touch_x, touch_y;
+    uint32_t motion_seq, motion_ts; /* microseconds, wraps at 32 bits */
+    float gyro_x, gyro_y, gyro_z; /* radians/s */
+    float accel_x, accel_y, accel_z; /* g */
 } VidaaPad;
 
+typedef struct {
+    bool connected, touch, motion, rumble;
+    int battery; /* 0..100, or -1 if unavailable */
+    uint32_t scan_us, gap_ms; /* latest input scan, peak poll interval during play */
+} PadStatus;
+
 /* Poll on the UI thread. Always fills state, neutral when disconnected.
- * While streaming only the TV remote can request Back or Home. */
-VidaaKey pad_poll(bool streaming, VidaaPad *state);
+ * The remote and the Share + Options chord can request the stream menu. */
+typedef enum { PAD_UI, PAD_PLAY, PAD_OVERLAY } PadMode;
+VidaaKey pad_poll(PadMode mode, VidaaPad *state);
+PadStatus pad_status(void);
+void pad_rumble(uint8_t left, uint8_t right);
 void pad_close(void);
 void pad_capture_status(unsigned *grabbed, unsigned *failed);
 

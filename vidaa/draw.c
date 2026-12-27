@@ -113,7 +113,17 @@ static const char *const notes[][2] = {
     [QR_EXPIRED] = {"Время истекло. Откройте новый QR-код.", "Time is up. Open a new QR code."},
     [PHONE_RECEIVED] = {"Проверьте ник и нажмите \"Найти\".", "Check the username and select Find."},
     [SIGNIN_FAILED] = {"Не удалось войти. Повторите вход в PSN.", "Sign-in failed. Sign in to PSN again."},
-    [BAD_CODE] = {"Проверьте код и регистр букв.", "Check the code and letter case."}
+    [BAD_CODE] = {"Проверьте код и регистр букв.", "Check the code and letter case."},
+    [ADDRESS_UPDATED] = {"Адрес PS5 обновлён. Привязка сохранена.", "PS5 address updated. Pairing kept."},
+    [WAKE_TIMEOUT] = {"PS5 не проснулась. Проверьте режим покоя.", "PS5 did not wake. Check rest mode settings."},
+    [BUSY_CONSOLE] = {"PS5 занята. Завершите другой сеанс.", "PS5 is busy. End the other session."},
+    [REFUSED] = {"PS5 отклонила подключение. Проверьте настройки.", "PS5 refused the connection. Check its settings."},
+    [INCOMPATIBLE] = {"Версии Remote Play несовместимы.", "Remote Play versions are incompatible."},
+    [TIMED_OUT] = {"Время ожидания PS5 истекло. Проверьте сеть.", "PS5 timed out. Check your network."},
+    [REST_FAILED] = {"Не удалось перевести PS5 в режим покоя.", "Could not put PS5 in rest mode."},
+    [REST_SENT] = {"Отправлен запрос на переход в режим покоя.", "Rest mode requested."},
+    [WAIT_DECODER] = {"Завершается прошлый сеанс. Повторите позже.", "Previous session is closing. Try again shortly."},
+    [SUSPENDED] = {"Сеанс прерван при сворачивании приложения.", "Session interrupted while the app was in the background."}
 };
 
 static void gamepad(void) {
@@ -136,23 +146,26 @@ static void home(const Model *m, bool english) {
         paired ? TR("Играть", "Play") : TR("Найти PS5", "Find PS5"),
         paired ? TR("Разбудить PS5", "Wake PS5") : TR("Ввести IP вручную", "Enter IP manually"),
         TR("Язык   /   English", "Language   /   Русский"),
-        TR("Забыть консоль", "Forget console"), TR("Связать заново", "Pair again")};
+        TR("Забыть консоль", "Forget console"), TR("Связать заново", "Pair again"),
+        TR("Сменить IP", "Change IP address")};
     gamepad();
-    text(80, 196, 570, HERO, INK, paired ? TR("Ваша PS5", "Your PS5") : TR("Подключить PS5", "Connect PS5"), false);
-    const char *status = paired && m->notice == HINT ? m->settings.pair.ip : notes[m->notice][english];
+    text(80, paired ? 178 : 196, 570, HERO, INK, paired ? TR("Ваша PS5", "Your PS5") : TR("Подключить PS5", "Connect PS5"), false);
+    const char *status = notes[m->notice][english];
     char summary[128];
-    if (m->notice == NO_REPLY && m->searched) {
+    if (paired && m->notice == HINT) {
+        snprintf(summary, sizeof summary, TR("%s   •   Кнопка \"Играть\" разбудит PS5", "%s   •   Play wakes PS5"), m->settings.pair.ip);
+        status = summary;
+    } else if (m->notice == NO_REPLY && m->searched) {
         snprintf(summary, sizeof summary, TR("Нет ответа. Запросов по IP: %u", "No reply. Direct requests: %u"), m->searched);
         status = summary;
     }
     if (paired && m->notice == ASLEEP) status = TR("PS5 в режиме покоя. Разбудите консоль.", "Your PS5 is in rest mode. Select Wake PS5.");
-    text(80, 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
-    int total = paired ? 7 : 5;
+    text(80, paired ? 218 : 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
+    int total = paired ? 8 : 5;
     for (int i = 0; i < total; i++) {
-        int h = paired ? 39 : 52;
         const char *label = i == total-1 ? TR("Диагностика (QR)", "Diagnostics (QR)") :
             i == total-2 ? TR("Качество игры", "Stream settings") : controls[i];
-        button(82, 275+i*(h+(paired ? 9 : 14)), 480, h, i == m->focus, label);
+        button(82, paired ? 242+i*47 : 275+i*66, 480, paired ? 38 : 52, i == m->focus, label);
     }
     char mode[100];
     VideoQuality q = m->settings.quality;
@@ -181,37 +194,51 @@ static void quality_screen(const Model *m, bool english) {
     VideoQuality q = m->draft_quality;
     const char *labels[] = {TR("Разрешение", "Resolution"), TR("Частота кадров", "Frame rate"),
                             TR("Битрейт", "Bitrate"), TR("Сглаживание", "Smooth playback"),
-                            TR("Кодек", "Codec")};
-    char values[5][48];
+                            TR("Кодек", "Codec"), TR("Сетевой буфер", "Network buffer"),
+                            TR("Профиль", "Preset")};
+    char values[7][48];
     snprintf(values[0], sizeof values[0], "%up", quality_height(q));
     snprintf(values[1], sizeof values[1], TR("%u кадров/с", "%u fps"), quality_fps(q));
     snprintf(values[2], sizeof values[2], TR("%u Мбит/с", "%u Mbps"), quality_mbps(q));
     if (quality_delay(q)) snprintf(values[3], sizeof values[3], TR("%u мс", "%u ms"), quality_delay(q));
     else snprintf(values[3], sizeof values[3], "%s", TR("Выкл.", "Off"));
     snprintf(values[4], sizeof values[4], "%s", quality_codec_name(q.codec));
-    text(80, 175, 1120, TITLE, INK, TR("Качество игры", "Stream settings"), false);
-    for (int i=0; i<5; ++i) {
-        int y = 195 + i*64;
-        text(90, y+33, 490, LABEL, INK, labels[i], false);
+    snprintf(values[5], sizeof values[5], "%s", q.stock_buffer ? TR("Обычный", "Default") : TR("4 МиБ", "4 MiB"));
+    if (m->preset) {
+        VideoQuality preset = q;
+        quality_set_preset(&preset, m->preset);
+        snprintf(values[6], sizeof values[6], TR("%up%u  /  %u Мбит/с", "%up%u  /  %u Mbps"),
+                 quality_height(preset), quality_fps(preset), quality_mbps(preset));
+    } else snprintf(values[6], sizeof values[6], "%s", TR("Вручную", "Custom"));
+    text(80, 152, 500, TITLE, INK, TR("Качество игры", "Stream settings"), false);
+    if (m->stream_menu) text(615, 151, 560, BODY, AMBER,
+        TR("После сохранения сеанс начнётся заново.", "Saving restarts the session."), true);
+    for (int i=0; i<7; ++i) {
+        int y = 179 + i*54;
+        text(90, y+28, 490, LABEL, INK, labels[i], false);
         char choice[80];
         snprintf(choice, sizeof choice, "<   %.47s   >", values[i]);
-        button(615, y, 560, 50, m->focus == i, choice);
+        button(615, y, 560, 40, m->focus == i, choice);
     }
-    button(615, 530, 560, 60, m->focus == 5, TR("Сохранить", "Save"));
-    text(90, 538, 510, BODY, MUTED, TR("Сглаживание добавляет задержку.", "Smoothing adds input latency."), false);
-    text(90, 567, 510, BODY, q.codec != STREAM_AVC ? AMBER : MUTED,
-         TR("Для H.265 (HEVC) нужен декодер MI.", "H.265 (HEVC) requires the MI decoder."), false);
-    text(90, 596, 510, BODY, q.codec == STREAM_HDR ? AMBER : MUTED,
-         TR("Поддержка HDR зависит от телевизора.", "HDR support depends on your TV."), false);
+    button(615, 560, 560, 46, m->focus == 7, m->stream_menu ?
+           TR("Сохранить и переподключиться", "Save and reconnect") : TR("Сохранить", "Save"));
+    text(90, 574, 510, BODY, MUTED, m->focus == 5 ?
+         TR("Размер буфера может ограничить ТВ.", "Your TV may cap the buffer size.") :
+         m->focus == 6 ? TR("Профиль применяется при сохранении.", "Save to apply the selected preset.") :
+         TR("Сглаживание добавляет задержку.", "Smoothing adds input latency."), false);
+    text(90, 602, 510, BODY, q.codec != STREAM_AVC ? AMBER : MUTED,
+         TR("H.265 требует MI, HDR зависит от ТВ.", "H.265 needs MI. HDR depends on your TV."), false);
 }
 
 static void form(const Model *m, bool english) {
     bool address = vidaa_ip_field(m->page), account = m->page == ACCOUNT, pin = m->page == PIN;
-    bool pc = m->page == LOG_ADDRESS;
-    const char *heading = pc ? TR("Адрес ПК", "PC address") : address ? TR("Адрес PS5", "PS5 address") : account ? "PSN Account ID" :
+    bool pc = m->page == LOG_ADDRESS, change = m->page == CHANGE_IP;
+    const char *heading = change ? TR("Новый IP PS5", "New PS5 address") :
+                          pc ? TR("Адрес ПК", "PC address") : address ? TR("Адрес PS5", "PS5 address") : account ? "PSN Account ID" :
                           pin ? TR("Код сопряжения", "Pairing code") : TR("Код входа", "Login passcode");
     text(80, 206, 620, HERO, INK, heading, false);
     const char *first = pc ? TR("Журнал на ПК по HTTP до 30 минут или выхода.", "Send logs via HTTP for 30 minutes or until exit.") :
+        change ? TR("Проверим, что это уже привязанная PS5.", "We'll check that this is your paired PS5.") :
         address ? TR("Нужен IPv4 из вашей домашней сети.", "Use an IPv4 address on your home network.") :
         account ? TR("Введите числовой идентификатор аккаунта.", "Enter the decimal ID of your PSN account.") :
         pin ? TR("На PS5 откройте Настройки > Система >", "On PS5, open Settings > System >") :
@@ -231,6 +258,9 @@ static void form(const Model *m, bool english) {
     text(100, 406, 578, TITLE, n ? INK : MUTED, !n ? placeholder : address || account ? m->digits : masked, false);
     if (m->notice != HINT)
         text(80, 488, 644, BODY, m->notice == FOUND ? FOCUS : AMBER, notes[m->notice][english], false);
+    else if (address && m->replace_ip)
+        text(80, 488, 644, BODY, MUTED,
+             TR("Введите цифру на пульте, чтобы заменить адрес.", "Press a digit on the remote to replace this address."), false);
     else if (address)
         text(80, 488, 644, BODY, MUTED,
              TR("Цифры на пульте, OK после каждой группы.", "Use remote digits and press OK after each group."), false);
@@ -241,6 +271,7 @@ static void form(const Model *m, bool english) {
         button(790 + (i%3)*137, 159 + (i/3)*86, 119, 68, m->focus == i, key);
     }
     button(790, 507, 393, 68, m->focus == 12, pc ? TR("Включить журнал", "Start logging") :
+           change ? TR("Проверить и сохранить", "Verify and save") :
            pin || m->page == LOGIN ? TR("Подтвердить", "Confirm") : TR("Далее", "Next"));
 }
 
@@ -379,6 +410,78 @@ static void account_qr(const Model *m, bool english) {
     }
 }
 
+static void stream_stats(const VideoWindow *v, bool english) {
+    const char *labels[] = {TR("Кадров/с", "FPS"), TR("Мбит/с", "Mbps"), TR("Очередь, мс", "Queue, ms")};
+    char values[3][32] = {"-", "-", "-"};
+    if (v->ms) {
+        char decimal = english ? '.' : ',';
+        snprintf(values[0], sizeof values[0], "%u%c%u", v->fps10/10, decimal, v->fps10%10);
+        snprintf(values[1], sizeof values[1], "%u%c%u", v->kbps/1000, decimal, v->kbps/100%10);
+        snprintf(values[2], sizeof values[2], "%u", v->queue_ms);
+    }
+    for (int i = 0; i < 3; ++i) {
+        text(96+162*i, 442, 152, BODY, MUTED, labels[i], false);
+        text(96+162*i, 475, 152, LABEL, FOCUS, values[i], false);
+    }
+    char lost[16] = "-", dropped[16] = "-", line[64];
+    if (v->ms) snprintf(lost, sizeof lost, "%u", v->lost);
+    if (v->ms && v->drops_known) snprintf(dropped, sizeof dropped, "%u", v->drops);
+    snprintf(line, sizeof line, TR("Потери   %s", "Lost   %s"), lost);
+    text(96, 512, 224, BODY, v->lost ? AMBER : MUTED, line, false);
+    snprintf(line, sizeof line, TR("Сброс UDP   %s", "UDP drops   %s"), dropped);
+    text(326, 512, 246, BODY, v->drops_known && v->drops ? AMBER : MUTED, line, false);
+}
+
+static void controller_status(const PadStatus *pad, bool english) {
+    text(96, 563, 400, BODY, INK, pad->connected ? TR("Геймпад подключён", "Controller connected") :
+         TR("Геймпад не подключён", "No controller connected"), false);
+    if (!pad->connected) return;
+    if (pad->battery >= 0) {
+        char battery[16];
+        snprintf(battery, sizeof battery, "%d%%", pad->battery);
+        text(498, 563, 74, BODY, pad->battery <= 15 ? AMBER : FOCUS, battery, true);
+    }
+    const bool enabled[] = {pad->touch, pad->motion, pad->rumble};
+    const char *names[] = {TR("Тачпад", "Touchpad"), TR("Движение", "Motion"), TR("Вибрация", "Rumble")};
+    for (int i = 0; i < 3; ++i) {
+        int x = 96+162*i;
+        box(x, 584, 20, 20, 6, enabled[i] ? FOCUS : TILE);
+        text(x, 600, 20, BODY, enabled[i] ? BG : MUTED, enabled[i] ? "+" : "-", true);
+        text(x+28, 601, 124, BODY, enabled[i] ? INK : MUTED, names[i], false);
+    }
+}
+
+static void stream_panel(const Model *m, bool english) {
+    if (m->rest_confirm) {
+        box(272, 202, 736, 300, 24, BG);
+        text(312, 280, 656, TITLE, INK, TR("Перевести PS5 в режим покоя?", "Put PS5 in rest mode?"), true);
+        text(312, 335, 656, LABEL, MUTED, TR("Сеанс Remote Play завершится.", "The Remote Play session will end."), true);
+        button(314, 387, 314, 64, m->focus == 0, TR("Отмена", "Cancel"));
+        button(652, 387, 314, 64, m->focus == 1, TR("Режим покоя", "Rest mode"));
+        return;
+    }
+    box(64, 42, 540, 636, 24, BG);
+    text(96, 101, 218, TITLE, INK, TR("Игра", "Play"), false);
+    char mode[64];
+    snprintf(mode, sizeof mode, "%s  /  %s  /  %up", m->video.software ? "CPU" : "MI",
+             video_stream_name(m->video.stream), m->video.height);
+    text(320, 99, 252, BODY, FOCUS, mode, true);
+    char smoothing[96];
+    unsigned delay = quality_delay(m->settings.quality);
+    if (delay) snprintf(smoothing, sizeof smoothing, TR("<   Сглаживание   %u мс   >", "<   Smoothing   %u ms   >"), delay);
+    else snprintf(smoothing, sizeof smoothing, "%s", TR("<   Сглаживание   Выкл.   >", "<   Smoothing   Off   >"));
+    const char *items[] = {TR("Продолжить", "Resume"), smoothing, TR("Изменить профиль", "Change profile"),
+                           TR("Отключиться", "Disconnect"), TR("Режим покоя PS5", "Put PS5 in rest mode")};
+    for (int i = 0; i < 5; ++i)
+        button(96, 143+54*i, 476, 42, m->stream_focus == i, items[i]);
+    stream_stats(&m->video.window, english);
+    box(96, 532, 476, 2, 0, TILE);
+    controller_status(&m->controller, english);
+    Notice warning = m->notice == REST_FAILED ? REST_FAILED : m->storage_error ? NO_STORE : HINT;
+    text(96, 650, 476, BODY, warning ? AMBER : MUTED, warning ? notes[warning][english] :
+         TR("Назад / Share + Options   •   В игру", "Back / Share + Options   •   Resume"), false);
+}
+
 void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     bool english = m->settings.english;
     g_pixels = pixels;
@@ -386,6 +489,7 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     g_h = height;
     if (m->page == PLAYING) {
         memset(pixels, 0, (size_t)width*height*4);
+        if (m->stream_menu) stream_panel(m, english);
         return;
     }
     box(0, 0, 1280, 720, 0, BG);
@@ -396,6 +500,9 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     text(155, 78, 640, TITLE, INK, VIDAA_NAME, false);
     bool entry = m->page == NICKNAME || m->page == SONY_CODE;
     bool qr = m->page == PHONE_QR || m->page == SONY_QR;
+    bool waiting = m->page == SCANNING || m->page == CONNECTING || m->page == LINKING ||
+                   m->page == VERIFYING || m->page == RESOLVING || m->page == RELOCATING ||
+                   m->page == WAKING || m->page == RETRYING || m->page == RESTING;
     const char *label = m->logging == LOG_ACTIVE ? TR("Журнал на ПК включён", "PC logging on") :
                         m->logging == LOG_CONNECTING ? TR("Подключаем ПК...", "Connecting to PC...") :
                         m->logging == LOG_FAILED ? TR("Нет связи с ПК", "PC unavailable") :
@@ -413,9 +520,12 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
         text(100, 345, 1080, LABEL, MUTED, TR("Для подключения понадобится новый код.", "You will need a new pairing code."), true);
         button(280, 420, 345, 68, !m->focus, TR("Отмена", "Cancel"));
         button(655, 420, 345, 68, m->focus, TR("Забыть", "Forget"));
-    } else if (m->page == SCANNING || m->page == CONNECTING || m->page == LINKING ||
-               m->page == VERIFYING || m->page == RESOLVING) {
+    } else if (waiting) {
         const char *msg = m->page == SCANNING ? TR("Поиск PS5 в сети...", "Looking for PS5...") :
+                          m->page == RELOCATING ? TR("Ищем новый адрес вашей PS5...", "Looking for your PS5's new address...") :
+                          m->page == WAKING ? TR("Пробуждаем PS5...", "Waking PS5...") :
+                          m->page == RETRYING ? TR("Восстанавливаем соединение...", "Reconnecting...") :
+                          m->page == RESTING ? TR("Переводим PS5 в режим покоя...", "Putting PS5 in rest mode...") :
                           m->page == RESOLVING ? TR("Получаем Account ID...", "Looking up the Account ID...") :
                           m->page == VERIFYING ? TR("Проверка PS5...", "Checking PS5...") :
                           m->page == LINKING ? TR("Сопряжение с PS5...", "Pairing with PS5...") :
@@ -423,17 +533,29 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
         text(80, 330, 1120, HERO, FOCUS, msg, true);
         char progress[160];
         const char *hint = m->page == CONNECTING && m->video.software ?
-            TR("Резервный режим 540p 30 кадров/с", "Software fallback 540p 30 fps") :
-            TR("Назад для отмены", "Press Back to cancel");
-        if (m->page == SCANNING && m->searched) {
-            snprintf(progress, sizeof progress, TR("Адресных запросов: %u     Назад для отмены",
-                                                   "Direct requests: %u     Press Back to cancel"), m->searched);
+            TR("Резервный режим 540p 30 кадров/с", "Software fallback 540p 30 fps") : "";
+        if (m->page == RESTING) {
+            hint = TR("Ожидаем ответ PS5 до 3 секунд.", "Waiting up to 3 seconds for PS5 to respond.");
+        } else if (m->page == WAKING) {
+            hint = TR("Ожидаем ответ PS5 до 25 секунд.", "Waiting up to 25 seconds for PS5 to respond.");
+        } else if (m->page == RETRYING) {
+            snprintf(progress, sizeof progress, TR("Попытка %u из 10", "Attempt %u of 10"), m->retries ? m->retries : 1);
+            hint = progress;
+        } else if ((m->page == SCANNING || m->page == RELOCATING) && m->searched) {
+            snprintf(progress, sizeof progress, TR("Адресных запросов: %u", "Direct requests: %u"), m->searched);
             hint = progress;
         }
         text(80, 404, 1120, LABEL, MUTED, hint, true);
+        if (m->storage_error && (m->page == RETRYING || m->page == CONNECTING))
+            text(80, 456, 1120, LABEL, AMBER, notes[NO_STORE][english], true);
     } else form(m, english);
     box(80, 629, 1120, 2, 0, TILE);
-    text(80, 673, 1120, BODY, MUTED, m->page == HOME ?
+    text(80, 673, 1120, BODY, MUTED, m->page == RESTING ? TR("Назад   Отключиться", "Back   Disconnect") :
+        waiting ? TR("Назад   Отмена", "Back   Cancel") :
+        m->page == HOME && m->settings.paired ?
+        TR("OK   Открыть       Назад   Выход       Меню в игре   Назад или Share + Options",
+           "OK   Select       Back   Exit       In-game menu   Back or Share + Options") :
+        m->page == HOME ?
         TR("Стрелки   Выбор         OK   Открыть         Назад   Выход", "Arrows   Navigate         OK   Select         Back   Exit") :
         m->page == QUALITY ? TR("Вверх / вниз   Выбор        Влево / вправо   Изменить        Назад   Отмена",
                                 "Up / down   Navigate        Left / right   Change        Back   Cancel") :

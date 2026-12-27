@@ -39,10 +39,11 @@ static int run(void) {
         m.storage_code = vidaa_storage_error();
         m.notice = NO_STORE;
     }
-    diagnostic_record(&m, "storage");
+    diagnostic_record(&m, m.storage_error ? "store read failed" : "storage");
     if (!lifecycle_register(VIDAA_REGISTER)) return 10;
     if (!display_open()) return 11;
     bool started = false, focus = true;
+    uint32_t menu_update = 0;
     while (!g_stop && !lifecycle_destroyed() && !m.quit) {
         if (lifecycle_focused()) {
             if (!focus) {
@@ -52,28 +53,48 @@ static int run(void) {
             }
             focus = true;
             VidaaPad pad;
-            bool playing = m.page == PLAYING;
-            VidaaKey key = pad_poll(playing, &pad);
+            bool playing = m.page == PLAYING && !m.stream_menu;
+            PadMode mode = playing ? PAD_PLAY : m.page == PLAYING ? PAD_OVERLAY : PAD_UI;
+            VidaaKey key = pad_poll(mode, &pad);
             pad_capture_status(&m.pad_grabbed, &m.pad_failed);
-            if (playing) remote_pad(&pad);
+            m.controller = pad_status();
             display_input(&m, key);
+            if (vidaa_streaming(&m)) {
+                bool active = playing && !m.stream_menu && !m.quit;
+                remote_pad(active ? &pad : &(VidaaPad){0});
+                uint8_t left, right;
+                if (remote_rumble(&left, &right) && active) pad_rumble(left, right);
+                if (playing && !active) pad_rumble(0, 0);
+            }
         } else if (focus) {
             diagnostic_record(&m, "sleep");
             focus = false;
-            vidaa_suspend(&m);
-            display_reset_input();
             remote_pad(&(VidaaPad){0});
             pad_close();
+            vidaa_suspend(&m);
+            display_reset_input();
         }
         if (m.quit) break;
+        if (remote_cleanup() && m.video.attempted) {
+            m.video = remote_video_status();
+            diagnostic_record(&m, "decoder closed");
+            if (m.page == DIAGNOSTICS) diagnostic_report(&m);
+            m.redraw = true;
+        }
         vidaa_tick(&m);
         diagnostic_tick(&m);
-        if (m.page == PLAYING && m.video.software && software_pending()) m.redraw = true;
+        if (m.page == PLAYING && m.stream_menu) {
+            uint32_t now = vidaa_time();
+            if (m.redraw || now - menu_update >= 1000) {
+                m.video = remote_video_status();
+                menu_update = now;
+                m.redraw = true;
+            }
+        } else if (m.page == PLAYING && m.video.software && software_pending()) m.redraw = true;
         if (m.redraw && focus) {
             if (!display_present(&m)) {
-                if (m.page != PLAYING) return 12;
-                vidaa_key(&m, VIDAA_BACK);
-                m.notice = NO_VIDEO;
+                if (!vidaa_streaming(&m)) return 12;
+                vidaa_stream_error(&m);
                 strcpy(m.video.failure, "DirectFB");
                 diagnostic_record(&m, "directfb failed");
                 continue;
@@ -84,7 +105,6 @@ static int run(void) {
         }
         usleep(m.page == PLAYING ? 4000 : 12000);
     }
-    vidaa_suspend(&m);
     if (m.logging == LOG_ACTIVE) {
         diagnostic_record(&m, "exit");
         /* Bound the final flush even when the laptop went to sleep. */
@@ -93,6 +113,7 @@ static int run(void) {
             usleep(10000);
         }
     }
+    vidaa_suspend(&m);
     return 0;
 }
 
