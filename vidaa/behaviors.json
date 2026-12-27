@@ -23,7 +23,7 @@
     },
     {
       "id": "audio", "status": "adapted", "behavior": "Audio queue target and measured PCM delay",
-      "source": ["src/chiaki/session_real.c","src/media/ndl.c"], "adapters": ["remote.c","media.c"],
+      "source": ["src/chiaki/session_real.c","src/media/ndl.c"], "adapters": ["remote.c","media.c","audio_clock.h"],
       "tests": ["test_remote.c","test_media.c"], "tv": "pending"
     },
     {
@@ -85,6 +85,71 @@
       "id": "haptics", "status": "direct", "behavior": "Convert PS5 samples to ordinary evdev rumble",
       "source": ["src/input/haptic.c","src/input/haptic.h"], "adapters": ["remote.c","pad.c"],
       "tests": ["test_remote.c","test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "rumble", "status": "adapted", "behavior": "Refresh vibration, reset on silence, overlay and stop, handle clock wrap",
+      "source": ["src/chiaki/session_real.c","src/input/gamepad.c","tests/host/harness.c"],
+      "adapters": ["remote.c","main.c","pad.c"], "tests": ["test_remote.c","test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "evdev-resync", "status": "adapted", "behavior": "Recover the input state after SYN_DROPPED without losing the grab",
+      "source": ["src/input/gamepad.c","tests/host/shim/linux/input.h","tests/host/harness.c"],
+      "adapters": ["pad.c"], "tests": ["test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "short-tap", "status": "adapted", "behavior": "Preserve short button presses between polls without replaying after losing focus",
+      "source": ["src/input/gamepad.c","src/app.c","tests/host/harness.c"],
+      "adapters": ["pad.c","main.c"], "tests": ["test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "pad-selection", "status": "adapted", "behavior": "Choose one pad, prefer DualSense, navigate menus with repeat and shoulder buttons",
+      "source": ["src/input/gamepad.c","src/ui/stream_menu.c","tests/host/harness.c"],
+      "adapters": ["pad.c","model.c"], "tests": ["test_pad.c","test_model.c"], "tv": "pending"
+    },
+    {
+      "id": "pad-options", "status": "adapted", "behavior": "Allow disabling the touchpad and vibration, warn about a measured low battery",
+      "source": ["src/input/gamepad.c","src/ui/stream_menu.c","src/config/config.c"],
+      "adapters": ["pad.c","main.c","model.c","settings.c","draw.c","display.c"],
+      "tests": ["test_model.c","test_draw.c","test_storage.c","test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "remote-digits", "status": "adapted", "behavior": "Preserve the order of digits and OK across window and kernel input",
+      "source": ["src/platform/display.c","src/app.c"],
+      "adapters": ["display.c","model.c","pad.c"], "tests": ["test_display.c","test_model.c"], "tv": "pending"
+    },
+    {
+      "id": "verify-address", "status": "adapted", "behavior": "Require directed confirmation on a fresh socket before adopting a changed address",
+      "source": ["src/app.c","src/chiaki/session_real.c","tests/host/harness.c"],
+      "adapters": ["model.c","search.c"], "tests": ["test_model.c"], "tv": "pending"
+    },
+    {
+      "id": "live-save", "status": "adapted", "behavior": "Coalesce live writes and avoid restarting after an unchanged profile",
+      "source": ["src/app.c","src/config/config.c","src/ui/stream_menu.c","tests/host/harness.c"],
+      "adapters": ["model.c","settings.c"], "tests": ["test_model.c","test_storage.c"], "tv": "pending"
+    },
+    {
+      "id": "cancel", "status": "adapted", "behavior": "Cancel probe and PIN waits, stop congestion control first, join away from UI",
+      "source": ["src/chiaki/session_real.c","chiaki-ng","src/app.c"],
+      "adapters": ["remote.c","main.c","patches/chiaki/08-cancel-senkusha.patch","patches/chiaki/03-stop-congestion-before-takion.patch","patches/chiaki/04-pin-lock-order.patch","patches/chiaki/02-first-ctrl-failure.patch"],
+      "tests": ["test_remote.c","patches/tests/test_session.c"], "tv": "pending"
+    },
+    {
+      "id": "prohibited", "status": "adapted", "behavior": "Keep the session live when display is temporarily prohibited by the console",
+      "source": ["src/chiaki/session_real.c","chiaki-ng"],
+      "adapters": ["remote.c","model.c","display.c","draw.c","patches/chiaki/01-optional-display-callback.patch"],
+      "tests": ["test_remote.c","test_model.c","test_draw.c","patches/tests/test_session.c"], "tv": "pending"
+    },
+    {
+      "id": "loss", "status": "adapted", "behavior": "Count failed video intervals once and handle packet sequence wrap",
+      "source": ["chiaki-ng","src/chiaki/session_real.c"],
+      "adapters": ["remote.c","patches/chiaki/05-packet-sequence-stats.patch","patches/chiaki/06-video-fec-loss-count.patch"],
+      "tests": ["test_remote.c","patches/tests/test_media.c"], "tv": "pending"
+    },
+    {
+      "id": "redundancy", "status": "adapted", "behavior": "Use audio copies in the same datagram before concealment",
+      "source": ["chiaki-ng","src/chiaki/session_real.c"],
+      "adapters": ["remote.c","audio_clock.h","patches/chiaki/07-audio-redundancy-before-concealment.patch"],
+      "tests": ["test_remote.c","patches/tests/test_media.c"], "tv": "pending"
     },
     {
       "id": "psn", "status": "adapted", "behavior": "Sony authorization code and account lookup without stored tokens",

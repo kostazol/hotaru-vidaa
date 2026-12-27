@@ -62,11 +62,13 @@ VideoStatus remote_video_status(void);
 /* UI thread, zero until the first window has closed in this attempt. */
 uint32_t remote_window_number(void);
 Result remote_poll(Pair *target);
+bool remote_display_blocked(void);
 void remote_login(const char *pin);
 void remote_pad(const VidaaPad *state);
 bool remote_rumble(uint8_t *left, uint8_t *right);
 bool remote_rest(void);
 void remote_set_delay(unsigned ms);
 void remote_stop(void);
+bool remote_closing(void);
 /* True once when a deferred stop finishes and the final snapshot is ready. */
 bool remote_cleanup(void);

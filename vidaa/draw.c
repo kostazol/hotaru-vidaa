@@ -12,7 +12,7 @@ typedef struct { unsigned color, n; } Run;
 
 enum { BG = 0x0b172b, TILE = 0x1b304a, FOCUS = 0x81f5ce, INK = 0xf2f6ff, MUTED = 0xb4c9df, AMBER = 0xffc686 };
 enum { BODY, LABEL, TITLE, HERO };
-static int g_w, g_h;
+static int g_w, g_h, g_stride;
 static uint32_t *g_pixels;
 
 static int px(int x) { return x * g_w / 1280; }
@@ -23,7 +23,7 @@ static void box(int x, int y, int w, int h, int r, unsigned color) {
         int dy = j < radius ? radius - j : j >= height - radius ? j - height + radius + 1 : 0;
         int inset = 0;
         while ((radius-inset)*(radius-inset) + dy*dy > radius*radius) ++inset;
-        uint32_t *row = g_pixels + (px(y)+j)*g_w + px(x);
+        uint32_t *row = g_pixels + (px(y)+j)*g_stride + px(x);
         for (int i = inset; i < width-inset; ++i) row[i] = 0xff000000u | color;
     }
 }
@@ -67,7 +67,7 @@ static void text(int x, int baseline, int width, int font, unsigned color, const
                 if ((unsigned)col >= (unsigned)g_w || (unsigned)y >= (unsigned)g_h) continue;
                 unsigned alpha = atlas[a->pos + j*a->w+i];
                 if (!alpha) continue;
-                uint32_t *dst = g_pixels + y*g_w + col;
+                uint32_t *dst = g_pixels + y*g_stride + col;
                 uint32_t rgb = 0xff000000u;
                 for (int k = 0; k < 24; k += 8)
                     rgb |= ((((color >> k)&255)*alpha + ((*dst >> k)&255)*(255-alpha))/255) << k;
@@ -130,7 +130,7 @@ static void gamepad(void) {
     const Run *r = g_w == 1920 ? controller1 : controller0;
     unsigned remaining = r->n;
     for (int y = 0; y < px(380); y++) {
-        uint32_t *row = g_pixels + (px(150)+y)*g_w+px(667);
+        uint32_t *row = g_pixels + (px(150)+y)*g_stride+px(667);
         for (int x = 0; x < px(500); x++) {
             if (!remaining) remaining = (++r)->n;
             row[x] = r->color | 0xff000000u;
@@ -211,7 +211,8 @@ static void quality_screen(const Model *m, bool english) {
                  quality_height(preset), quality_fps(preset), quality_mbps(preset));
     } else snprintf(values[6], sizeof values[6], "%s", TR("Вручную", "Custom"));
     text(80, 152, 500, TITLE, INK, TR("Качество игры", "Stream settings"), false);
-    if (m->stream_menu) text(615, 151, 560, BODY, AMBER,
+    bool restart = vidaa_needs_restart(m);
+    if (restart) text(615, 151, 560, BODY, AMBER,
         TR("После сохранения сеанс начнётся заново.", "Saving restarts the session."), true);
     for (int i=0; i<7; ++i) {
         int y = 179 + i*54;
@@ -220,7 +221,7 @@ static void quality_screen(const Model *m, bool english) {
         snprintf(choice, sizeof choice, "<   %.47s   >", values[i]);
         button(615, y, 560, 40, m->focus == i, choice);
     }
-    button(615, 560, 560, 46, m->focus == 7, m->stream_menu ?
+    button(615, 560, 560, 46, m->focus == 7, restart ?
            TR("Сохранить и переподключиться", "Save and reconnect") : TR("Сохранить", "Save"));
     text(90, 574, 510, BODY, MUTED, m->focus == 5 ?
          TR("Размер буфера может ограничить ТВ.", "Your TV may cap the buffer size.") :
@@ -341,7 +342,7 @@ static bool qr_image(const char *url) {
         for (int x = 0; x < n; ++x) {
             if (!qrcodegen_getModule(data, x, y)) continue;
             for (int j = 0; j < pitch; ++j) {
-                uint32_t *row = g_pixels + (y0+y*pitch+j)*g_w + x0 + x*pitch;
+                uint32_t *row = g_pixels + (y0+y*pitch+j)*g_stride + x0 + x*pitch;
                 for (int i = 0; i < pitch; ++i) row[i] = 0xff000000u;
             }
         }
@@ -432,7 +433,8 @@ static void stream_stats(const VideoWindow *v, bool english) {
     text(326, 512, 246, BODY, v->drops_known && v->drops ? AMBER : MUTED, line, false);
 }
 
-static void controller_status(const PadStatus *pad, bool english) {
+static void controller_status(const Model *m, bool english) {
+    const PadStatus *pad = &m->controller;
     text(96, 563, 400, BODY, INK, pad->connected ? TR("Геймпад подключён", "Controller connected") :
          TR("Геймпад не подключён", "No controller connected"), false);
     if (!pad->connected) return;
@@ -441,7 +443,7 @@ static void controller_status(const PadStatus *pad, bool english) {
         snprintf(battery, sizeof battery, "%d%%", pad->battery);
         text(498, 563, 74, BODY, pad->battery <= 15 ? AMBER : FOCUS, battery, true);
     }
-    const bool enabled[] = {pad->touch, pad->motion, pad->rumble};
+    const bool enabled[] = {pad->touch && !m->settings.touch_off, pad->motion, pad->rumble && !m->settings.rumble_off};
     const char *names[] = {TR("Тачпад", "Touchpad"), TR("Движение", "Motion"), TR("Вибрация", "Rumble")};
     for (int i = 0; i < 3; ++i) {
         int x = 96+162*i;
@@ -460,36 +462,74 @@ static void stream_panel(const Model *m, bool english) {
         button(652, 387, 314, 64, m->focus == 1, TR("Режим покоя", "Rest mode"));
         return;
     }
-    box(64, 42, 540, 636, 24, BG);
-    text(96, 101, 218, TITLE, INK, TR("Игра", "Play"), false);
+    box(64, 24, 540, 654, 24, BG);
+    text(96, 76, 218, TITLE, INK, TR("Игра", "Play"), false);
     char mode[64];
     snprintf(mode, sizeof mode, "%s  /  %s  /  %up", m->video.software ? "CPU" : "MI",
              video_stream_name(m->video.stream), m->video.height);
-    text(320, 99, 252, BODY, FOCUS, mode, true);
+    text(320, 74, 252, BODY, FOCUS, mode, true);
     char smoothing[96];
     unsigned delay = quality_delay(m->settings.quality);
     if (delay) snprintf(smoothing, sizeof smoothing, TR("<   Сглаживание   %u мс   >", "<   Smoothing   %u ms   >"), delay);
     else snprintf(smoothing, sizeof smoothing, "%s", TR("<   Сглаживание   Выкл.   >", "<   Smoothing   Off   >"));
-    const char *items[] = {TR("Продолжить", "Resume"), smoothing, TR("Изменить профиль", "Change profile"),
-                           TR("Отключиться", "Disconnect"), TR("Режим покоя PS5", "Put PS5 in rest mode")};
-    for (int i = 0; i < 5; ++i)
-        button(96, 143+54*i, 476, 42, m->stream_focus == i, items[i]);
+    const char *items[MENU_COUNT] = {
+        [MENU_RESUME] = TR("Продолжить", "Resume"),
+        [MENU_DELAY] = smoothing,
+        [MENU_QUALITY] = TR("Изменить профиль", "Change profile"),
+        [MENU_RUMBLE] = m->settings.rumble_off ? TR("<   Вибрация   Выкл.   >", "<   Rumble   Off   >") :
+                                               TR("<   Вибрация   Вкл.   >", "<   Rumble   On   >"),
+        [MENU_TOUCH] = m->settings.touch_off ? TR("<   Тачпад   Выкл.   >", "<   Touchpad   Off   >") :
+                                              TR("<   Тачпад   Вкл.   >", "<   Touchpad   On   >"),
+        [MENU_RESTART] = TR("Переподключиться", "Reconnect"),
+        [MENU_DISCONNECT] = TR("Отключиться", "Disconnect"),
+        [MENU_REST] = TR("Режим покоя PS5", "Put PS5 in rest mode")
+    };
+    for (int i = 0; i < MENU_COUNT; ++i)
+        button(96, 99+40*i, 476, 33, m->stream_focus == i, items[i]);
     stream_stats(&m->video.window, english);
     box(96, 532, 476, 2, 0, TILE);
-    controller_status(&m->controller, english);
+    controller_status(m, english);
     Notice warning = m->notice == REST_FAILED ? REST_FAILED : m->storage_error ? NO_STORE : HINT;
     text(96, 650, 476, BODY, warning ? AMBER : MUTED, warning ? notes[warning][english] :
          TR("Назад / Share + Options   •   В игру", "Back / Share + Options   •   Resume"), false);
 }
 
-void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
+/* The software decoder writes directly to a pitched surface. Draw just the
+ * notice there without copying or clearing the rest of the video frame. */
+void vidaa_draw_battery(const Model *m, uint32_t *pixels, int width, int height, int stride) {
+    if (!m->low_battery || !m->controller.connected || m->controller.battery < 0 ||
+        m->controller.battery > 15 || m->stream_menu || m->display_blocked) return;
     bool english = m->settings.english;
     g_pixels = pixels;
     g_w = width;
     g_h = height;
+    g_stride = stride;
+    char warning[96];
+    snprintf(warning, sizeof warning, TR("Низкий заряд геймпада   %d%%", "Controller battery low   %d%%"),
+             m->controller.battery);
+    box(792, 38, 440, 60, 16, BG);
+    text(808, 76, 408, LABEL, AMBER, warning, true);
+}
+
+void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
+    bool english = m->settings.english;
+    g_pixels = pixels;
+    g_w = g_stride = width;
+    g_h = height;
     if (m->page == PLAYING) {
-        memset(pixels, 0, (size_t)width*height*4);
+        if (m->display_blocked) {
+            box(0, 0, 1280, 720, 0, BG);
+            if (!m->stream_menu) {
+                text(90, 316, 1100, TITLE, INK, TR("PS5 временно скрыла изображение",
+                     "PS5 has temporarily hidden the video"), true);
+                text(90, 375, 1100, LABEL, MUTED, TR("На этом экране дистанционная игра недоступна.",
+                     "Remote Play is unavailable on this screen."), true);
+                text(90, 450, 1100, BODY, FOCUS, TR("Назад / Share + Options   •   Меню игры",
+                     "Back / Share + Options   •   In-game menu"), true);
+            }
+        } else memset(pixels, 0, (size_t)width*height*4);
         if (m->stream_menu) stream_panel(m, english);
+        else if (m->low_battery) vidaa_draw_battery(m, pixels, width, height, width);
         return;
     }
     box(0, 0, 1280, 720, 0, BG);
@@ -521,9 +561,11 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
         button(280, 420, 345, 68, !m->focus, TR("Отмена", "Cancel"));
         button(655, 420, 345, 68, m->focus, TR("Забыть", "Forget"));
     } else if (waiting) {
+        bool closing = m->page == RETRYING && m->notice == WAIT_DECODER;
         const char *msg = m->page == SCANNING ? TR("Поиск PS5 в сети...", "Looking for PS5...") :
                           m->page == RELOCATING ? TR("Ищем новый адрес вашей PS5...", "Looking for your PS5's new address...") :
                           m->page == WAKING ? TR("Пробуждаем PS5...", "Waking PS5...") :
+                          closing ? TR("Завершаем прошлый сеанс...", "Closing the previous session...") :
                           m->page == RETRYING ? TR("Восстанавливаем соединение...", "Reconnecting...") :
                           m->page == RESTING ? TR("Переводим PS5 в режим покоя...", "Putting PS5 in rest mode...") :
                           m->page == RESOLVING ? TR("Получаем Account ID...", "Looking up the Account ID...") :
@@ -538,6 +580,8 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
             hint = TR("Ожидаем ответ PS5 до 3 секунд.", "Waiting up to 3 seconds for PS5 to respond.");
         } else if (m->page == WAKING) {
             hint = TR("Ожидаем ответ PS5 до 25 секунд.", "Waiting up to 25 seconds for PS5 to respond.");
+        } else if (closing) {
+            hint = TR("После этого проверим связь с PS5.", "We will then check the connection to your PS5.");
         } else if (m->page == RETRYING) {
             snprintf(progress, sizeof progress, TR("Попытка %u из 10", "Attempt %u of 10"), m->retries ? m->retries : 1);
             hint = progress;
@@ -557,8 +601,8 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
            "OK   Select       Back   Exit       In-game menu   Back or Share + Options") :
         m->page == HOME ?
         TR("Стрелки   Выбор         OK   Открыть         Назад   Выход", "Arrows   Navigate         OK   Select         Back   Exit") :
-        m->page == QUALITY ? TR("Вверх / вниз   Выбор        Влево / вправо   Изменить        Назад   Отмена",
-                                "Up / down   Navigate        Left / right   Change        Back   Cancel") :
+        m->page == QUALITY ? TR("Вверх / вниз   Выбор        Влево / вправо или L1 / R1   Изменить        Назад   Отмена",
+                                "Up / down   Navigate        Left / right or L1 / R1   Change        Back   Cancel") :
         entry ? TR("Стрелки   Выбор        OK   Ввод        AB / ab   Регистр        <   Стереть        Назад   Вернуться",
                    "Arrows   Navigate        OK   Enter        AB / ab   Case        <   Delete        Back   Return") :
         m->page == DIAGNOSTICS ? (m->logging == LOG_ACTIVE || m->logging == LOG_CONNECTING ?

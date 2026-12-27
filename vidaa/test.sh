@@ -38,6 +38,9 @@ python3 -B -m unittest discover -s vidaa -p 'test_*.py'
 source "$work/env.sh"
 qemu=("${QEMU_ARM:-qemu-arm}" -L "$SYSROOT/usr/arm-linux-gnueabihf")
 read -r -a libs < "$deps/link.txt"
+bash vidaa/patches/tests/build.sh "$work/src/chiaki-$(git rev-parse :chiaki-ng)" "$tests/chiaki-arm" \
+    "$CC" -isystem "$deps/include" "${libs[@]//@STAGING@/$deps}"
+"${qemu[@]}" "$tests/chiaki-arm"
 compile_queue_test "$CC" -arm
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" \
     vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c src/media/pacer.c src/input/haptic.c "$tests/feeder-arm.o" \

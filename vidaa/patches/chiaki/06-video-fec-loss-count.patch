@@ -1,0 +1,27 @@
+diff --git a/lib/src/videoreceiver.c b/lib/src/videoreceiver.c
+--- a/lib/src/videoreceiver.c
++++ b/lib/src/videoreceiver.c
+@@ -261,13 +261,16 @@
+ 				event.video_fec_failure.idr_request_sent = idr_request_sent;
+ 				chiaki_session_send_event(video_receiver->session, &event);
+ 			}
+-		int32_t lost = video_receiver->frame_index_cur - next_frame_expected + 1;
+-		chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
+-		video_receiver->frames_lost += lost;
+-		video_receiver->frames_lost_total += lost;
+-		chiaki_mutex_unlock(&video_receiver->frames_lost_mutex);
+-		video_receiver->frame_index_prev = video_receiver->frame_index_cur;
+-	}
++			// The requested repair range can overlap a prior failure. Count only
++			// the new interval since the last processed frame, modulo 16 bits.
++			int32_t lost = video_receiver->frame_index_prev < 0 ? 1 :
++				(ChiakiSeqNum16)(video_receiver->frame_index_cur - video_receiver->frame_index_prev);
++			chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
++			video_receiver->frames_lost += lost;
++			video_receiver->frames_lost_total += lost;
++			chiaki_mutex_unlock(&video_receiver->frames_lost_mutex);
++			video_receiver->frame_index_prev = video_receiver->frame_index_cur;
++		}
+ 		CHIAKI_LOGW(video_receiver->log, "Failed to complete frame %d", (int)video_receiver->frame_index_cur);
+ 		return CHIAKI_ERR_UNKNOWN;
+ 	}

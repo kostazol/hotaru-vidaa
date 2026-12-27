@@ -18,7 +18,9 @@ class AdapterTests(unittest.TestCase):
     def test_coverage_cannot_drop_core_scenarios(self):
         rows = hotaru.behaviors(hotaru.ROOT, hotaru.manifest(hotaru.ROOT)["reviewed"])
         expected = set("socket session timing pacing audio storage wake recovery reconnect hdr "
-                       "discovery controller menu telemetry touch haptics psn focus quality cpu qr queue".split())
+                       "discovery controller menu telemetry touch haptics psn focus quality cpu qr queue "
+                       "rumble cancel prohibited loss redundancy verify-address evdev-resync short-tap "
+                       "pad-options pad-selection live-save remote-digits".split())
         self.assertLessEqual(expected, {row["id"] for row in rows if row["status"] in {"direct", "adapted"}})
 
     def test_upstream_headers_stay_in_their_adapters(self):
@@ -129,6 +131,47 @@ class HotaruTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "direct inputs"):
             hotaru.manifest(self.root)
 
+    def test_test_only_and_unassigned_paths_require_review(self):
+        test = self.root / "tests/input.c"
+        test.parent.mkdir()
+        test.touch()
+        self.git("add", "tests")
+        base = commit(self.root, "fixture", "-p", self.base)
+        test.write_text("changed")
+        (self.root / "tests/new.c").touch()
+        self.git("add", "tests")
+        tip = commit(self.root, "only tests", "-p", base)
+        row = dict(id="pad", source=["tests/input.c"], status="adapted", tv="pending", tests=["test_pad.c"])
+        text = hotaru.report(self.root, dict(self.data, reviewed=base), tip, scenarios=[row])
+        self.assertIn(f"{tip} 'tests/input.c'  pad -> test_pad.c", text)
+        self.assertIn(f"{tip} 'tests/new.c'  UNASSIGNED", text)
+        changes = list(hotaru.change_rows(self.root, base, tip, [row]))
+        decisions = {tip: {"file:tests/new.c": {"decision": "excluded", "result": "LG-specific"}}}
+        with self.assertRaisesRegex(ValueError, "missing review decision"):
+            hotaru.verify_decisions(changes, decisions)
+        decisions[tip]["pad"] = {"decision": "adapted", "test": "test_typo.c", "result": "Linux OK"}
+        with self.assertRaisesRegex(ValueError, "verified scenario test"):
+            hotaru.verify_decisions(changes, decisions)
+        decisions[tip]["pad"]["test"] = "test_pad.c"
+        hotaru.verify_decisions(changes, decisions)
+
+    def test_library_advances_even_if_hotaru_has_not_moved(self):
+        base = self.data["inputs"]["chiaki-ng"]
+        (self.lib / "library.c").touch()
+        hotaru.git(self.lib, "add", "library.c")
+        tip = commit(self.lib, "independent library change", "-p", base)
+        hotaru.git(self.lib, "update-ref", "refs/remotes/origin/main", tip)
+        row = dict(id="session", source=["chiaki-ng"], tests=["test_remote.c"])
+        data = dict(self.data, reviewed_gitlink=base, libraries={"chiaki-ng": base, "chiaki-ng-core": base})
+        libs = {"chiaki-ng": self.lib}
+        text = hotaru.library_report(data, [row], libs)
+        self.assertIn(f"{tip} 'library.c'  session -> test_remote.c", text)
+        self.assertIn("NOT CHECKED", text)
+        updated = dict(data, libraries={**data["libraries"], "chiaki-ng": tip})
+        (self.root / "vidaa/behaviors.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "missing review decision"):
+            hotaru.review_update(self.root, updated, [row], data, libs)
+
     def test_behavior_debt_and_reverted_changes_stay_visible(self):
         row = dict(id="session", behavior="Handle connection errors", status="deferred",
                    source=["src/chiaki/session_real.c"], adapters=["remote.c"], tests=["test_remote.c"],
@@ -140,6 +183,11 @@ class HotaruTests(unittest.TestCase):
             (folder / "behaviors.json").write_text(json.dumps(dict(revision=self.base, scenarios=items)))
             return hotaru.behaviors(self.root, self.base)
         rows = validate(row)
+        passed = dict(row, tv="passed", evidence="model, firmware, run", fingerprint=hotaru.tv_fingerprint(self.root, row))
+        validate(passed)
+        (folder / "remote.c").write_text("new adapter")
+        with self.assertRaisesRegex(ValueError, "stale TV"):
+            validate(passed)
         self.assertIn("DEFERRED session", hotaru.report(self.root, self.data, self.base, scenarios=rows))
         with self.assertRaisesRegex(ValueError, "Missing source"):
             hotaru.report(self.root, self.data, self.base, scenarios=[dict(row, source=["src/typo.c"])])

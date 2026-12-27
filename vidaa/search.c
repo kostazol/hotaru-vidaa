@@ -91,8 +91,7 @@ void search_end(void) {
     g_socket = -1;
 }
 
-bool search_begin(const char *ip) {
-    search_end();
+static bool open_search(const char *ip) {
     g_id[0] = 0;
     memset(&g_auto, 0, sizeof g_auto);
     g_dest = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(9302), .sin_addr.s_addr = INADDR_BROADCAST};
@@ -120,6 +119,17 @@ bool search_begin(const char *ip) {
     }
     search_end();
     return false;
+}
+
+bool search_begin(const char *ip) {
+    /* DDP carries no request ID. Keep the candidate search port occupied until
+     * the directed verification has bound a different one, even on fallback
+     * to a kernel-assigned port. Delayed discovery replies stay on the old fd. */
+    int previous = g_socket;
+    g_socket = -1;
+    bool opened = open_search(ip);
+    if (previous >= 0) close(previous);
+    return opened;
 }
 
 static Result classify(char *data) {
@@ -160,9 +170,10 @@ static bool is_tv(uint32_t address) {
 static bool send_searches(uint32_t now) {
     bool automatic = g_dest.sin_addr.s_addr == INADDR_BROADCAST;
     if (g_attempts < 3 && (!g_attempts || now - g_last >= 750)) {
+        if (!automatic && !request(ntohl(g_dest.sin_addr.s_addr), 0)) return false;
         ++g_attempts;
         g_last = now;
-        if (!automatic) return request(ntohl(g_dest.sin_addr.s_addr), 0);
+        if (!automatic) return true;
         if (g_auto.broadcast) {
             g_auto.broadcast_sent |= request(INADDR_BROADCAST, 0);
             for (unsigned i = 0; i < g_auto.count; ++i)
@@ -185,16 +196,25 @@ static bool send_searches(uint32_t now) {
 
 Result search_poll(char out[16]) {
     if (g_socket < 0) return IO_ERROR;
+    bool pending = !g_attempts && g_dest.sin_addr.s_addr != INADDR_BROADCAST;
+    bool drained = false;
     for (int i = 0; i < 8; ++i) {
         char data[2048], addr[16];
         struct sockaddr_in from;
         socklen_t len = sizeof from;
         ssize_t n = recvfrom(g_socket, data, sizeof data - 1, MSG_TRUNC, (struct sockaddr *)&from, &len);
         if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                drained = true;
+                break;
+            }
             if (g_dest.sin_addr.s_addr == INADDR_BROADCAST && errno == ECONNREFUSED) continue;
             return IO_ERROR;
         }
+        /* Discard anything queued before the first successful unicast.
+         * Bound work per tick and drain the remainder on the next poll. */
+        if (pending) continue;
         if (!n || (size_t)n >= sizeof data || from.sin_port != g_dest.sin_port ||
             (g_dest.sin_addr.s_addr != INADDR_BROADCAST && from.sin_addr.s_addr != g_dest.sin_addr.s_addr) ||
             !inet_ntop(AF_INET, &from.sin_addr, addr, sizeof addr) || !vidaa_private(addr)) continue;
@@ -207,5 +227,6 @@ Result search_poll(char out[16]) {
             return r;
         }
     }
+    if (pending && !drained) return WAIT;
     return send_searches(vidaa_time()) ? WAIT : IO_ERROR;
 }

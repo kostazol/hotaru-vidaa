@@ -157,10 +157,12 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     m->controller = (PadStatus){.connected=true, .touch=true, .motion=true, .battery=100, .rumble=true};
     m->video.window = (VideoWindow){.ms=2000, .frames=119, .fps10=595, .kbps=29435, .queue_ms=153,
                                     .lost=4, .drops_known=true, .drops=1};
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < MENU_COUNT; ++i) {
         m->stream_focus = i;
+        m->settings.rumble_off = i == MENU_RUMBLE;
+        m->settings.touch_off = i == MENU_TOUCH;
         vidaa_draw(m, pixels, w, h);
-        assert(pixels[((155+54*i)*w/1280)*w + 112*w/1280] == 0xff81f5ce);
+        assert(pixels[((111+40*i)*w/1280)*w + 112*w/1280] == 0xff81f5ce);
         for (int y = 0; y < h; ++y)
             for (int x = w/2; x < w; ++x) assert(!pixels[y*w+x]);
         if (save && i == 1) dump(en ? "stream-en" : "stream-ru", pixels, w, h);
@@ -182,6 +184,30 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     m->rest_confirm = m->stream_menu = false;
     vidaa_draw(m, pixels, w, h);
     for (int i = 0; i < w*h; ++i) assert(!pixels[i]);
+    m->low_battery = true;
+    vidaa_draw(m, pixels, w, h);
+    for (int i = 0; i < w*h; ++i) assert(!pixels[i]); /* No battery measurement. */
+    m->controller.battery = 15;
+    vidaa_draw(m, pixels, w, h);
+    assert(!pixels[0] && pixels[(65*w/1280)*w+810*w/1280] && !pixels[w*h-1]);
+    if (save) dump(en ? "battery-en" : "battery-ru", pixels, w, h);
+    int stride = w+9;
+    uint32_t *surface = malloc((size_t)stride*h*sizeof *surface);
+    assert(surface);
+    for (int i = 0; i < stride*h; ++i) surface[i] = 0xff112233;
+    vidaa_draw_battery(m, surface, w, h, stride);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < stride; ++x)
+            assert(surface[y*stride+x] == (x < w && pixels[y*w+x] ? pixels[y*w+x] : 0xff112233));
+    free(surface);
+    m->display_blocked = true;
+    for (int menu = 0; menu <= 1; ++menu) {
+        m->stream_menu = menu;
+        vidaa_draw(m, pixels, w, h);
+        for (int i = 0; i < w*h; ++i) assert((pixels[i] >> 24) == 255);
+        if (save && !menu) dump(en ? "blocked-en" : "blocked-ru", pixels, w, h);
+    }
+    m->low_battery = m->display_blocked = m->stream_menu = false;
 }
 
 int main(int argc, char **argv) {
@@ -201,6 +227,11 @@ int main(int argc, char **argv) {
                 account_screens(&m, pixels, w, h, argc > 1);
                 if (p == PLAYING) {
                     for (int i = 0; i < w*h; i++) assert(!pixels[i]);
+                }
+                if (p == PIN || p == RETRYING) {
+                    m.notice = WAIT_DECODER;
+                    vidaa_draw(&m, pixels, w, h);
+                    m.notice = HINT;
                 }
                 if (argc > 1 && p == HOME) dump(en ? "home-en" : "home-ru", pixels, w, h);
                 if (argc > 1 && p == ACCOUNT) dump(en ? "id-en" : "id-ru", pixels, w, h);

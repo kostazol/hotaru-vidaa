@@ -1,0 +1,19 @@
+diff --git a/lib/src/audioreceiver.c b/lib/src/audioreceiver.c
+--- a/lib/src/audioreceiver.c
++++ b/lib/src/audioreceiver.c
+@@ -118,8 +118,13 @@
+ 	if(packet->frame_index > (1 << 15))
+ 		audio_receiver->frame_index_startup = false;
+ 
+-	for(size_t i = 0; i < source_units_count + fec_units_count; i++)
+-	{
++	// Audio is stored sources first, then copies of earlier frames. Deliver
++	// chronologically so a later unit can never trigger concealment of a
++	// frame still in this packet. Preserve the immediate haptics path.
++	size_t unit_count = source_units_count + fec_units_count;
++	for(size_t n = 0; n < unit_count; n++)
++	{
++		size_t i = packet->is_haptics ? n : (n + source_units_count) % unit_count;
+ 		ChiakiSeqNum16 frame_index;
+ 		if(i < source_units_count)
+ 			frame_index = packet->frame_index + i;

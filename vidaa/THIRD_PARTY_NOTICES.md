@@ -5,6 +5,10 @@ and the [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) Remote Play library.
 Their AGPLv3 terms with additional OpenSSL permissions are in LICENSE and licenses/chiaki-ng.txt.
 The VIDAA frontend, controller drawing, launcher and packaging are specific to this port.
 The build adapts chiaki-ng's timed thread join for Linux systems with glibc 2.28.
+Local changes under vidaa/patches/chiaki cover optional display notifications,
+CTRL errors, shutdown, PIN handling, packet and video loss accounting, audio
+redundancy and cancellation of the connection probe. Apply them only to the
+listed revision before compiling both the library and the client.
 
 The licenses directory contains the notices for the linked code and the embedded glyphs.
 

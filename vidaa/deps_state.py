@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -25,6 +26,15 @@ def build_key(root):
     digest = hashlib.sha256(entry[1].encode("ascii"))
     for name in ("deps.lock", "deps.sh", "deps_state.py"):
         digest.update(hashlib.sha256((root / "vidaa" / name).read_bytes()).digest())
+    directory = root / "vidaa/patches/chiaki"
+    patches = sorted(directory.glob("*.patch"))
+    if directory.is_symlink() or not patches:
+        raise ValueError("Missing local chiaki patch series")
+    for patch in patches:
+        if patch.is_symlink() or not re.fullmatch(r"[0-9]{2}-[a-z0-9-]+\.patch", patch.name):
+            raise ValueError(f"Unexpected chiaki patch: {patch.name}")
+        digest.update(patch.name.encode("ascii") + b"\0")
+        digest.update(hashlib.sha256(patch.read_bytes()).digest())
     return digest.hexdigest()
 
 

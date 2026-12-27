@@ -30,14 +30,19 @@ static ChiakiErrorCode fake_start(ChiakiSession *s) {
     assert(s->connect_info.video_profile.height == (hevc ? 1080 : low_profile ? 360 : expect_cpu ? 540 : 720));
     assert(s->connect_info.video_profile.max_fps == (low_profile || expect_cpu ? 30 : 60));
     assert(s->connect_info.video_profile.bitrate == (hevc ? 12000 : low_profile ? 2000 : expect_cpu ? 5000 : 10000));
-    assert(s->video_sample_cb && s->audio_sink.frame_cb && s->event_cb);
+    assert(s->video_sample_cb && s->audio_sink.frame_cb && s->event_cb && s->display_sink.cantdisplay_cb);
     assert(s->connect_info.enable_dualsense && s->haptics_sink.frame_cb);
     s->stream_connection.takion.sock = -1;
     return fail_start ? CHIAKI_ERR_UNKNOWN : CHIAKI_ERR_SUCCESS;
 }
 
+static atomic_bool block_join, joining;
 static ChiakiErrorCode fake_join(ChiakiSession *s) {
     assert(s->should_stop);
+    joining = true;
+    while (block_join) usleep(1000);
+    s->quit_reason = CHIAKI_QUIT_REASON_STOPPED;
+    joining = false;
     return CHIAKI_ERR_SUCCESS;
 }
 
@@ -65,6 +70,15 @@ static ChiakiErrorCode fake_registration(ChiakiRegist *r, ChiakiLog *l, const Ch
 #define chiaki_regist_stop(r) ((void)(r))
 #define chiaki_regist_fini(r) ((void)(r))
 #include "remote.c"
+
+static void stop_and_drain(void) {
+    remote_stop();
+    for (unsigned i = 0; remote_closing() && i < 3000; ++i) {
+        if (remote_cleanup()) break;
+        usleep(1000);
+    }
+    assert(!remote_closing());
+}
 
 static atomic_int audio_frames, video_frames;
 static bool opened, allow_media, output_error;
@@ -175,7 +189,7 @@ static void check_hevc(Pair *p, bool hdr) {
     uint8_t avc[] = {0,0,1,0x67,0x64};
     assert(!g_session.video_sample_cb(avc, sizeof avc, 0, false, g_session.video_sample_cb_user));
     assert(remote_poll(p) == VIDEO_FAIL && !strcmp(remote_video_status().failure, "codec mismatch"));
-    remote_stop();
+    stop_and_drain();
     assert(!opened && !cpu_open && !g_queue && remote_video_status().stream == VIDEO_AVC);
 }
 
@@ -229,18 +243,18 @@ static void check_events(Pair *p) {
     publish(first, VIDEO_FAIL);
     publish(first, LIVE);
     assert(remote_poll(p) == RP_IN_USE);
-    remote_stop();
+    stop_and_drain();
     assert(remote_connect(p, (VideoQuality){0}) == WAIT);
     g_session.event_cb(&e, first);
     assert(remote_poll(p) == WAIT);
     g_connect_at -= 30001;
     assert(remote_poll(p) == RP_TIMEOUT);
-    remote_stop();
+    stop_and_drain();
     assert(remote_connect(p, (VideoQuality){0}) == WAIT);
     e.quit.reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH;
     g_session.event_cb(&e, g_session.event_cb_user);
     assert(remote_poll(p) == RP_VERSION);
-    remote_stop();
+    stop_and_drain();
 }
 
 static void check_fallback(Pair *p) {
@@ -248,20 +262,20 @@ static void check_fallback(Pair *p) {
     connected(p);
     remote_set_delay(120);
     output_error = true;
-    remote_stop();
+    stop_and_drain();
     output_error = false;
     expect_cpu = true;
     assert(remote_connect(p, (VideoQuality){.smoothing=1}) == WAIT && remote_video_status().software);
     ChiakiEvent busy = {.type=CHIAKI_EVENT_QUIT, .quit.reason=CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE};
     g_session.event_cb(&busy, g_session.event_cb_user);
     assert(remote_poll(p) == RP_IN_USE);
-    remote_stop();
+    stop_and_drain();
     assert(remote_connect(p, (VideoQuality){.smoothing=1}) == WAIT && remote_video_status().software);
     connected(p);
-    remote_stop();
+    stop_and_drain();
     expect_cpu = false;
     assert(remote_connect(p, (VideoQuality){.smoothing=1}) == WAIT && !remote_video_status().software);
-    remote_stop();
+    stop_and_drain();
 }
 
 static void check_feedback(Pair *p) {
@@ -287,7 +301,18 @@ static void check_feedback(Pair *p) {
     ChiakiEvent e = {.type=CHIAKI_EVENT_RUMBLE, .rumble={.left=15, .right=23}};
     g_session.event_cb(&e, g_session.event_cb_user);
     assert(remote_rumble(&left, &right) && left == 15 && right == 23);
-    remote_stop();
+    g_rumble.last = g_rumble.sent = 1001;
+    assert(!rumble_locked(1000, &left, &right) && g_rumble.active);
+    g_rumble.last = g_rumble.sent = UINT32_MAX - 100;
+    assert(rumble_locked(18, &left, &right) && left == 15 && right == 23);
+    assert(rumble_locked(19, &left, &right) && !left && !right);
+    sink->frame_cb((uint8_t *)samples, sizeof samples, sink->user);
+    stop_and_drain();
+    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
+    sink = &g_session.haptics_sink;
+    for (int i = 0; i < 2; ++i) sink->frame_cb((uint8_t *)samples, sizeof samples, sink->user);
+    assert(!remote_rumble(&left, &right));
+    stop_and_drain();
 }
 
 static bool send_avc(uint8_t kind) {
@@ -323,7 +348,6 @@ static void check_intervals(Pair *p) {
     connected(p);
     assert(!remote_window_number());
     assert(remote_video_status().rcvbuf_target == 4194304 && !remote_video_status().drops_known);
-    assert(audio_hold(120, 45) == 75 && !audio_hold(0, 40) && !audio_hold(120, -1));
     remote_set_delay(200);
     assert(remote_video_status().delay == 200);
     remote_set_delay(0);
@@ -348,7 +372,7 @@ static void check_intervals(Pair *p) {
     assert(w.ms == 1000 && !w.kbps && !w.frames && !w.gap_ms && !w.gap50 && !w.gap100);
     remote_set_delay(150);
     assert(send_avc(0x65));
-    remote_stop();
+    stop_and_drain();
     assert(!g_queue && remote_video_status().window.ms == 1000);
 }
 
@@ -394,7 +418,52 @@ static void check_recovery(Pair *p) {
     recover();
     retry_keyframe(4000);
     assert(requests == 4);
+    stop_and_drain();
+}
+
+static void check_audio_clock(void) {
+    AudioClock clock = {.frames=480, .rate=48000};
+    assert(audio_due(&clock, 490, 490, 120, 120, 45) == 565 && clock.next == 620);
+    /* A delayed 10 ms block at 615, with PCM due to empty at 620. */
+    assert(audio_due(&clock, 615, 615, 120, 120, 5) == 615 && clock.next == 630);
+    assert(audio_due(&clock, 615, 615, 120, 120, 15) == 615 && clock.next == 640);
+    assert(audio_due(&clock, 700, 700, 120, 120, 0) == 820);
+    assert(audio_due(&clock, 710, 710, 120, 120, -1) == 710);
+    assert(audio_due(&clock, 720, 720, 0, 0, 30) == 720);
+    assert(audio_due(&clock, UINT32_MAX - 5, UINT32_MAX - 5, 60, 60, 10) == 44);
+    assert(clock.next == 64);
+    clock = (AudioClock){.frames=120, .rate=48000};
+    for (unsigned i = 0; i < 4; ++i) audio_due(&clock, 100 + 3*i, 100 + 3*i, 60, 60, 0);
+    assert(clock.next == 170);
+}
+
+static void check_prohibited_and_cancel(Pair *p) {
+    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
+    ChiakiCtrlDisplaySink old = g_session.display_sink;
+    old.cantdisplay_cb(old.user, true);
+    connected(p);
+    atomic_store(&g_last_video, vidaa_time() - 6000);
+    assert(remote_display_blocked() && remote_poll(p) == WAIT);
+    old.cantdisplay_cb(old.user, false);
+    assert(!remote_display_blocked() && remote_poll(p) == WAIT && g_requested_epoch == 1);
+    old.cantdisplay_cb(old.user, false);
+    assert(g_requested_epoch == 1);
+    block_join = true;
     remote_stop();
+    while (!joining) usleep(1000);
+    assert(remote_closing() && !remote_cleanup() && opened && g_queue);
+    assert(remote_connect(p, (VideoQuality){0}) == OUTPUT_BUSY);
+    assert(!remote_link(p, 12345) && !remote_wake(p));
+    remote_stop();
+    assert(!remote_cleanup() && joining);
+    block_join = false;
+    stop_and_drain();
+    assert(!opened && !g_queue && !joining && !remote_cleanup());
+    assert(remote_video_status().quit == CHIAKI_QUIT_REASON_STOPPED);
+    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
+    old.cantdisplay_cb(old.user, true);
+    assert(!remote_display_blocked() && !g_requested_epoch);
+    stop_and_drain();
 }
 
 static void check_blocked_output(Pair *p) {
@@ -415,7 +484,7 @@ static void check_blocked_output(Pair *p) {
     while (!remote_cleanup() && ++ticks < 3000) usleep(1000);
     assert(!g_releasing && !opened && !g_queue && !remote_cleanup());
     assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    remote_stop();
+    stop_and_drain();
 }
 
 int main(void) {
@@ -425,7 +494,7 @@ int main(void) {
     assert(!remote_wake(&p));
     assert(remote_link(&p, 12345) && remote_poll(&p) == PAIRED);
     assert(p.key[0] == 5 && p.registration[0] == '1' && p.mac[5] == 6);
-    remote_stop();
+    stop_and_drain();
     assert(remote_wake(&p));
     assert(remote_connect(&p, (VideoQuality){0}) == VIDEO_FAIL);
     assert(remote_video_status().busy && !strcmp(remote_video_status().failure, "H.264 init"));
@@ -433,7 +502,7 @@ int main(void) {
     assert(remote_connect(&p, (VideoQuality){0}) == WAIT && cpu_open && remote_video_status().software);
     connected(&p);
     send_media();
-    remote_stop();
+    stop_and_drain();
     VideoStatus snapshot = remote_video_status();
     assert(snapshot.samples == 1 && snapshot.audio == 1 && !strcmp(snapshot.hardware, "MM_Open 9"));
     assert(!opened && !cpu_open && !g_queue);
@@ -462,23 +531,23 @@ int main(void) {
     send_media();
     atomic_store(&g_last_video, vidaa_time() - 6000);
     assert(remote_poll(&p) == VIDEO_FAIL);
-    remote_stop();
+    stop_and_drain();
     assert(!opened && !g_queue);
     assert(remote_connect(&p, (VideoQuality){0}) == WAIT);
     e = (ChiakiEvent){.type = CHIAKI_EVENT_QUIT, .quit.reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN};
     g_session.event_cb(&e, g_session.event_cb_user);
     assert(remote_poll(&p) == REQUEST_FAILED);
-    remote_stop();
+    stop_and_drain();
     assert(remote_connect(&p, (VideoQuality){0}) == WAIT);
     e.quit.reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED;
     g_session.event_cb(&e, g_session.event_cb_user);
     assert(remote_poll(&p) == RP_REFUSED);
-    remote_stop();
+    stop_and_drain();
     low_profile = true;
     assert(remote_connect(&p, (VideoQuality){.resolution=2, .fps=1, .bitrate=3, .smoothing=2}) == WAIT);
     VideoStatus low = remote_video_status();
     assert(low.height == 360 && low.fps == 30 && low.mbps == 2 && low.delay == 0 && !low.software);
-    remote_stop();
+    stop_and_drain();
     low_profile = false;
     check_hevc(&p, false);
     check_hevc(&p, true);
@@ -496,6 +565,8 @@ int main(void) {
     check_pacing(142, 200, 0);
     check_intervals(&p);
     check_recovery(&p);
+    check_audio_clock();
+    check_prohibited_and_cancel(&p);
     check_blocked_output(&p);
     puts("PASS: real libchiaki session init, Opus round-trip and threaded queues with synthetic console and output");
     return 0;

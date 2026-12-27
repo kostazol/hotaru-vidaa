@@ -22,6 +22,7 @@ static uint32_t queue[64][21], now;
 static unsigned head, tail;
 static VidaaKey received[64];
 static int count;
+static bool advance;
 _Static_assert(offsetof(Window, create_events) == 12 * sizeof(void *), "CreateEventBuffer");
 _Static_assert(offsetof(Window, detach_events) == 14 * sizeof(void *), "DetachEventBuffer");
 _Static_assert(offsetof(Window, opacity) == 22 * sizeof(void *), "SetOpacity");
@@ -100,6 +101,100 @@ uint32_t vidaa_time(void) { return now; }
 void vidaa_key(Model *m, VidaaKey key) {
     assert(m && count < 64);
     if (key != VIDAA_NONE) received[count++] = key;
+    if (advance && key == VIDAA_OK) m->page = ACCOUNT;
+}
+
+static void group(unsigned first, unsigned second) {
+    push(KEY_DOWN, 0, '0' + first, 0);
+    push(KEY_UP, 0, '0' + first, 0);
+    push(KEY_DOWN, 0, SYMBOL_OK, 0);
+    push(KEY_DOWN, 0, '0' + second, 0);
+    push(KEY_UP, 0, '0' + second, 0);
+}
+
+static void test_groups(void) {
+    Model m = {.page=ADDRESS};
+    for (int order = 0; order < 4; ++order) {
+        display_reset_input();
+        count = 0;
+        if (order == 0) group(2, 1); /* DirectFB already has both groups */
+        display_input(&m, VIDAA_2);
+        now += 12;
+        display_input(&m, VIDAA_OK);
+        now += 12;
+        if (order == 1) group(2, 1); /* evdev leads by two polls */
+        display_input(&m, VIDAA_1);
+        now += 12;
+        if (order == 2) group(2, 1); /* all window echoes arrive late */
+        display_input(&m, VIDAA_NONE);
+        display_input(&m, VIDAA_NONE); /* order 3 = evdev only */
+        assert(count == 3 && received[0] == VIDAA_2 && received[1] == VIDAA_OK && received[2] == VIDAA_1);
+    }
+    /* A remote can report both digits over evdev but OK over DirectFB only. */
+    for (unsigned last = 1; last <= 2; ++last) {
+        display_reset_input();
+        count = 0;
+        group(2, last);
+        display_input(&m, VIDAA_2);
+        assert(count == 1 && received[0] == VIDAA_2);
+        now += 12;
+        display_input(&m, (VidaaKey)(VIDAA_0 + last));
+        now += ECHO_MS;
+        display_input(&m, VIDAA_NONE);
+        assert(count == 3 && received[1] == VIDAA_OK && received[2] == (VidaaKey)(VIDAA_0 + last));
+    }
+    display_reset_input();
+    count = 0;
+    push(KEY_DOWN, 0, SYMBOL_OK, 0); /* late copy of opening the form */
+    display_input(&m, VIDAA_NONE);
+    now += ECHO_MS + 1;
+    display_input(&m, VIDAA_NONE);
+    assert(!count);
+    group(2, 1);
+    display_input(&m, VIDAA_2);
+    push(LOST_FOCUS, 0, 0, 0);
+    now += ECHO_MS + 1;
+    display_input(&m, VIDAA_OK);
+    assert(count == 1);
+    display_reset_input();
+    count = 0;
+    group(2, 2);
+    display_input(&m, VIDAA_NONE);
+    assert(count == 1);
+    now += 12;
+    display_input(&m, VIDAA_2);
+    now += 12;
+    display_input(&m, VIDAA_OK);
+    now += 12;
+    display_input(&m, VIDAA_2);
+    assert(count == 3 && received[0] == VIDAA_2 && received[1] == VIDAA_OK && received[2] == VIDAA_2);
+    display_reset_input();
+    count = 0;
+    now = UINT32_MAX-40;
+    group(2, 1);
+    display_input(&m, VIDAA_NONE);
+    now += ECHO_MS + 1;
+    display_input(&m, VIDAA_NONE); /* no evdev separator */
+    now += 12;
+    display_input(&m, VIDAA_OK); /* late copy */
+    assert(count == 3 && received[0] == VIDAA_2 && received[1] == VIDAA_OK && received[2] == VIDAA_1);
+    display_reset_input();
+    count = 0;
+    group(2, 1);
+    display_input(&m, VIDAA_2);
+    display_reset_input();
+    now += ECHO_MS + 1;
+    display_input(&m, VIDAA_NONE);
+    assert(count == 1);
+    count = 0;
+    advance = true;
+    group(2, 1);
+    display_input(&m, VIDAA_2);
+    display_input(&m, VIDAA_OK);
+    assert(m.page == ACCOUNT && count == 2);
+    display_input(&m, VIDAA_1);
+    assert(count == 3 && received[2] == VIDAA_1);
+    advance = false;
 }
 
 static void test_digits(void) {
@@ -211,8 +306,14 @@ static void *fake_sym(void *lib, const char *name) {
     return NULL;
 }
 void vidaa_draw(const Model *m, uint32_t *pixels, int x, int y) {
-    assert((m->page == HOME || (m->page == PLAYING && m->stream_menu)) && x == w && y == h);
+    assert((m->page == HOME || (m->page == PLAYING &&
+            (m->stream_menu || m->display_blocked || m->low_battery))) && x == w && y == h);
     for (int i = 0; i < x*y; ++i) pixels[i] = (uint32_t)(i+1);
+}
+void vidaa_draw_battery(const Model *m, uint32_t *pixels, int x, int y, int stride) {
+    assert(m->page == PLAYING && !m->display_blocked && m->low_battery && !m->stream_menu);
+    assert(pixels == &data[0][0] && x == w && y == h && stride == 1936);
+    pixels[stride + 2] = 0xffcdef00;
 }
 
 int main(void) {
@@ -245,6 +346,7 @@ int main(void) {
     assert(display_present(&m) && opacity == 255 && flips == 3 && focus_calls == 2);
     push(0x10, 0, 0, 0);
     test_digits();
+    test_groups();
     display_reset_input();
     assert(display_present(&m) && focus_calls == 3);
     bad_pitch = true;
@@ -270,6 +372,18 @@ int main(void) {
     m.stream_menu = true;
     assert(display_present(&m) && flips == before+3 && opacity == 255);
     m.stream_menu = false;
+    m.low_battery = true;
+    assert(display_present(&m) && flips == before+4 && opacity == 255);
+    m.low_battery = false;
+    assert(display_present(&m) && flips == before+4 && !opacity);
+    m.video.software = true;
+    pending = true;
+    m.display_blocked = true;
+    assert(display_present(&m) && flips == before+5 && opacity == 255 && pending);
+    m.display_blocked = false;
+    m.low_battery = true;
+    assert(display_present(&m) && flips == before+6 && opacity == 255 && !pending);
+    assert(data[1][2] == 0xffcdef00 && data[h-1][w-1] == 0xff789abc);
     m.page = ADDRESS;
     count = 0;
     display_input(&m, VIDAA_0);

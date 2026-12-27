@@ -61,10 +61,17 @@ static int run(void) {
             display_input(&m, key);
             if (vidaa_streaming(&m)) {
                 bool active = playing && !m.stream_menu && !m.quit;
+                if (m.settings.touch_off) {
+                    pad.touch_down = false;
+                    pad.buttons &= ~VIDAA_PAD_TOUCH;
+                }
                 remote_pad(active ? &pad : &(VidaaPad){0});
                 uint8_t left, right;
-                if (remote_rumble(&left, &right) && active) pad_rumble(left, right);
+                if (remote_rumble(&left, &right) && active && !m.settings.rumble_off)
+                    pad_rumble(left, right);
                 if (playing && !active) pad_rumble(0, 0);
+            } else if (playing) {
+                pad_rumble(0, 0);
             }
         } else if (focus) {
             diagnostic_record(&m, "sleep");
@@ -76,7 +83,9 @@ static int run(void) {
         }
         if (m.quit) break;
         if (remote_cleanup() && m.video.attempted) {
+            bool failed_output = !strcmp(m.video.failure, "DirectFB");
             m.video = remote_video_status();
+            if (failed_output) strcpy(m.video.failure, "DirectFB");
             diagnostic_record(&m, "decoder closed");
             if (m.page == DIAGNOSTICS) diagnostic_report(&m);
             m.redraw = true;
@@ -90,7 +99,7 @@ static int run(void) {
                 menu_update = now;
                 m.redraw = true;
             }
-        } else if (m.page == PLAYING && m.video.software && software_pending()) m.redraw = true;
+        } else if (m.page == PLAYING && !m.display_blocked && m.video.software && software_pending()) m.redraw = true;
         if (m.redraw && focus) {
             if (!display_present(&m)) {
                 if (!vidaa_streaming(&m)) return 12;
@@ -133,6 +142,11 @@ int main(int argc, char **argv) {
     search_end();
     remote_stop();
     pad_close();
+    /* Never wait indefinitely on a stalled driver during app destruction. */
+    for (unsigned i = 0; i < 200 && remote_closing(); ++i) {
+        if (remote_cleanup()) break;
+        usleep(5000);
+    }
     display_close();
     lifecycle_stop();
     fflush(NULL);

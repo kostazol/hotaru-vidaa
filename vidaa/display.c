@@ -74,7 +74,7 @@ typedef struct {
 enum { ARGB = 0x00418c04, SIZE_POSITION_FORMAT = 0x3e, WRITE_ONLY = 2 };
 enum {
     WINDOW_EVENT = 2, GOT_FOCUS = 0x10, LOST_FOCUS = 0x20, KEY_DOWN = 0x100, KEY_UP = 0x200,
-    WINDOW_REPEAT = 0x10, ID_ZERO = 0xf61b, KEYPAD_ZERO = 0xf66b, ECHO_MS = 100,
+    WINDOW_REPEAT = 0x10, ID_ZERO = 0xf61b, KEYPAD_ZERO = 0xf66b, ECHO_MS = 100, KEY_LIMIT = 32,
     ID_ENTER = 0xf646, KEYPAD_ENTER = 0xf661, SYMBOL_OK = 0xf00b, SYMBOL_SELECT = 0xf00c
 };
 typedef struct {
@@ -83,6 +83,13 @@ typedef struct {
     bool window;
 } DigitEcho;
 static DigitEcho g_echo[10];
+static DigitEcho g_ok;
+static struct {
+    VidaaKey keys[KEY_LIMIT];
+    unsigned head, size;
+    uint32_t since;
+    bool waiting, group_started;
+} g_input;
 static unsigned g_held;
 static bool g_requested, g_unfocused;
 static EventBuffer *g_events;
@@ -141,9 +148,9 @@ bool display_open(void) {
 }
 
 bool display_present(const Model *m) {
-    bool playing = m->page == PLAYING && !m->stream_menu;
+    bool playing = m->page == PLAYING && !m->stream_menu && !m->display_blocked;
     bool cpu = playing && m->video.software;
-    if (playing && !cpu) {
+    if (playing && !cpu && !m->low_battery) {
         g_requested = false;
         return !g_window->opacity(g_window, 0);
     }
@@ -153,7 +160,11 @@ bool display_present(const Model *m) {
     int pitch = 0;
     if (g_surface->lock(g_surface, WRITE_ONLY, &frame, &pitch)) return false;
     bool valid = frame && pitch >= 4*g_w && pitch <= 65536;
-    if (valid && cpu) valid = software_draw(frame, pitch, g_w, g_h);
+    if (valid && cpu) {
+        valid = software_draw(frame, pitch, g_w, g_h);
+        if (valid && m->low_battery && !(pitch % 4))
+            vidaa_draw_battery(m, frame, g_w, g_h, pitch / 4);
+    }
     else if (valid) {
         for (int y = 0; y < g_h; ++y)
             memcpy((uint8_t *)frame + y*pitch, g_image + g_w*y, g_w*4);
@@ -169,6 +180,8 @@ bool display_present(const Model *m) {
 static void clear_digits(void) {
     g_held = 0;
     memset(g_echo, 0, sizeof g_echo);
+    memset(&g_input, 0, sizeof g_input);
+    g_ok = (DigitEcho){0};
 }
 
 void display_reset_input(void) {
@@ -187,25 +200,28 @@ static int window_digit(unsigned symbol, unsigned id) {
 
 /* Match each press to at most one copy on the other channel. A quick second
  * press on the same channel is a new digit, even in the same frame. */
-static void digit(Model *m, int value, bool window) {
-    DigitEcho *echo = &g_echo[value];
-    uint32_t now = vidaa_time();
-    if (now - echo->time > ECHO_MS) echo->pending = 0;
+static bool consume_echo(DigitEcho *echo, bool window) {
+    if (vidaa_time() - echo->time > ECHO_MS) echo->pending = 0;
     if (echo->pending && window != echo->window) {
         --echo->pending;
-        return;
+        return true;
     }
-    echo->window = window;
-    echo->time = now;
-    ++echo->pending;
-    vidaa_key(m, (VidaaKey)(VIDAA_0 + value));
+    return false;
 }
 
-void display_input(Model *m, VidaaKey key) {
-    bool editing = vidaa_editing(m->page) || m->page == DIAGNOSTICS;
-    /* Drain before OK so digits already in the window queue precede a separator.
-     * Bound work during playback and discard input outside the active form. */
-    for (int i = 0; g_events && g_events->get && i < 32; ++i) {
+static void send_key(Model *m, VidaaKey key, bool window) {
+    DigitEcho *echo = key == VIDAA_OK ? &g_ok : &g_echo[key - VIDAA_0];
+    if (consume_echo(echo, window)) return;
+    echo->window = window;
+    echo->time = vidaa_time();
+    ++echo->pending;
+    vidaa_key(m, key);
+}
+
+static void window_keys(bool editing) {
+    /* Read focus events even when a group is waiting for its evdev separator.
+     * Leave excess events in DirectFB instead of dropping the next digits. */
+    for (int i = 0; g_events && g_events->get && i < KEY_LIMIT && g_input.size < KEY_LIMIT; ++i) {
         Event ev = {0};
         if (g_events->get(g_events, &ev)) break;
         if (ev.window.event_class != WINDOW_EVENT) continue;
@@ -217,23 +233,79 @@ void display_input(Model *m, VidaaKey key) {
         }
         if (!editing || g_unfocused || (type != KEY_DOWN && type != KEY_UP)) continue;
         unsigned symbol = ev.window.key_symbol, id = ev.window.key_id;
-        /* OK is handled by evdev. Leave any later digits for the next field. */
-        if (key == VIDAA_OK && type == KEY_DOWN && !(ev.window.flags & WINDOW_REPEAT) &&
-            (symbol == '\r' || symbol == SYMBOL_OK || symbol == SYMBOL_SELECT ||
-             id == ID_ENTER || id == KEYPAD_ENTER)) break;
+        bool ok = symbol == '\r' || symbol == SYMBOL_OK || symbol == SYMBOL_SELECT ||
+                  id == ID_ENTER || id == KEYPAD_ENTER;
         int n = window_digit(symbol, id);
-        if (n < 0) continue;
-        unsigned bit = 1u << n;
+        if (n < 0 && !ok) continue;
+        unsigned bit = ok ? 0 : 1u << n;
         if (type == KEY_UP) g_held &= ~bit;
         else if (!(g_held & bit) && !(ev.window.flags & WINDOW_REPEAT)) {
             g_held |= bit;
-            digit(m, n, true);
+            g_input.keys[(g_input.head + g_input.size) % KEY_LIMIT] = ok ? VIDAA_OK : (VidaaKey)(VIDAA_0 + n);
+            ++g_input.size;
         }
     }
+}
+
+static bool editing_field(const Model *m) {
+    return vidaa_editing(m->page) || m->page == DIAGNOSTICS;
+}
+
+static void pop_key(void) {
+    g_input.head = (g_input.head + 1) % KEY_LIMIT;
+    --g_input.size;
+    g_input.waiting = false;
+}
+
+void display_input(Model *m, VidaaKey key) {
+    bool editing = editing_field(m);
+    if (!editing) clear_digits();
+    window_keys(editing);
+    if (editing && key == VIDAA_OK && (g_unfocused || consume_echo(&g_ok, false))) key = VIDAA_NONE;
+    /* DirectFB may lead evdev by several polls or deliver an entire IP in
+     * one batch. Never move a digit across a pending OK. An evdev OK that
+     * arrived first is paired just like a digit. In IP forms only, allow a
+     * window-only separator after a bounded wait and absorb its late echo. */
+    while (g_input.size && editing_field(m)) {
+        VidaaKey next = g_input.keys[g_input.head];
+        if (next != VIDAA_OK) {
+            send_key(m, next, true);
+            g_input.group_started = true;
+        } else if (!consume_echo(&g_ok, true)) {
+            if (key == VIDAA_OK) {
+                g_input.group_started = false;
+                pop_key();
+                vidaa_key(m, VIDAA_OK);
+                return; /* process the next group on the next poll */
+            }
+            if (!g_input.waiting) {
+                g_input.waiting = true;
+                g_input.since = vidaa_time();
+            }
+            /* An isolated window OK might be the press that opened the form.
+             * Only use the fallback after actual window digits in this group. */
+            bool separator = g_input.group_started && vidaa_ip_field(m->page);
+            /* A digit from the next group proves the separator came first,
+             * unless it is still an evdev copy of the preceding digits. */
+            if (key >= VIDAA_0 && key <= VIDAA_9 && consume_echo(&g_echo[key - VIDAA_0], false))
+                key = VIDAA_NONE;
+            bool next_digit = key >= VIDAA_0 && key <= VIDAA_9;
+            if (!(separator && next_digit) && vidaa_time() - g_input.since < ECHO_MS) break;
+            if (separator) send_key(m, next, true);
+        }
+        if (next == VIDAA_OK) g_input.group_started = false;
+        pop_key();
+    }
     if (key >= VIDAA_0 && key <= VIDAA_9) {
-        if (editing && !g_unfocused) digit(m, key - VIDAA_0, false);
-    } else vidaa_key(m, key);
-    if (editing && !vidaa_editing(m->page) && m->page != DIAGNOSTICS) clear_digits();
+        if (editing_field(m) && !g_unfocused) send_key(m, key, false);
+    } else if (editing && key == VIDAA_OK) {
+        g_input.group_started = false;
+        send_key(m, key, false);
+    } else {
+        if (key) g_input.group_started = false;
+        vidaa_key(m, key);
+    }
+    if (editing && !editing_field(m)) clear_digits();
 }
 
 void display_close(void) {

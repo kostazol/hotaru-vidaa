@@ -1,6 +1,8 @@
 """Offline review of Hotaru changes and verification of the fork's direct inputs."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -61,7 +63,10 @@ def manifest(root):
     inputs = data["inputs"]
     if not isinstance(inputs, dict) or inputs.keys() != DIRECT.keys():
         raise ValueError("Check the direct inputs in hotaru.json and hotaru.py")
-    for value in [data["reviewed"], *inputs.values()]:
+    if "libraries" in data and set(data["libraries"]) != {"chiaki-ng", "chiaki-ng-core"}:
+        raise ValueError("Check both library review cursors")
+    for value in [data["reviewed"], *inputs.values(), *data.get("libraries", {}).values(),
+                  data.get("reviewed_gitlink", inputs["chiaki-ng"])]:
         if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{40}", value):
             raise ValueError("Use full Git object IDs in hotaru.json")
     return data
@@ -91,6 +96,14 @@ def check(root, inputs):
 
 def resolve(root, ref):
     return git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+
+
+def tv_fingerprint(root, row):
+    digest = hashlib.sha256()
+    for name in sorted(set(row["adapters"] + row["tests"])):
+        digest.update(name.encode() + b"\0")
+        digest.update(hashlib.sha256((root / "vidaa" / name).read_bytes().replace(b"\r\n", b"\n")).digest())
+    return digest.hexdigest()
 
 
 def behaviors(root, reviewed):
@@ -126,9 +139,83 @@ def behaviors(root, reviewed):
                         raise ValueError(f"{key}: direct source is not pinned: {name}")
                     continue  # Reviewed sources need not be checked out in this port.
                 path = root / "vidaa" / name
-                if not path.is_file() or path.is_symlink() or name.startswith("test_") != (field == "tests"):
+                if not path.is_file() or path.is_symlink() or path.name.startswith("test_") != (field == "tests"):
                     raise ValueError(f"{key}: check {field} path {name}")
+        if row["tv"] in {"passed", "failed"} and row.get("fingerprint") != tv_fingerprint(root, row):
+            raise ValueError(f"{key}: stale TV result, set pending and retest")
     return rows
+
+
+def change_rows(root, base, tip, scenarios, library=False):
+    """Keep renames, merges, tests and later reversions visible individually."""
+    git(root, "merge-base", "--is-ancestor", base, tip)
+    span = base + ".." + tip
+    for oid in git(root, "rev-list", "--reverse", "--topo-order", span).decode().splitlines():
+        names = git(root, "diff-tree", "-m", "-r", "--root", "--no-commit-id", "--name-only",
+                    "--no-renames", "-z", oid, "--").decode(errors="replace").split("\0")
+        for path in sorted(set(names) - {""}):
+            source = "chiaki-ng" if library else path
+            matches = [row for row in scenarios if source in row["source"]]
+            yield oid, path, matches
+
+
+def describe(oid, path, matches):
+    links = [f"{row['id']} -> {', '.join(row['tests']) or row.get('reason')}" for row in matches]
+    return f"{oid} {path!r}  " + (" | ".join(links) or "UNASSIGNED")
+
+
+def verify_decisions(changes, decisions):
+    for oid, path, matches in changes:
+        for row in matches or [None]:
+            key = row["id"] if row else "file:" + path
+            entry = decisions.get(oid, {}).get(key, {})
+            if not entry.get("decision", "").strip():
+                raise ValueError(f"{oid} {key}: missing review decision")
+            if row and row["tests"] and entry.get("test") not in row["tests"]:
+                raise ValueError(f"{oid} {key}: record a verified scenario test")
+            if not entry.get("result", "").strip():
+                raise ValueError(f"{oid} {key}: record the verification result")
+
+
+def review_update(root, data, scenarios, previous, libraries):
+    """Check proposed cursor advances before commit. Builds need no upstream history."""
+    if "libraries" not in data:
+        raise ValueError("Both library review cursors are required")
+    changes = []
+    if previous["reviewed"] != data["reviewed"]:
+        changes.extend(change_rows(root, previous["reviewed"], data["reviewed"], scenarios))
+        pin = git(root, "rev-parse", data["reviewed"] + ":chiaki-ng").decode().strip()
+        if pin != data["reviewed_gitlink"]:
+            raise ValueError("Reviewed Hotaru gitlink mismatch")
+    elif previous.get("reviewed_gitlink", data["reviewed_gitlink"]) != data["reviewed_gitlink"]:
+        raise ValueError("Reviewed gitlink changed without Hotaru review")
+    for name, tip in data["libraries"].items():
+        base = previous.get("libraries", {}).get(name, tip)
+        if base != tip:
+            if not libraries.get(name):
+                raise ValueError(f"Provide local {name} history for review")
+            changes.extend(change_rows(libraries[name], base, tip, scenarios, library=True))
+    if changes:
+        decisions = json.loads((root / "vidaa/behaviors.json").read_text(encoding="utf-8")).get("decisions", {})
+        verify_decisions(changes, decisions)
+
+
+def library_report(data, scenarios, libraries):
+    lines = [f"Hotaru gitlink {data['reviewed_gitlink']}, VIDAA gitlink {data['inputs']['chiaki-ng']}"]
+    for name, base in data["libraries"].items():
+        folder = libraries.get(name)
+        if not folder or not (folder / ".git").exists():
+            lines.append(f"{name} {base}: NOT CHECKED, provide a local checkout")
+            continue
+        try:
+            tip = resolve(folder, "origin/main")
+        except ValueError:
+            lines.append(f"{name} {base}: NOT CHECKED, fetch origin/main")
+            continue
+        lines.append(f"{name} {base}..{tip}")
+        if base != tip:
+            lines.extend(describe(*change) for change in change_rows(folder, base, tip, scenarios, library=True))
+    return "\n".join(lines)
 
 
 def report(root, data, target, since=None, scenarios=()):
@@ -145,10 +232,11 @@ def report(root, data, target, since=None, scenarios=()):
     else:
         span = base + ".." + tip
         # A later revert can hide an important fix in a cumulative diff.
-        touched.update(git(root, "log", "--format=", "--name-only", "--no-renames", "-m", span, "--")
-                       .decode(errors="replace").splitlines())
         lines.append(git(root, "log", "--reverse", "--topo-order", "--format=%h %s", span, "--")
                      .decode(errors="replace").rstrip())
+        for oid, path, matches in change_rows(root, base, tip, scenarios):
+            touched.add(path)
+            lines.append(describe(oid, path, matches))
         # Treat renames as both a deletion and an addition so both routes get reviewed.
         fields = git(root, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
                      "--name-status", "-z", base, tip, "--").decode(errors="replace").split("\0")
@@ -190,18 +278,32 @@ def report(root, data, target, since=None, scenarios=()):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check", help="verify the index, working files and checked-out chiaki-ng")
+    verify = commands.add_parser("check", help="verify inputs and any review cursor edits")
+    verify.add_argument("--base-fork", default="HEAD", help="previous VIDAA commit to check review decisions against")
     review = commands.add_parser("report", help="compare two local Hotaru commits without applying changes")
+    for command in (verify, review):
+        command.add_argument("--chiaki", type=Path, default=ROOT / "chiaki-ng")
+        command.add_argument("--core", type=Path, default=os.getenv("HOTARU_CORE"),
+                             help="independent chiaki-ng-core checkout")
+    commands.add_parser("fingerprints", help="print hashes to record alongside actual device evidence")
     review.add_argument("target", nargs="?", default="upstream/main")
     review.add_argument("--since", help="override the review base for a one-off comparison")
     args = parser.parse_args()
     data = manifest(ROOT)
     scenarios = behaviors(ROOT, data["reviewed"])
+    if args.command == "fingerprints":
+        for row in scenarios:
+            print(row["id"], tv_fingerprint(ROOT, row))
+        return
+    libraries = {"chiaki-ng": args.chiaki, "chiaki-ng-core": args.core}
     if args.command == "check":
         check(ROOT, data["inputs"])
+        previous = json.loads(git(ROOT, "show", resolve(ROOT, args.base_fork) + ":vidaa/hotaru.json"))
+        review_update(ROOT, data, scenarios, previous, libraries)
         print(f"Hotaru inputs OK, {len(scenarios)} behavior entries checked")
     else:
         print(report(ROOT, data, args.target, args.since, scenarios))
+        print(library_report(data, scenarios, libraries))
 
 
 if __name__ == "__main__":

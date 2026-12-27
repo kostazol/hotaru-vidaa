@@ -19,6 +19,9 @@ class DependencyTests(unittest.TestCase):
         self.recipe.mkdir()
         for name in ("deps.sh", "deps.lock", "deps_state.py"):
             (self.recipe / name).write_text(name)
+        self.patch = self.recipe / "patches/chiaki/01-first.patch"
+        self.patch.parent.mkdir(parents=True)
+        self.patch.write_text("test")
         subprocess.run(["git", "init", "-q", self.root], check=True)
         self.pin("1")
         self.key = state.build_key(self.root)
@@ -49,6 +52,19 @@ class DependencyTests(unittest.TestCase):
             state.check(self.root, self.out)
         with self.assertRaises(ValueError):
             state.publish(self.root, self.key, self.snapshot())
+
+    def test_patch_series(self):
+        state.publish(self.root, self.key, self.snapshot())
+        self.patch.write_text("changed")
+        with self.assertRaises(ValueError):
+            state.check(self.root, self.out)
+        self.patch.write_text("test")
+        other = self.patch.rename(self.patch.with_name("02-first.patch"))
+        with self.assertRaises(ValueError):
+            state.check(self.root, self.out)
+        other.unlink()
+        with self.assertRaises(ValueError):
+            state.build_key(self.root)
 
     def test_snapshot_replaces_obsolete_headers_and_preserves_other_files(self):
         (self.out / "mine").write_text("untouched")

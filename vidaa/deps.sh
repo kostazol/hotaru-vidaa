@@ -198,6 +198,11 @@ if [[ ! -e $source_dir/.ready ]]; then
     echo "Preparing chiaki-ng $sha"
     mkdir -p "$source_dir/third-party"
     git -C "$chiaki" archive "$sha" CMakeLists.txt COPYING cmake lib third-party/CMakeLists.txt | tar -xf - -C "$source_dir"
+    # Apply to the private archive, never to the user's submodule checkout.
+    for patch in "$root"/vidaa/patches/chiaki/*.patch; do
+        echo "Applying ${patch##*/}"
+        git -C "$source_dir" apply -p1 --whitespace=error "$patch"
+    done
     # Build the HTTPS client from a pinned release in the private source snapshot.
     cp -R "$work/src/curl-8.24.0" "$source_dir/third-party/curl"
     for name in "${submodules[@]}"; do

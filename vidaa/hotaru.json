@@ -1,5 +1,10 @@
 {
   "reviewed": "9f80f93820af958cc08d7721824fba0bfa38490f",
+  "reviewed_gitlink": "43728af2e639fecb8a7af1cd68c29820a40de973",
+  "libraries": {
+    "chiaki-ng": "def191b43e20712294dea77eab97b6696a145924",
+    "chiaki-ng-core": "083fd6c5d474dc1f4229935614ef46f58d44b02b"
+  },
   "inputs": {
     "src/input/haptic.c": "5ab101fe7d6740b5cb2499d8bf29cfdf28176a25",
     "src/input/haptic.h": "6fbeb1f919543040045f0ecf119cef50662eb58e",

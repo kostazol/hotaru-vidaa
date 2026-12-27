@@ -12,7 +12,11 @@ typedef struct {
     Pair pair;
     VideoQuality quality;
     char log_ip[16];
+    bool rumble_off, touch_off;
 } Profile;
+
+enum { MENU_RESUME, MENU_DELAY, MENU_QUALITY, MENU_RUMBLE, MENU_TOUCH, MENU_RESTART,
+       MENU_DISCONNECT, MENU_REST, MENU_COUNT };
 
 typedef enum { HOME, SCANNING, ADDRESS, ACCOUNT, PIN, LINKING, CONNECTING, PLAYING, LOGIN, VERIFYING,
                NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, DIAGNOSTICS, LOG_ADDRESS, QUALITY,
@@ -54,6 +58,10 @@ typedef struct {
     unsigned preset;
     bool stream_menu, rest_confirm;
     int stream_focus;
+    bool display_blocked, low_battery, battery_warned;
+    uint32_t battery_started, settings_changed;
+    bool settings_pending, previous_rumble_off, previous_touch_off;
+    uint8_t previous_smoothing;
     int storage_code;
     uint32_t boot, last_report, last_window;
     unsigned pad_grabbed, pad_failed;
@@ -71,6 +79,13 @@ static inline bool vidaa_streaming(const Model *m) {
     return m->page == PLAYING || m->page == RESTING || (m->page == QUALITY && m->stream_menu);
 }
 
+/* Smoothing is the only quality control applied to a running session. */
+static inline bool vidaa_needs_restart(const Model *m) {
+    VideoQuality a = m->settings.quality, b = m->draft_quality;
+    return m->stream_menu && (a.resolution != b.resolution || a.fps != b.fps ||
+           a.bitrate != b.bitrate || a.codec != b.codec || a.stock_buffer != b.stock_buffer);
+}
+
 bool vidaa_account(const char *decimal, uint8_t account[8]);
 bool vidaa_load(Profile *profile);
 int vidaa_storage_error(void);
@@ -84,3 +99,4 @@ void vidaa_tick(Model *model);
 void vidaa_suspend(Model *model);
 void vidaa_stream_error(Model *model);
 void vidaa_draw(const Model *model, uint32_t *pixels, int width, int height);
+void vidaa_draw_battery(const Model *model, uint32_t *pixels, int width, int height, int stride);

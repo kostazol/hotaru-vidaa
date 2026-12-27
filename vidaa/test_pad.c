@@ -71,8 +71,8 @@ SAME(PS, PS);
 #define SET(bits, code) ((bits)[(code) / 8] |= 1u << ((code) % 8))
 enum { REMOTE = 1, KEYBOARD, SENSORS, GAME, DIGITS, NUMPAD, TOUCHPAD, OTHER, RECONNECTED = 14 };
 static struct {
-    bool present, opened, grabbed, busy, down, ff, deny_ff, sensor;
-    int attempts, opens, dx, dy, hat;
+    bool present, opened, grabbed, busy, down, ff, deny_ff, sensor, fail_keys;
+    int attempts, opens, dx, dy, hat, tracking;
     struct input_id id;
     char unique[80];
     unsigned char keys[(KEY_CNT + 7) / 8], axes[(ABS_CNT + 7) / 8];
@@ -181,6 +181,7 @@ static int fake_ioctl(int n, unsigned long req, void *arg) {
     } else if (req == EVIOCGPHYS(80)) {
         memset(arg, 0, 80);
     } else if (req == EVIOCGKEY(sizeof nodes[n].keys)) {
+        if (nodes[n].fail_keys) return -1;
         memset(arg, 0, sizeof nodes[n].keys);
         if (nodes[n].down) SET((unsigned char *)arg, BTN_SOUTH);
     } else if (req == EVIOCGBIT(EV_FF, (FF_CNT+7)/8)) {
@@ -195,15 +196,22 @@ static int fake_ioctl(int n, unsigned long req, void *arg) {
         memcpy(arg, nodes[n].keys, sizeof(nodes[n].keys));
     } else if (req == EVIOCGBIT(EV_ABS, sizeof(nodes[n].axes))) {
         memcpy(arg, nodes[n].axes, sizeof(nodes[n].axes));
+    } else if (req == EVIOCGMTSLOTS(2 * sizeof(int32_t))) {
+        int32_t *slots = arg;
+        assert(n == TOUCHPAD);
+        slots[1] = slots[0] == ABS_MT_TRACKING_ID ? nodes[n].tracking :
+                   slots[0] == ABS_MT_POSITION_X ? 255 : 0;
     } else {
         assert(req >= EVIOCGABS(ABS_X) && req <= EVIOCGABS(ABS_MAX));
         int axis_code = (int)(req - EVIOCGABS(ABS_X));
-        bool trigger = n == GAME ? axis_code == ABS_Z || axis_code == ABS_RZ
-                                 : axis_code == ABS_RX || axis_code == ABS_RY;
+        bool trigger = nodes[n].id.product == 0x0268 ? axis_code == 0x30 || axis_code == 0x31 :
+                       HAS(nodes[n].keys, BTN_C) ? axis_code == ABS_RX || axis_code == ABS_RY :
+                       axis_code == ABS_Z || axis_code == ABS_RZ;
         struct input_absinfo a = { .maximum = 255, .value = trigger ? 0 : 128 };
         if (axis_code == ABS_X) a.value += nodes[n].dx;
         if (axis_code == ABS_Y) a.value += nodes[n].dy;
-        if (axis_code == ABS_HAT0Y) a = (struct input_absinfo){.minimum=-1,.maximum=1,.value=nodes[n].hat};
+        if (axis_code == ABS_HAT0Y || axis_code == ABS_HAT0X)
+            a = (struct input_absinfo){.minimum=-1,.maximum=1,.value=axis_code == ABS_HAT0Y ? nodes[n].hat : 0};
         if (nodes[n].sensor) a = (struct input_absinfo){.resolution=axis_code < 3 ? 8192 : 1024};
         *(struct input_absinfo *)arg = a;
     }
@@ -238,7 +246,7 @@ static void neutral(void) {
     assert(!state.buttons && !state.lx && !state.ly && !state.rx && !state.ry && !state.l2 && !state.r2);
 }
 
-static void attach(int n, bool raw) {
+static void connect_node(int n, bool raw) {
     nodes[n].present = true;
     SET(nodes[n].keys, BTN_EAST);
     SET(nodes[n].keys, BTN_SOUTH);
@@ -248,6 +256,10 @@ static void attach(int n, bool raw) {
         SET(nodes[n].keys, BTN_Z);
     }
     for (int i = ABS_X; i <= ABS_RZ; i++) SET(nodes[n].axes, i);
+}
+
+static void attach(int n, bool raw) {
+    connect_node(n, raw);
     seconds++;
     assert(pad_poll(false, &state) == VIDAA_NONE && nodes[n].opened);
     neutral();
@@ -394,10 +406,11 @@ static void raw_test(void) {
     assert(pad_poll(true, &state) == VIDAA_NONE && state.buttons == (CROSS | TOUCH | OPTIONS));
     assert(state.rx == INT16_MAX && state.ry == INT16_MIN && state.l2 == 245 && state.r2 == 55);
     emit(RECONNECTED, EV_SYN, SYN_DROPPED, 0);
-    assert(pad_poll(true, &state) == VIDAA_NONE && !nodes[RECONNECTED].opened);
+    assert(pad_poll(true, &state) == VIDAA_NONE && nodes[RECONNECTED].grabbed);
     neutral();
-    seconds++;
-    assert(pad_poll(false, &state) == VIDAA_NONE && nodes[RECONNECTED].opened);
+    emit(RECONNECTED, EV_KEY, 0x131, 1);
+    emit(RECONNECTED, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(false, &state) == VIDAA_NONE && nodes[RECONNECTED].attempts == 1);
     neutral();
 }
 
@@ -409,6 +422,189 @@ static void reset_nodes(void) {
     seconds++;
     ms = 0;
     battery[0] = 0;
+}
+
+static void tap_test(void) {
+    reset_nodes();
+    attach(GAME, false);
+    emit(GAME, EV_KEY, BTN_SOUTH, 1);
+    emit(GAME, EV_SYN, SYN_REPORT, 0);
+    emit(GAME, EV_KEY, BTN_SOUTH, 0);
+    emit(GAME, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.buttons == CROSS);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    neutral();
+    emit(GAME, EV_KEY, BTN_TL, 1);
+    emit(GAME, EV_KEY, BTN_TR, 1);
+    emit(GAME, EV_KEY, BTN_TL, 0);
+    emit(GAME, EV_ABS, ABS_HAT0X, 1);
+    emit(GAME, EV_ABS, ABS_HAT0X, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.buttons == (L1 | R1 | RIGHT));
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.buttons == R1);
+    emit(GAME, EV_KEY, BTN_TR, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    neutral();
+    emit(GAME, EV_KEY, BTN_TL, 1);
+    emit(GAME, EV_KEY, BTN_TL, 0);
+    assert(pad_poll(PAD_OVERLAY, &state) == VIDAA_L1);
+    emit(GAME, EV_KEY, BTN_TR, 1);
+    assert(pad_poll(PAD_UI, &state) == VIDAA_R1);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    neutral();
+    emit(GAME, EV_KEY, BTN_TR, 0);
+    emit(GAME, EV_KEY, BTN_SELECT, 1);
+    emit(GAME, EV_KEY, BTN_START, 1);
+    emit(GAME, EV_KEY, BTN_SOUTH, 1);
+    emit(GAME, EV_KEY, BTN_SOUTH, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_BACK);
+    neutral();
+    pad_close();
+    ++seconds;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    neutral();
+}
+
+static void resync_test(void) {
+    reset_nodes();
+    SET(nodes[GAME].axes, ABS_HAT0Y);
+    attach(GAME, false);
+    emit(GAME, EV_KEY, BTN_EAST, 1);
+    emit(GAME, EV_KEY, BTN_SELECT, 1);
+    emit(GAME, EV_SYN, SYN_DROPPED, 0);
+    emit(GAME, EV_KEY, BTN_START, 1);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[GAME].grabbed);
+    neutral();
+    nodes[GAME].down = true;
+    nodes[GAME].dx = 127;
+    emit(GAME, EV_KEY, BTN_EAST, 1);
+    emit(GAME, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.buttons == CROSS && state.lx == INT16_MAX);
+    nodes[GAME].down = false;
+    nodes[GAME].dx = 0;
+    nodes[GAME].hat = -1;
+    emit(GAME, EV_SYN, SYN_DROPPED, 0);
+    emit(GAME, EV_KEY, BTN_SOUTH, 1);
+    emit(GAME, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(PAD_UI, &state) == VIDAA_NONE && state.buttons == UP && !state.lx);
+    ms += 349;
+    assert(pad_poll(PAD_UI, &state) == VIDAA_NONE);
+    ++ms;
+    assert(pad_poll(PAD_UI, &state) == VIDAA_UP);
+    ms += 179;
+    assert(pad_poll(PAD_UI, &state) == VIDAA_NONE);
+    ++ms;
+    assert(pad_poll(PAD_UI, &state) == VIDAA_UP);
+    nodes[GAME].hat = 0;
+    nodes[GAME].dy = -128;
+    emit(GAME, EV_SYN, SYN_DROPPED, 0);
+    emit(GAME, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(PAD_UI, &state) == VIDAA_NONE && !state.buttons && state.ly == INT16_MIN);
+    ms += 350;
+    assert(pad_poll(PAD_UI, &state) == VIDAA_UP);
+    emit(GAME, EV_ABS, ABS_Y, 75); /* 41% falls inside the hysteresis band */
+    assert(pad_poll(PAD_UI, &state) == VIDAA_NONE);
+    emit(GAME, EV_ABS, ABS_Y, 50);
+    assert(pad_poll(PAD_UI, &state) == VIDAA_NONE);
+    emit(GAME, EV_ABS, ABS_Y, 128);
+    assert(pad_poll(PAD_UI, &state) == VIDAA_NONE);
+    emit(GAME, EV_ABS, ABS_X, 195);
+    emit(GAME, EV_ABS, ABS_Y, 255);
+    assert(pad_poll(PAD_UI, &state) == VIDAA_DOWN); /* dominant axis */
+    ++seconds;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    neutral();
+    nodes[GAME].fail_keys = true;
+    emit(GAME, EV_SYN, SYN_DROPPED, 0);
+    emit(GAME, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && !nodes[GAME].opened);
+    neutral();
+}
+
+static void priority_test(void) {
+    reset_nodes();
+    connect_node(OTHER, false);
+    nodes[OTHER].id = (struct input_id){.bustype=BUS_BLUETOOTH,.vendor=0x054c,.product=0x0ce6};
+    strcpy(nodes[OTHER].unique, "priority");
+    nodes[SENSORS].present = true;
+    nodes[SENSORS].id = nodes[OTHER].id;
+    strcpy(nodes[SENSORS].unique, "priority");
+    SET(nodes[SENSORS].keys, BTN_LEFT);
+    connect_node(GAME, false);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(nodes[OTHER].grabbed && nodes[SENSORS].grabbed && !nodes[GAME].attempts);
+    nodes[OTHER].present = false;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && !nodes[SENSORS].opened);
+    ++seconds;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[GAME].grabbed);
+    nodes[OTHER].present = nodes[OTHER].busy = true;
+    ++seconds;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[GAME].grabbed && !nodes[OTHER].opened);
+    nodes[OTHER].busy = false;
+    nodes[GAME].down = true;
+    ++seconds;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[GAME].grabbed && !nodes[OTHER].opened);
+    nodes[GAME].down = false;
+    ++seconds;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[OTHER].grabbed && nodes[SENSORS].grabbed);
+    assert(!nodes[GAME].opened);
+    neutral();
+}
+
+static void observed_layouts_test(void) {
+    /* Hotaru docs/ds3-map-observed.txt and docs/switch-pro-map-observed.txt.
+     * The old Sony pressure axes overlap the Linux multitouch range. */
+    reset_nodes();
+    nodes[GAME].present = true;
+    nodes[GAME].id = (struct input_id){.bustype=BUS_USB,.vendor=0x054c,.product=0x0268};
+    for (unsigned i = 0x120; i <= 0x12f; ++i) SET(nodes[GAME].keys, i);
+    SET(nodes[GAME].keys, 0x2c0);
+    SET(nodes[GAME].axes, ABS_X);
+    SET(nodes[GAME].axes, ABS_Y);
+    SET(nodes[GAME].axes, ABS_Z);
+    SET(nodes[GAME].axes, ABS_RZ);
+    for (unsigned i = 0x28; i <= 0x3e; ++i) SET(nodes[GAME].axes, i);
+    assert(pad_poll(PAD_UI, &state) == VIDAA_NONE && nodes[GAME].grabbed && !pad_status().touch);
+    emit(GAME, EV_KEY, 0x12e, 1);
+    assert(pad_poll(PAD_UI, &state) == VIDAA_OK);
+    emit(GAME, EV_KEY, 0x12e, 0);
+    emit(GAME, EV_KEY, 0x124, 1);
+    emit(GAME, EV_KEY, 0x2c0, 1);
+    emit(GAME, EV_ABS, ABS_Z, 255);
+    emit(GAME, EV_ABS, ABS_RZ, 0);
+    emit(GAME, EV_ABS, 0x30, 151);
+    emit(GAME, EV_ABS, 0x31, 99);
+    emit(GAME, EV_ABS, ABS_MT_TRACKING_ID, 4);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.buttons == (PS | UP));
+    assert(state.rx == INT16_MAX && state.ry == INT16_MIN && state.l2 == 151 && state.r2 == 99);
+    assert(!state.touch_down);
+    reset_nodes();
+    nodes[GAME].present = true;
+    nodes[GAME].id = (struct input_id){.bustype=BUS_BLUETOOTH,.vendor=0x057e,.product=0x2009,.version=0x8001};
+    for (unsigned i = BTN_SOUTH; i <= BTN_THUMBR; ++i)
+        if (i != BTN_C) SET(nodes[GAME].keys, i);
+    SET(nodes[GAME].axes, ABS_X);
+    SET(nodes[GAME].axes, ABS_Y);
+    SET(nodes[GAME].axes, ABS_RX);
+    SET(nodes[GAME].axes, ABS_RY);
+    SET(nodes[GAME].axes, ABS_HAT0X);
+    SET(nodes[GAME].axes, ABS_HAT0Y);
+    for (int observed = 1; observed >= 0; --observed) {
+        /* Standard Linux reports B as BTN_SOUTH, not the observed BTN_EAST. */
+        if (!observed) nodes[GAME].id.version = 0;
+        assert(pad_poll(PAD_UI, &state) == VIDAA_NONE && nodes[GAME].grabbed);
+        unsigned cross = observed ? BTN_EAST : BTN_SOUTH;
+        emit(GAME, EV_KEY, cross, 1);
+        assert(pad_poll(PAD_UI, &state) == VIDAA_OK);
+        emit(GAME, EV_KEY, cross, 0);
+        emit(GAME, EV_KEY, BTN_TL2, 1);
+        emit(GAME, EV_KEY, BTN_TL2, 0);
+        emit(GAME, EV_KEY, BTN_TR2, 1);
+        emit(GAME, EV_KEY, BTN_SELECT, 1);
+        assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.buttons == (observed ? TOUCH : 0));
+        assert(state.l2 == 255 && state.r2 == 255);
+        assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.l2 == 0 && state.r2 == 255);
+        pad_close();
+    }
 }
 
 static void capture_test(void) {
@@ -509,6 +705,7 @@ static void dualsense_test(void) {
     SET(nodes[OTHER].keys, BTN_LEFT);
     SET(nodes[TOUCHPAD].axes, ABS_MT_POSITION_X);
     SET(nodes[TOUCHPAD].axes, ABS_MT_POSITION_Y);
+    SET(nodes[TOUCHPAD].axes, ABS_MT_TRACKING_ID);
     strcpy(battery, "87");
     nodes[GAME].ff = true;
     attach(GAME, false);
@@ -531,10 +728,25 @@ static void dualsense_test(void) {
     emit(SENSORS, EV_SYN, SYN_REPORT, 0);
     assert(pad_poll(true,&state) == VIDAA_NONE && state.motion && state.motion_seq && state.motion_ts == 55555);
     assert(state.accel_y == 1 && state.gyro_x > 1.57f && state.gyro_x < 1.58f);
+    emit(GAME, EV_SYN, SYN_DROPPED, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.touch_down && state.buttons == TOUCH && state.motion);
+    emit(GAME, EV_SYN, SYN_REPORT, 0);
+    emit(GAME, EV_KEY, BTN_EAST, 1);
+    emit(TOUCHPAD, EV_SYN, SYN_DROPPED, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && !state.touch_down && state.buttons == CIRCLE && state.motion);
+    nodes[TOUCHPAD].tracking = 3;
+    emit(TOUCHPAD, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && state.touch_down && state.touch_x == 1919 && !state.touch_y);
+    emit(GAME, EV_KEY, BTN_EAST, 0);
     nodes[TOUCHPAD].present = false;
     emit(SENSORS, EV_SYN, SYN_DROPPED, 0);
     assert(pad_poll(true,&state) == VIDAA_NONE && !state.touch_down && !state.buttons && !state.motion);
-    assert(!pad_status().touch && !pad_status().motion);
+    assert(!pad_status().touch && !pad_status().motion && nodes[SENSORS].grabbed);
+    emit(SENSORS, EV_SYN, SYN_REPORT, 0);
+    emit(SENSORS, EV_ABS, ABS_Y, 8192);
+    emit(SENSORS, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(true,&state) == VIDAA_NONE && state.motion && state.accel_y == 1);
+    assert(pad_status().motion && nodes[GAME].attempts == 1);
     pad_rumble(255,1);
     pad_rumble(255,1);
     assert(ff_uploads == 1 && ff_plays == 1);
@@ -568,6 +780,11 @@ int main(void) {
     remote_test();
     digits_test();
     standard_test();
+    tap_test();
+    resync_test();
+    priority_test();
+    observed_layouts_test();
+    reset_nodes();
     raw_test();
     capture_test();
     dualsense_test();

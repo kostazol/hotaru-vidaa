@@ -108,12 +108,14 @@ typedef struct {
     Pair pair;
 } Record;
 /* HT01 ends after the pairing. HT02..04 append the first 4, 5 or 6
- * quality bytes, followed by the same 16-byte diagnostic address. */
+ * quality bytes. HT05 adds the controller options after all six bytes.
+ * HT02..05 end with the same 16-byte diagnostic address. */
+enum { RUMBLE_OFF = 1, TOUCH_OFF = 2 };
 typedef struct {
     Record base;
-    uint8_t extra[6 + 16];
+    uint8_t extra[6 + 1 + 16];
 } Stored;
-_Static_assert(sizeof(Record) == 68 && sizeof(Stored) == 90, "settings layout");
+_Static_assert(sizeof(Record) == 68 && sizeof(Stored) == 91, "settings layout");
 _Static_assert(sizeof(VideoQuality) == 6 && offsetof(VideoQuality, codec) == 4 &&
                offsetof(VideoQuality, stock_buffer) == 5, "quality layout");
 
@@ -123,14 +125,19 @@ static bool decode_record(const Stored *full, size_t size, Profile *p) {
     if (!memcmp(full->base.magic, "HT02", 4)) width = 4;
     else if (!memcmp(full->base.magic, "HT03", 4)) width = 5;
     else if (!memcmp(full->base.magic, "HT04", 4)) width = 6;
+    else if (!memcmp(full->base.magic, "HT05", 4)) width = 7;
     else return false;
     if (size != sizeof(Record) + width + sizeof p->log_ip) return false;
     VideoQuality quality = {0};
-    memcpy(&quality, full->extra, width);
+    uint8_t options = width == 7 ? full->extra[6] : 0;
+    if (options & ~(RUMBLE_OFF | TOUCH_OFF)) return false;
+    memcpy(&quality, full->extra, width == 7 ? sizeof quality : width);
     const char *ip = (const char *)full->extra + width;
     if (!quality_valid(quality) || (width == 4 && quality.bitrate >= 7) ||
         (width < 6 && quality.smoothing >= 3) || ip[15] || (*ip && !vidaa_private(ip))) return false;
     p->quality = quality;
+    p->rumble_off = options & RUMBLE_OFF;
+    p->touch_off = options & TOUCH_OFF;
     memcpy(p->log_ip, ip, sizeof p->log_ip);
     return true;
 }
@@ -180,13 +187,15 @@ static bool write_record(int d, const Profile *p) {
     if (p->paired) r.base.pair = p->pair;
     VideoQuality q = p->quality;
     /* Choose the oldest lossless representation, including after reverting a setting. */
-    size_t width = q.stock_buffer || q.smoothing >= 3 ? 6 :
+    uint8_t options = (p->rumble_off ? RUMBLE_OFF : 0) | (p->touch_off ? TOUCH_OFF : 0);
+    size_t width = options ? 7 : q.stock_buffer || q.smoothing >= 3 ? 6 :
                    q.codec || q.bitrate >= 7 ? 5 :
                    q.resolution || q.fps || q.bitrate || q.smoothing || p->log_ip[0] ? 4 : 0;
     size_t size = sizeof r.base;
     if (width) {
         r.base.magic[3] = (char)('2' + width - 4);
-        memcpy(r.extra, &q, width);
+        memcpy(r.extra, &q, width == 7 ? sizeof q : width);
+        if (width == 7) r.extra[6] = options;
         memcpy(r.extra + width, p->log_ip, strlen(p->log_ip));
         size += width + sizeof p->log_ip;
     }

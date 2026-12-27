@@ -6,7 +6,14 @@
 #include <string.h>
 #include <stdlib.h>
 
+static void flush_settings(Model *m);
+
 static void page(Model *m, Page next, Notice note) {
+    if (next != PLAYING && next != QUALITY) {
+        flush_settings(m);
+        if (next == HOME && note == HINT && m->dirty) note = NO_STORE;
+        m->low_battery = m->battery_warned = m->display_blocked = false;
+    }
     diagnostic_event(m, next, note);
     if (m->page == PHONE_QR) phone_close();
     if (m->page == RESOLVING) {
@@ -62,6 +69,7 @@ void vidaa_suspend(Model *m) {
 
 static bool save_profile(Model *m, const Profile *profile) {
     bool saved = vidaa_save(profile);
+    m->settings_pending = false;
     m->storage_error = m->dirty = !saved;
     m->storage_code = vidaa_storage_error();
     diagnostic_record(m, saved ? "storage saved" : "store failed");
@@ -72,6 +80,31 @@ static bool save_profile(Model *m, const Profile *profile) {
  * with the startup defaults. Explicit pairing may create a fresh profile. */
 static bool save_settings(Model *m) {
     return (!m->storage_error || m->dirty) && save_profile(m, &m->settings);
+}
+
+/* Coalesce live controls only. Pairing, address changes and explicit saves
+ * keep their synchronous result. Returning to the original values costs no IO. */
+static void remember_live_settings(Model *m) {
+    if (m->settings_pending) return;
+    m->previous_smoothing = m->settings.quality.smoothing;
+    m->previous_rumble_off = m->settings.rumble_off;
+    m->previous_touch_off = m->settings.touch_off;
+}
+
+static void defer_live_settings(Model *m) {
+    m->settings_changed = vidaa_time();
+    m->settings_pending = m->settings.quality.smoothing != m->previous_smoothing ||
+                          m->settings.rumble_off != m->previous_rumble_off ||
+                          m->settings.touch_off != m->previous_touch_off;
+}
+
+static void flush_settings(Model *m) {
+    if (!m->settings_pending) return;
+    m->settings_pending = false;
+    if (!save_settings(m)) {
+        m->notice = NO_STORE;
+        m->redraw = true;
+    }
 }
 
 static void edit_ip(Model *m, Page next, const char *address) {
@@ -113,7 +146,8 @@ static void submit(Model *m) {
         m->account_method = ACCOUNT;
         page(m, PIN, HINT);
     } else if (m->page == PIN && n == 8) {
-        if (remote_link(&m->target, (uint32_t)strtoul(s, NULL, 10))) page(m, LINKING, HINT);
+        if (remote_closing()) m->notice = WAIT_DECODER;
+        else if (remote_link(&m->target, (uint32_t)strtoul(s, NULL, 10))) page(m, LINKING, HINT);
         else page(m, PIN, FAILED);
     } else if (m->page == LOGIN && n == 4) {
         remote_login(s);
@@ -253,7 +287,8 @@ static void home(Model *m, VidaaKey key) {
     }
     if (paired && (m->focus == 0 || m->focus == 1)) {
         m->waking = m->focus == 1;
-        if (search_begin(m->settings.pair.ip)) page(m, VERIFYING, HINT);
+        if (remote_closing()) page(m, RETRYING, WAIT_DECODER);
+        else if (search_begin(m->settings.pair.ip)) page(m, VERIFYING, HINT);
         else m->notice = NETWORK;
         return;
     }
@@ -278,32 +313,36 @@ static void home(Model *m, VidaaKey key) {
     }
 }
 
-enum { RETRY_LIMIT = 10, RETRY_MS = 2000, WAKE_MS = 25000 };
+enum { RETRY_LIMIT = 10, RETRY_MS = 2000, WAKE_MS = 25000, CLOSE_MS = 30000 };
 
 static void retry(Model *m) {
     ++m->retries;
-    page(m, RETRYING, HINT);
-    if (m->storage_error) m->notice = NO_STORE;
+    page(m, RETRYING, remote_closing() ? WAIT_DECODER : HINT);
+    if (m->storage_error && m->notice == HINT) m->notice = NO_STORE;
+}
+
+static void restart_stream(Model *m) {
+    remote_stop();
+    m->video = remote_video_status();
+    m->stream_menu = false;
+    m->stream_focus = 0;
+    m->restarting = true;
+    m->retries = 0;
+    retry(m);
 }
 
 static void close_quality(Model *m, bool save) {
+    bool restart = save && vidaa_needs_restart(m);
+    bool delay = m->settings.quality.smoothing != m->draft_quality.smoothing;
     bool saved = true;
-    if (save) {
+    if (save && (!m->stream_menu || restart || delay || m->settings_pending || m->dirty)) {
         m->settings.quality = m->draft_quality;
         saved = save_settings(m);
     }
-    if (m->stream_menu) {
-        if (!save) {
-            page(m, PLAYING, HINT);
-            return;
-        }
-        remote_stop();
-        m->video = remote_video_status();
-        m->stream_menu = false;
-        m->stream_focus = 0;
-        m->restarting = true;
-        m->retries = 0;
-        retry(m);
+    if (restart) restart_stream(m);
+    else if (m->stream_menu) {
+        if (save && delay) remote_set_delay(quality_delay(m->settings.quality));
+        page(m, PLAYING, saved ? HINT : NO_STORE);
     } else {
         if (save) m->video = (VideoStatus){0};
         page(m, HOME, saved ? HINT : NO_STORE);
@@ -356,24 +395,36 @@ static void stream_key(Model *m, VidaaKey key) {
         m->stream_menu = !m->stream_menu;
         m->stream_focus = 0;
     } else if (key == VIDAA_UP || key == VIDAA_DOWN) {
-        m->stream_focus = (m->stream_focus + (key == VIDAA_UP ? 4 : 1)) % 5;
-    } else if (m->stream_focus == 1 && (key == VIDAA_LEFT || key == VIDAA_RIGHT || key == VIDAA_OK)) {
-        VideoQuality *q = &m->settings.quality;
-        q->smoothing = quality_step_delay(q->smoothing, key == VIDAA_LEFT ? -1 : 1);
-        remote_set_delay(quality_delay(*q));
-        if (!save_settings(m)) m->notice = NO_STORE;
-    } else if (key == VIDAA_OK) {
+        m->stream_focus = (m->stream_focus + (key == VIDAA_UP ? MENU_COUNT-1 : 1)) % MENU_COUNT;
+    } else if (key == VIDAA_LEFT || key == VIDAA_RIGHT || key == VIDAA_OK) {
+        if (m->stream_focus == MENU_DELAY || m->stream_focus == MENU_RUMBLE || m->stream_focus == MENU_TOUCH) {
+            Profile *p = &m->settings;
+            remember_live_settings(m);
+            if (m->stream_focus == MENU_DELAY) {
+                p->quality.smoothing = quality_step_delay(p->quality.smoothing, key == VIDAA_LEFT ? -1 : 1);
+                remote_set_delay(quality_delay(p->quality));
+            } else if (m->stream_focus == MENU_RUMBLE) p->rumble_off = !p->rumble_off;
+            else p->touch_off = !p->touch_off;
+            defer_live_settings(m);
+            return;
+        }
+        if (key != VIDAA_OK) return;
         switch (m->stream_focus) {
-            case 0: m->stream_menu = false; break;
-            case 2: open_quality(m); break;
-            case 3: finish(m, HINT); break;
-            case 4: m->rest_confirm = true; m->focus = 0; break;
+            case MENU_RESUME: m->stream_menu = false; break;
+            case MENU_QUALITY: open_quality(m); break;
+            case MENU_RESTART: restart_stream(m); break;
+            case MENU_DISCONNECT: finish(m, HINT); break;
+            case MENU_REST: m->rest_confirm = true; m->focus = 0; break;
         }
     }
 }
 
 void vidaa_key(Model *m, VidaaKey key) {
     if (key == VIDAA_NONE) return;
+    if (key == VIDAA_L1 || key == VIDAA_R1) {
+        if (m->page != QUALITY && (m->page != PLAYING || !m->stream_menu || m->rest_confirm)) return;
+        key = key == VIDAA_L1 ? VIDAA_LEFT : VIDAA_RIGHT;
+    }
     if (key == VIDAA_HOME || (key == VIDAA_BACK && m->page == HOME)) {
         finish(m, HINT);
         m->quit = true;
@@ -443,9 +494,10 @@ void vidaa_key(Model *m, VidaaKey key) {
 static void connect_failed(Model *m, Result result, bool setup) {
     remote_stop();
     m->video = remote_video_status();
-    /* A just-ended session can keep the PS5 busy. Only retry this explicit
-     * reason during a user-requested profile restart, never on a normal Play. */
-    if (result == RP_IN_USE && m->restarting && m->retries < RETRY_LIMIT) {
+    /* A just-ended session can keep the PS5 or the local decoder busy. Only
+     * retry these specific failures on a requested restart, never on Play. */
+    if ((result == RP_IN_USE || (setup && result == OUTPUT_BUSY)) &&
+        m->restarting && m->retries < RETRY_LIMIT) {
         retry(m);
         return;
     }
@@ -569,13 +621,43 @@ static void verify_tick(Model *m, uint32_t elapsed) {
     }
 }
 
+static void update_overlay(Model *m, uint32_t now) {
+    bool blocked = remote_display_blocked();
+    bool low = m->low_battery;
+    const PadStatus *pad = &m->controller;
+    if (!pad->connected || pad->battery > 20) m->battery_warned = false;
+    if (!pad->connected || pad->battery < 0 || pad->battery > 15 ||
+        m->stream_menu || blocked) low = false;
+    else if (!m->battery_warned) {
+        m->battery_warned = low = true;
+        m->battery_started = now;
+    } else if (now - m->battery_started >= 5000) low = false;
+    if (blocked != m->display_blocked || low != m->low_battery) m->redraw = true;
+    m->display_blocked = blocked;
+    m->low_battery = low;
+}
+
 void vidaa_tick(Model *m) {
-    uint32_t elapsed = vidaa_time() - m->started;
+    uint32_t now = vidaa_time();
+    uint32_t elapsed = now - m->started;
+    if (m->settings_pending && now - m->settings_changed >= 800) flush_settings(m);
     if (m->page == VERIFYING) verify_tick(m, elapsed);
     else if (m->page == RELOCATING) relocate_tick(m, elapsed);
     else if (m->page == WAKING) wake_tick(m, elapsed);
     else if (m->page == RETRYING) {
-        if (elapsed < RETRY_MS) return;
+        /* main polls remote_cleanup. A delayed join must not consume retries,
+         * start a second session or leave us with a stale verified address. */
+        if (remote_closing()) {
+            if (elapsed >= CLOSE_MS) page(m, HOME, WAIT_DECODER);
+            return;
+        }
+        if (m->restarting && elapsed < RETRY_MS) {
+            if (m->notice == WAIT_DECODER) {
+                m->notice = m->storage_error ? NO_STORE : HINT;
+                m->redraw = true;
+            }
+            return;
+        }
         m->relocated = m->saw_other = false;
         if (search_begin(m->settings.pair.ip)) page(m, VERIFYING, HINT);
         else page(m, HOME, NETWORK);
@@ -634,6 +716,7 @@ void vidaa_tick(Model *m) {
         if ((r != WAIT && r != LIVE) || elapsed >= 3000) finish(m, REST_SENT);
     } else if (m->page == LINKING || m->page == CONNECTING || m->page == LOGIN || vidaa_streaming(m)) {
         Result r = remote_poll(&m->target);
+        if (m->page == PLAYING || r == LIVE) update_overlay(m, now);
         if (r == WAIT && (vidaa_streaming(m) || elapsed < (m->page == LOGIN ? 60000u : 30000u))) return;
         if (r == PAIRED) {
             remote_stop();
