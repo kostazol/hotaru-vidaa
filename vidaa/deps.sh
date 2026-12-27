@@ -14,7 +14,7 @@ key=$(python3 -B "$state" key)
 # git -c core.autocrlf=false submodule update --init --depth 1 -- chiaki-ng
 # git -C chiaki-ng -c core.autocrlf=false submodule update --init --depth 1 -- \
 #     third-party/curl third-party/nanopb third-party/jerasure third-party/gf-complete
-submodules=(curl nanopb jerasure gf-complete)
+submodules=(nanopb jerasure gf-complete)
 chiaki=$root/chiaki-ng
 sha=$(git -C "$root" rev-parse :chiaki-ng)
 check_source() {
@@ -108,6 +108,7 @@ file test-arm
 
 # shellcheck disable=SC2016
 grep -E '^[a-f0-9].*\.tar.gz$' "$root/vidaa/deps.lock" | xargs -P 5 -n 2 bash -euc 'download "$1" "$2"' fetch
+grep -E '^[a-f0-9].*\.pem$' "$root/vidaa/deps.lock" | xargs -n 2 bash -euc 'download "$1" "$2"' fetch
 jobs=${JOBS:-$(nproc)}
 stage=$work/stage
 mkdir -p src build "$stage"/{include,lib,licenses}
@@ -129,7 +130,7 @@ if [[ ! -f build/openssl-static/staged || ! -s $stage/lib/libcrypto.a || ! -s $s
         unset CC CXX AR READELF CROSS_COMPILE
         # OpenSSL records compiler flags and engine paths. Use stable target names and DESTDIR.
         export CFLAGS="-O2 -fPIC -ffunction-sections -fdata-sections"
-        perl ../../src/openssl-3.2.1/Configure linux-armv4 --cross-compile-prefix="$target-" \
+        perl ../../src/openssl-3.5.10/Configure linux-armv4 --cross-compile-prefix="$target-" \
             --prefix=/usr --libdir=lib --openssldir=/etc/ssl no-shared no-module no-async no-tests no-docs
         make -j"$jobs" build_libs
         make DESTDIR="$PWD/pkg" install_dev
@@ -178,6 +179,8 @@ if [[ ! -e $source_dir/.ready ]]; then
     echo "Preparing chiaki-ng $sha"
     mkdir -p "$source_dir/third-party"
     git -C "$chiaki" archive "$sha" CMakeLists.txt COPYING cmake lib third-party/CMakeLists.txt | tar -xf - -C "$source_dir"
+    # Build the HTTPS client from a pinned release in the private source snapshot.
+    cp -R "$work/src/curl-8.24.0" "$source_dir/third-party/curl"
     for name in "${submodules[@]}"; do
         mkdir -p "$source_dir/third-party/$name"
         git -C "$chiaki/third-party/$name" archive "${revisions[$name]}" | tar -xf - -C "$source_dir/third-party/$name"
@@ -218,6 +221,7 @@ cmake -S "$source_dir" -B "$build" "${cmake_args[@]}" \
     -DCHIAKI_LIB_ENABLE_OPUS=ON -DCHIAKI_USE_SYSTEM_JERASURE=OFF -DCHIAKI_USE_SYSTEM_NANOPB=OFF \
     -DCHIAKI_USE_SYSTEM_CURL=OFF -Dnanopb_BUILD_GENERATOR=OFF \
     -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DUSE_LIBIDN2=OFF \
+    -DCURL_USE_OPENSSL=ON -DENABLE_THREADED_RESOLVER=ON -DCURL_USE_LIBUV=OFF -DCURL_USE_LIBSSH=OFF \
     -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBSSH=OFF -DCURL_USE_GSSAPI=OFF \
     -DENABLE_ARES=OFF -DCURL_DISABLE_LDAP=ON -DCURL_USE_PKGCONFIG=OFF \
     -DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -DCURL_CA_PATH=/etc/ssl/certs -DCURL_CA_FALLBACK=ON \
@@ -240,7 +244,8 @@ cp "$source_dir/third-party/nanopb/LICENSE.txt" "$stage/licenses/nanopb.txt"
 for name in gf-complete jerasure; do
     cp "$source_dir/third-party/$name/COPYING" "$stage/licenses/$name.txt"
 done
-cp src/openssl-3.2.1/LICENSE.txt "$stage/licenses/openssl.txt"
+cp src/openssl-3.5.10/LICENSE.txt "$stage/licenses/openssl.txt"
+cp downloads/cacert-2026-12-03.pem "$stage/include/vidaa-ca.pem"
 cp src/opus-1.4/COPYING "$stage/licenses/opus.txt"
 cp src/json-c-json-c-0.17-20230812/COPYING "$stage/licenses/json-c.txt"
 cp src/miniupnp-miniupnpc_2_2_7/miniupnpc/LICENSE "$stage/licenses/miniupnpc.txt"

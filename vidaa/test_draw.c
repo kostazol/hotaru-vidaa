@@ -1,5 +1,6 @@
 /* vidaa/test_draw.c - render every UI state and verify text bounds, alpha and focus. */
 #include "hotaru.h"
+#include "../src/vendor/qrcodegen.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,72 @@ static void dump(const char *name, const uint32_t *pixels, int width, int height
     FILE *f = fopen(path, "wb");
     assert(f && fwrite(pixels, 4, width*height, f) == (size_t)width*height);
     fclose(f);
+}
+
+/* Inspect every rendered pixel, including four whole white modules on each side. */
+static void check_qr(const char *url, const uint32_t *pixels, int w) {
+    uint8_t data[qrcodegen_BUFFER_LEN_MAX], scratch[qrcodegen_BUFFER_LEN_MAX];
+    assert(qrcodegen_encodeText(url, scratch, data, qrcodegen_Ecc_MEDIUM,
+                               1, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true));
+    int n = qrcodegen_getSize(data);
+    int side = 448*w/1280, pitch = side/(n+8);
+    assert(pitch >= 3);
+    int x0 = 744*w/1280 + (side-n*pitch)/2;
+    int y0 = 146*w/1280 + (side-n*pitch)/2;
+    for (int y = -4; y < n+4; ++y) {
+        for (int x = -4; x < n+4; ++x) {
+            uint32_t color = qrcodegen_getModule(data, x, y) ? 0xff000000u : 0xffffffffu;
+            for (int j = 0; j < pitch; ++j)
+                for (int i = 0; i < pitch; ++i)
+                    assert(pixels[(y0+y*pitch+j)*w + x0+x*pitch+i] == color);
+        }
+    }
+}
+
+static void account_screens(Model *m, uint32_t *pixels, int w, int h, bool save) {
+    bool en = m->settings.english;
+    m->notice = HINT;
+    if (m->page == PHONE_QR || m->page == SONY_QR) {
+        bool phone = m->page == PHONE_QR;
+        strcpy(m->qr_url, phone ? "http://192.0.2.1:12345/0123456789abcdef0123456789abcdef" :
+                                  "https://example.invalid/sign-in?test=");
+        if (!phone) {
+            size_t n = strlen(m->qr_url);
+            memset(m->qr_url+n, 'a', 700-n);
+            m->qr_url[700] = 0;
+        }
+        vidaa_draw(m, pixels, w, h);
+        check_qr(m->qr_url, pixels, w);
+        if (save) dump(phone ? (en ? "phone-en" : "phone-ru") : (en ? "sony-en" : "sony-ru"), pixels, w, h);
+        m->qr_url[0] = 0;
+        return;
+    }
+    if (m->page != NICKNAME && m->page != SONY_CODE) return;
+    bool nick = m->page == NICKNAME;
+    if (save) dump(nick ? (en ? "nick-en" : "nick-ru") : (en ? "code-en" : "code-ru"), pixels, w, h);
+    strcpy(m->nickname, "WWWWWWWWWWWWWWWW");
+    memset(m->code, 'X', sizeof m->code-1);
+    for (int i = 0; i <= (nick ? 43 : 40); ++i) {
+        m->uppercase = i % 2;
+        m->focus = i;
+        vidaa_draw(m, pixels, w, h);
+        int x = i < 40 ? 580+(i%8)*80 : i == 40 ? 580 : 92;
+        int y = i < 40 ? 166+(i/8)*76 : i == 40 ? 548 : 409+(i-41)*68;
+        assert(pixels[(y*w/1280)*w + x*w/1280] == 0xff81f5ce);
+    }
+    for (Notice n = BAD_NAME; n <= BAD_CODE; ++n) {
+        m->notice = n;
+        vidaa_draw(m, pixels, w, h);
+    }
+    if (nick) {
+        m->notice = ASLEEP;
+        vidaa_draw(m, pixels, w, h);
+        m->notice = FOUND;
+        vidaa_draw(m, pixels, w, h);
+    }
+    m->notice = HINT;
+    m->nickname[0] = m->code[0] = 0;
+    m->uppercase = false;
 }
 
 int main(int argc, char **argv) {
@@ -27,6 +94,7 @@ int main(int argc, char **argv) {
                 m.focus = 0;
                 strcpy(m.digits, "18446744073709551615");
                 vidaa_draw(&m, pixels, w, h);
+                account_screens(&m, pixels, w, h, argc > 1);
                 if (p == PLAYING) {
                     for (int i = 0; i < w*h; i++) assert(!pixels[i]);
                 }
@@ -61,5 +129,5 @@ int main(int argc, char **argv) {
         }
         free(pixels);
     }
-    puts("720p and 1080p layouts, EN/RU, virtual keypad and transparent play surface passed");
+    puts("720p and 1080p layouts, EN/RU, keyboards, QR modules, quiet zones and transparent play surface passed");
 }

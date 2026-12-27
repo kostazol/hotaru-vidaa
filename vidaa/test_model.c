@@ -6,6 +6,8 @@
 #undef NDEBUG
 #endif
 #include "hotaru.h"
+#include "psn.h"
+#include "phone.h"
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
@@ -183,7 +185,7 @@ static void subnet_test(void) {
     assert(m.page == SCANNING && broad == 1 && subnet == 1 && !directed);
     reply(READY_5 HOST_ID, sizeof(READY_5 HOST_ID));
     vidaa_tick(&m);
-    assert(m.page == ACCOUNT && !strcmp(m.target.ip, HOST) && !directed && g_socket == -1);
+    assert(m.page == NICKNAME && !strcmp(m.target.ip, HOST) && !directed && g_socket == -1);
 
     /* No broadcast answer. Deliver the reply several batches after its request. */
     m = (Model){0};
@@ -207,7 +209,7 @@ static void subnet_test(void) {
     reply(READY_5 HOST_ID, sizeof(READY_5 HOST_ID));
     unsigned sent = directed;
     vidaa_tick(&m);
-    assert(m.page == ACCOUNT && m.notice == FOUND && !strcmp(m.target.ip, HOST));
+    assert(m.page == NICKNAME && m.notice == FOUND && !strcmp(m.target.ip, HOST));
     assert(directed == sent && g_socket == -1);
 
     /* A failed broadcast must not prevent direct discovery on the same socket. */
@@ -304,7 +306,7 @@ static void discovery_test(void) {
     assert(m.page == SCANNING && !strcmp(m.target.ip, HOST));
     m.started = vidaa_time() - 4800;
     vidaa_tick(&m);
-    assert(m.page == ACCOUNT && m.notice == ASLEEP && !strcmp(m.target.ip, HOST) && g_socket == -1);
+    assert(m.page == NICKNAME && m.notice == ASLEEP && !strcmp(m.target.ip, HOST) && g_socket == -1);
     vidaa_key(&m, VIDAA_BACK);
     vidaa_key(&m, VIDAA_BACK);
     vidaa_key(&m, VIDAA_OK);
@@ -327,7 +329,7 @@ static void discovery_test(void) {
     expect_search();
     reply(READY_5, strlen(READY_5));
     vidaa_tick(&m);
-    assert(m.page == ACCOUNT && m.notice == FOUND && !strcmp(m.target.ip, HOST) && g_socket == -1);
+    assert(m.page == NICKNAME && m.notice == FOUND && !strcmp(m.target.ip, HOST) && g_socket == -1);
 }
 
 /* The console backend is the only simulated part of the pairing and login paths. */
@@ -429,6 +431,127 @@ static void identity_test(Model *m) {
     assert(m->page == HOME && m->notice == WOKE && wake_count == 2 && !connect_count);
 }
 
+static bool phone_open, querying, authorizing;
+static PhoneResult phone_result;
+static LookupResult account_result;
+bool phone_begin(const char *ip, bool english, char url[128]) {
+    assert(!strcmp(ip, HOST) && !english && !phone_open);
+    strcpy(url, "http://example.invalid/");
+    phone_open = true;
+    return true;
+}
+PhoneResult phone_poll(char name[17]) {
+    assert(phone_open);
+    if (phone_result == PHONE_READY) strcpy(name, "Demo_7");
+    return phone_result;
+}
+void phone_close(void) { phone_open = false; }
+bool lookup_valid(const char *s) { return strlen(s) >= 3; }
+bool psn_valid(const char *s) { return *s != 0; }
+bool lookup_begin(const char *s) {
+    assert(!querying && (!strcmp(s, "Demo_7") || !strcmp(s, "ab2")));
+    return querying = true;
+}
+bool psn_url(char out[768]) {
+    strcpy(out, "https://example.invalid/");
+    return true;
+}
+bool psn_begin(const char *s) {
+    assert(!authorizing && !strcmp(s, "A3"));
+    return authorizing = true;
+}
+LookupResult lookup_poll(uint8_t out[8]) {
+    assert(querying != authorizing);
+    if (account_result == LOOKUP_OK) memcpy(out, paired.account, 8);
+    return account_result;
+}
+LookupResult psn_poll(uint8_t out[8]) { assert(authorizing); return lookup_poll(out); }
+void lookup_cancel(void) { querying = false; }
+void psn_cancel(void) { authorizing = false; }
+
+static void open_number(Model *m) {
+    assert(m->page == NICKNAME && !m->focus);
+    vidaa_key(m, VIDAA_LEFT);
+    vidaa_key(m, VIDAA_UP);
+    vidaa_key(m, VIDAA_OK);
+    assert(m->page == ACCOUNT);
+}
+
+static void account_test(void) {
+    Model m = {.page = NICKNAME, .target.ip = HOST};
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_RIGHT);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_2);
+    vidaa_key(&m, VIDAA_UP);
+    assert(!strcmp(m.nickname, "ab2") && m.focus == 40);
+    vidaa_key(&m, VIDAA_OK);
+    assert(querying && m.page == RESOLVING);
+    account_result = LOOKUP_MISSING;
+    vidaa_tick(&m);
+    assert(!querying && m.page == NICKNAME && m.notice == NO_NAME);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_BACK);
+    assert(!querying && m.page == NICKNAME && m.focus == 40);
+    vidaa_key(&m, VIDAA_OK);
+    account_result = LOOKUP_ERROR;
+    vidaa_tick(&m);
+    assert(!querying && !authorizing && m.page == NICKNAME && m.notice == LOOKUP_FAILED);
+    assert(m.focus == 42 && !strcmp(m.nickname, "ab2"));
+    vidaa_key(&m, VIDAA_UP);
+    vidaa_key(&m, VIDAA_RIGHT);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_OK);
+    assert(phone_open && m.page == PHONE_QR);
+    m.started -= 180001;
+    vidaa_tick(&m);
+    assert(!phone_open && !*m.qr_url && m.notice == QR_EXPIRED);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_suspend(&m);
+    assert(!phone_open && !*m.qr_url && m.page == NICKNAME);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_OK);
+    phone_result = PHONE_READY;
+    vidaa_tick(&m);
+    assert(!querying && !phone_open && m.page == NICKNAME && m.focus == 40 && !strcmp(m.nickname, "Demo_7"));
+    vidaa_key(&m, VIDAA_OK);
+    account_result = LOOKUP_OK;
+    vidaa_tick(&m);
+    assert(!querying && m.page == PIN && !memcmp(m.target.account, paired.account, 8));
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == SONY_QR && *m.qr_url);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == SONY_CODE && !*m.qr_url);
+    m.started -= 299999;
+    vidaa_key(&m, VIDAA_UP);
+    assert(vidaa_time() - m.started < 30000);
+    vidaa_tick(&m);
+    assert(m.page == SONY_CODE);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.uppercase);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_3);
+    vidaa_key(&m, VIDAA_UP);
+    vidaa_key(&m, VIDAA_OK);
+    assert(authorizing && m.page == RESOLVING && !*m.code);
+    vidaa_tick(&m);
+    assert(m.page == PIN && !authorizing && !memcmp(m.target.account, paired.account, 8));
+    vidaa_key(&m, VIDAA_BACK);
+    assert(m.page == NICKNAME && m.focus == 42);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_3);
+    vidaa_suspend(&m);
+    assert(!*m.code && !*m.qr_url && m.page == NICKNAME);
+}
+
 static void manual_search_test(void) {
     Model m = { 0 };
     choose(&m, 1);
@@ -441,19 +564,20 @@ static void manual_search_test(void) {
     }
     assert(!strcmp(m.digits, HOST) && m.focus == 12);
     vidaa_key(&m, VIDAA_OK);
-    assert(m.page == ACCOUNT && m.checking);
+    assert(m.page == NICKNAME && m.checking);
     type(&m, "25");
     check_unicast(&m, READY_5 HOST_ID);
-    assert(m.page == ACCOUNT && !m.checking && m.notice == FOUND && !strcmp(m.digits, "25"));
+    assert(m.page == NICKNAME && !m.checking && m.notice == FOUND && !strcmp(m.nickname, "25"));
     vidaa_key(&m, VIDAA_BACK);
     vidaa_key(&m, VIDAA_OK);
-    assert(m.page == ACCOUNT && m.checking);
+    assert(m.page == NICKNAME && m.checking);
     check_unicast(&m, REST_5 HOST_ID);
-    assert(m.page == ACCOUNT && !m.checking && m.notice == ASLEEP);
+    assert(m.page == NICKNAME && !m.checking && m.notice == ASLEEP);
     vidaa_key(&m, VIDAA_BACK);
     vidaa_key(&m, VIDAA_OK);
     check_unicast(&m, NULL);
-    assert(m.page == ACCOUNT && !m.checking);
+    assert(m.page == NICKNAME && !m.checking);
+    open_number(&m);
     type(&m, "258");
     assert(m.focus == 12);
     vidaa_key(&m, VIDAA_OK);
@@ -503,10 +627,11 @@ static void enter_pair(Model *m) {
     assert(m->page == ADDRESS && m->notice == INVALID);
     type(m, ".98.76.54");
     choose(m, 12);
-    assert(m->page == ACCOUNT && m->checking && !strcmp(m->target.ip, HOST));
+    assert(m->page == NICKNAME && m->checking && !strcmp(m->target.ip, HOST));
     vidaa_key(m, VIDAA_BACK);
     assert(m->page == ADDRESS && !strcmp(m->digits, HOST) && m->focus == 12 && !m->checking && g_socket == -1);
     vidaa_key(m, VIDAA_OK);
+    open_number(m);
     type(m, "184467440737095516160");
     assert(strlen(m->digits) == 20 && m->focus == 12);
     vidaa_key(m, VIDAA_OK);
@@ -718,6 +843,7 @@ int main(void) {
     assert(server >= 0);
     local_socket(server, &peer);
     input_test();
+    account_test();
     subnet_test();
     discovery_test();
     manual_search_test();

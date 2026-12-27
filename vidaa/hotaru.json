@@ -1,6 +1,10 @@
 {
   "reviewed": "9f80f93820af958cc08d7721824fba0bfa38490f",
   "inputs": {
+    "src/chiaki/session_real.c": "03889a5894f889bf29ad37d2a20b01a65c7f049f",
+    "src/vendor/qrcodegen.c": "2cf0e24d93dbe923de84196df8b472a1e1a9ffbb",
+    "src/vendor/qrcodegen.h": "55e024eae09906eea114671625a89b44cde796d0",
+    "LICENSES/qrcodegen.txt": "a7c67967fb36a21626124db34b2c46e1714e515b",
     "src/media/feeder.c": "8615fb873778b6662be716702b7f51aaa6a3c80e",
     "src/media/feeder.h": "3172ab9504a48b439975491387cae12fe856e5ca",
     "chiaki-ng": "43728af2e639fecb8a7af1cd68c29820a40de973",

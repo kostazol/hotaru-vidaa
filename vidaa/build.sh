@@ -25,10 +25,11 @@ flags=(-Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -fvisibilit
        -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffile-prefix-map="$work"=. -ffile-prefix-map="$PWD"=.)
 # Only upstream's feeder sees the SDL compatibility header.
 "$CC" -std=c11 "${flags[@]}" -Ividaa/compat -c src/media/feeder.c -o "$out/feeder.o"
-objects=("$out/feeder.o")
-for src in vidaa/{main,display,model,draw,settings,pad,search,remote,media,hotaru_queue}.c; do
+"$CC" -std=c11 "${flags[@]}" -c src/vendor/qrcodegen.c -o "$out/qrcodegen.o"
+objects=("$out/feeder.o" "$out/qrcodegen.o")
+for src in vidaa/{main,display,model,draw,settings,pad,search,remote,media,hotaru_queue,http,lookup,phone,psn}.c; do
     obj="$out/$(basename "$src" .c).o"
-    "$CC" -std=gnu11 "$src" -c -o "$obj" "${flags[@]}" -I"$out" -isystem "$deps/include"
+    "$CC" -std=gnu11 "$src" -c -o "$obj" "${flags[@]}" -I"$out" -include "$out/version.h" -isystem "$deps/include"
     objects+=("$obj")
 done
 "$CXX" -std=c++14 -fno-sized-deallocation -isystem "$boost/usr/include" "${flags[@]}" \

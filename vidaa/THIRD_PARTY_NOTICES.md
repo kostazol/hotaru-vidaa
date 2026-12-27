@@ -11,8 +11,9 @@ The licenses directory contains the notices for the linked code and the embedded
 | Component | Notice |
 | --- | --- |
 | chiaki-ng 43728af | chiaki-ng.txt |
-| OpenSSL 3.2.1 | openssl.txt |
-| libcurl | curl.txt |
+| OpenSSL 3.5.10 | openssl.txt |
+| libcurl 8.24.0 | curl.txt |
+| Project Nayuki QR Code generator (MIT) | qrcodegen.txt |
 | json-c 0.17 | json-c.txt |
 | Opus 1.4 | opus.txt |
 | libevent 2.1.12 | libevent.txt |
@@ -22,6 +23,9 @@ The licenses directory contains the notices for the linked code and the embedded
 | Boost headers 1.83 | boost.txt |
 | DejaVu Sans | font-license.txt |
 
+The unmodified Mozilla CA certificate bundle in ca.pem is available from
+[curl, 2026-12-03](https://curl.se/ca/cacert-2026-12-03.pem)
+under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/).
 The application uses system libraries supplied by the device at runtime.
 PlayStation and PS5 are trademarks of Sony Interactive Entertainment.
 This VIDAA port is an independent project. Sony and Hisense have no affiliation with it.

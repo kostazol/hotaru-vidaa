@@ -52,6 +52,7 @@ static int run(void) {
             display_input(&m, key);
         } else if (focus) {
             focus = false;
+            vidaa_suspend(&m);
             display_reset_input();
             remote_pad(&(VidaaPad){0});
             pad_close();
@@ -66,6 +67,7 @@ static int run(void) {
         }
         usleep(m.page == PLAYING ? 4000 : 12000);
     }
+    vidaa_suspend(&m);
     return 0;
 }
 

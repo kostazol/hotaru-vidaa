@@ -1,9 +1,24 @@
 /* vidaa/model.c - remote-first, single-console LAN workflow. */
 #include "hotaru.h"
+#include "lookup.h"
+#include "phone.h"
+#include "psn.h"
 #include <string.h>
 #include <stdlib.h>
 
 static void page(Model *m, Page next, Notice note) {
+    if (m->page == PHONE_QR) phone_close();
+    if (m->page == RESOLVING) {
+        if (m->sony) psn_cancel();
+        else lookup_cancel();
+    }
+    memset(m->qr_url, 0, sizeof m->qr_url);
+    memset(m->code, 0, sizeof m->code);
+    m->uppercase = false;
+    if (next == HOME || next == ADDRESS || next == SCANNING) {
+        memset(m->nickname, 0, sizeof m->nickname);
+        m->account_method = NICKNAME;
+    }
     if (m->checking) {
         search_end();
         m->checking = false;
@@ -30,10 +45,11 @@ static void submit(Model *m) {
     if (m->page == ADDRESS && vidaa_private(s)) {
         memset(&m->target, 0, sizeof m->target);
         strcpy(m->target.ip, s);
-        page(m, ACCOUNT, HINT);
+        page(m, NICKNAME, HINT);
         /* An address can still pair if discovery replies are filtered by the LAN. */
         m->checking = search_begin(m->target.ip);
     } else if (m->page == ACCOUNT && vidaa_account(s, m->target.account)) {
+        m->account_method = ACCOUNT;
         page(m, PIN, HINT);
     } else if (m->page == PIN && n == 8) {
         if (remote_link(&m->target, (uint32_t)strtoul(s, NULL, 10))) page(m, LINKING, HINT);
@@ -83,6 +99,78 @@ static void keyboard(Model *m, VidaaKey key) {
     } else type_digit(m, "123456789.0"[f]);
 }
 
+/* 8 columns, then submit. The first column also leads left to the other methods. */
+static void text_input(Model *m, VidaaKey key) {
+    bool nickname = m->page == NICKNAME;
+    if (!nickname) m->started = vidaa_time();
+    int f = m->focus;
+    char *s = nickname ? m->nickname : m->code;
+    size_t n = strlen(s), limit = nickname ? sizeof m->nickname - 1 : sizeof m->code - 1;
+    if (key >= VIDAA_UP && key <= VIDAA_RIGHT) {
+        if (f >= 41) {
+            if (key == VIDAA_DOWN) m->focus = f == 43 ? 41 : f+1;
+            if (key == VIDAA_UP) m->focus = f == 41 ? 43 : f-1;
+            if (key == VIDAA_RIGHT || key == VIDAA_LEFT) m->focus = (f-41)*16;
+        } else if (f == 40) {
+            if (key == VIDAA_UP) m->focus = 32;
+            if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = 0;
+            if (key == VIDAA_LEFT) m->focus = nickname ? 43 : 39;
+        } else {
+            if (key == VIDAA_DOWN) m->focus = f >= 32 ? 40 : f+8;
+            if (key == VIDAA_UP) m->focus = f < 8 ? 40 : f-8;
+            if (key == VIDAA_LEFT) m->focus = f%8 ? f-1 : nickname ? 41+f/16 : f+7;
+            if (key == VIDAA_RIGHT) m->focus = f%8 == 7 ? f-7 : f+1;
+        }
+        return;
+    }
+    if (key == VIDAA_OK && f == 41) {
+        page(m, PHONE_QR, HINT);
+        if (!phone_begin(m->target.ip, m->settings.english, m->qr_url)) {
+            page(m, NICKNAME, PHONE_FAILED);
+            m->focus = 41;
+        }
+    } else if (key == VIDAA_OK && f == 42) {
+        page(m, SONY_QR, HINT);
+        if (!psn_url(m->qr_url)) {
+            page(m, NICKNAME, SIGNIN_FAILED);
+            m->focus = 42;
+        }
+    } else if (key == VIDAA_OK && f == 43) {
+        page(m, ACCOUNT, HINT);
+    } else if (key == VIDAA_OK && f == 40) {
+        if (nickname ? !lookup_valid(s) : !psn_valid(s)) {
+            m->notice = nickname ? BAD_NAME : BAD_CODE;
+            return;
+        }
+        m->sony = !nickname;
+        bool started = nickname ? lookup_begin(s) : psn_begin(s);
+        if (started) page(m, RESOLVING, HINT);
+        else {
+            page(m, NICKNAME, nickname ? LOOKUP_FAILED : SIGNIN_FAILED);
+            m->focus = 42;
+        }
+    } else if (key == VIDAA_OK && f == 38) {
+        m->uppercase = !m->uppercase;
+    } else if (key == VIDAA_OK && f == 39) {
+        if (n) s[n-1] = 0;
+        m->notice = HINT;
+    } else if (key == VIDAA_OK || (key >= VIDAA_0 && key <= VIDAA_9)) {
+        if (n == limit) {
+            m->notice = nickname ? BAD_NAME : BAD_CODE;
+            return;
+        }
+        s[n] = key == VIDAA_OK ? vidaa_letter(f, m->uppercase) : (char)('0' + key - VIDAA_0);
+        s[n+1] = 0;
+        m->notice = HINT;
+        if (n+1 == limit) m->focus = 40;
+    }
+}
+
+void vidaa_suspend(Model *m) {
+    if (m->page == PHONE_QR || m->page == SONY_QR || m->page == SONY_CODE || m->page == RESOLVING)
+        page(m, NICKNAME, HINT);
+}
+
 static void home(Model *m, VidaaKey key) {
     bool paired = m->settings.paired;
     int count = paired ? 5 : 3;
@@ -123,8 +211,16 @@ void vidaa_key(Model *m, VidaaKey key) {
         return;
     }
     if (key == VIDAA_BACK) {
-        if (m->page == PIN) page(m, ACCOUNT, HINT);
-        else if (m->page == ACCOUNT) {
+        if (m->page == PIN) {
+            page(m, m->account_method == ACCOUNT ? ACCOUNT : NICKNAME, HINT);
+            if (m->account_method == SONY_QR) m->focus = 42;
+        } else if (m->page == ACCOUNT || m->page == PHONE_QR || m->page == SONY_QR ||
+                   m->page == SONY_CODE || m->page == RESOLVING) {
+            int f = m->page == ACCOUNT ? 43 : m->page == PHONE_QR ? 41 :
+                    m->page == RESOLVING && !m->sony ? 40 : 42;
+            page(m, NICKNAME, HINT);
+            m->focus = f;
+        } else if (m->page == NICKNAME) {
             page(m, ADDRESS, HINT);
             strcpy(m->digits, m->target.ip);
             m->focus = 12;
@@ -144,7 +240,9 @@ void vidaa_key(Model *m, VidaaKey key) {
             if (removed || !getenv("HOTARU_DATA_DIR")) m->settings = empty;
             page(m, HOME, removed ? CLEARED : CANNOT_SAVE);
         }
-    } else if (vidaa_editing(m->page)) keyboard(m, key);
+    } else if (m->page == NICKNAME || m->page == SONY_CODE) text_input(m, key);
+    else if (m->page == SONY_QR && key == VIDAA_OK) page(m, SONY_CODE, HINT);
+    else if (vidaa_editing(m->page)) keyboard(m, key);
 }
 
 void vidaa_tick(Model *m) {
@@ -172,7 +270,34 @@ void vidaa_tick(Model *m) {
             if (connect == WAIT) page(m, CONNECTING, HINT);
             else page(m, HOME, connect == VIDEO_FAIL ? NO_DECODER : OFFLINE);
         }
-    } else if (m->page == ACCOUNT && m->checking) {
+    } else if (m->page == PHONE_QR) {
+        char name[17] = {0};
+        PhoneResult r = elapsed < 180000 ? phone_poll(name) : PHONE_ERROR;
+        if (r == PHONE_WAIT) return;
+        if (r == PHONE_READY && lookup_valid(name)) {
+            strcpy(m->nickname, name);
+            page(m, NICKNAME, PHONE_RECEIVED);
+            m->focus = 40;
+        } else {
+            page(m, NICKNAME, elapsed >= 180000 ? QR_EXPIRED : PHONE_FAILED);
+            m->focus = 41;
+        }
+    } else if (m->page == SONY_QR || m->page == SONY_CODE) {
+        if (elapsed >= 300000) {
+            page(m, NICKNAME, QR_EXPIRED);
+            m->focus = 42;
+        }
+    } else if (m->page == RESOLVING) {
+        LookupResult r = m->sony ? psn_poll(m->target.account) : lookup_poll(m->target.account);
+        if (r == LOOKUP_WAIT && elapsed < 30000) return;
+        if (r == LOOKUP_OK) {
+            m->account_method = m->sony ? SONY_QR : NICKNAME;
+            page(m, PIN, HINT);
+        } else {
+            page(m, NICKNAME, m->sony ? SIGNIN_FAILED : r == LOOKUP_MISSING ? NO_NAME : LOOKUP_FAILED);
+            m->focus = m->sony || r != LOOKUP_MISSING ? 42 : 40;
+        }
+    } else if (m->page == NICKNAME && m->checking) {
         char reply[16];
         Result r = search_poll(reply);
         if (r == WAIT && elapsed < 3200) return;
@@ -191,8 +316,8 @@ void vidaa_tick(Model *m) {
         /* Keep a standby address, but prefer a ready console if one answers later. */
         if ((r == WAIT || r == STANDBY) && elapsed < 4800) return;
         search_end();
-        if (r == READY) page(m, ACCOUNT, FOUND);
-        else if (*m->target.ip) page(m, ACCOUNT, ASLEEP);
+        if (r == READY) page(m, NICKNAME, FOUND);
+        else if (*m->target.ip) page(m, NICKNAME, ASLEEP);
         else {
             page(m, HOME, r == IO_ERROR ? NETWORK : NO_REPLY);
             m->focus = 1;

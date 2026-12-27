@@ -15,12 +15,16 @@ compile_queue_test() {
 }
 compile_queue_test cc ""
 cc -std=c11 "${common[@]}" vidaa/test_model.c vidaa/model.c vidaa/settings.c -o "$tests/model"
-cc -std=c11 "${common[@]}" -I"$out" -DHOTARU_LAYOUT_TEST vidaa/test_draw.c vidaa/draw.c -o "$tests/draw"
-for unit in media display pad; do
+cc -std=c11 "${common[@]}" -I"$out" -DHOTARU_LAYOUT_TEST vidaa/test_draw.c vidaa/draw.c src/vendor/qrcodegen.c -o "$tests/draw"
+for unit in media display pad phone; do
     cc -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit"
 done
 c++ -std=c++14 "${common[@]}" -isystem "$work/boost/usr/include" vidaa/test_lifecycle.cpp -ldl -o "$tests/lifecycle"
-for unit in queue model display media pad lifecycle; do "$tests/$unit"; done
+for unit in lookup psn; do
+    cc -std=c11 "${common[@]}" -I"$out" -isystem "$deps/include" "vidaa/test_$unit.c" -o "$tests/$unit" \
+        -l:libcurl.so.4 -l:libjson-c.so.5 -lcrypto
+done
+for unit in queue model display media pad lifecycle lookup phone psn; do "$tests/$unit"; done
 "$tests/draw" dump
 python3 -B - <<'PY'
 from pathlib import Path
@@ -40,10 +44,14 @@ compile_queue_test "$CC" -arm
     -o "$tests/session-arm" "${libs[@]//@STAGING@/$deps}"
 "$CC" -std=c11 "${common[@]}" vidaa/test_model.c vidaa/model.c vidaa/settings.c -o "$tests/model-arm"
 "$CXX" -std=c++14 "${common[@]}" -isystem "$work/boost/usr/include" vidaa/test_lifecycle.cpp -ldl -o "$tests/lifecycle-arm"
-for unit in media display pad; do
+for unit in media display pad phone; do
     "$CC" -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit-arm"
 done
-for unit in queue model display media pad lifecycle session; do "${qemu[@]}" "$tests/$unit-arm"; done
+for unit in lookup psn; do
+    "$CC" -std=c11 "${common[@]}" -I"$out" -isystem "$deps/include" "vidaa/test_$unit.c" -o "$tests/$unit-arm" \
+        "${libs[@]//@STAGING@/$deps}"
+done
+for unit in queue model display media pad lifecycle session lookup phone psn; do "${qemu[@]}" "$tests/$unit-arm"; done
 "${qemu[@]}" "$out/hotaru" --version
 rc=0
 "${qemu[@]}" "$out/hotaru" || rc=$?

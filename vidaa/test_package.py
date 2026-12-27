@@ -1,5 +1,6 @@
 """vidaa/test_package.py - Exercise the unsigned packager with isolated synthetic inputs."""
 
+import hashlib
 import json
 import os
 import struct
@@ -34,6 +35,12 @@ class PackageTests(unittest.TestCase):
         (self.root / "vidaa").mkdir()
         (self.root / "vidaa/app.json").write_text(json.dumps(self.app))
         (self.root / "LICENSE").write_text("Fixture license")
+        (self.root / "LICENSES").mkdir()
+        (self.root / "LICENSES/qrcodegen.txt").write_text("Fixture QR license")
+        (self.root / "out/vidaa-deps/include").mkdir(parents=True)
+        self.ca = self.root / "out/vidaa-deps/include/vidaa-ca.pem"
+        self.ca.write_bytes(b"CA fixture")
+        self.enterContext(patch.object(package, "CA_SHA256", hashlib.sha256(self.ca.read_bytes()).hexdigest()))
         (self.root / "vidaa/THIRD_PARTY_NOTICES.md").write_text("Fixture credits")
         self.licenses = self.root / "out/vidaa-deps/licenses"
         self.licenses.mkdir(parents=True)
@@ -140,6 +147,11 @@ class PackageTests(unittest.TestCase):
             bad[offset] = 0
             with self.subTest(offset=offset), self.assertRaises(ValueError):
                 package.check_elf(bad, self.app)
+
+    def test_reject_changed_trust_store(self):
+        self.ca.write_bytes(b"Unexpected")
+        with self.assertRaisesRegex(ValueError, "CA bundle"):
+            package.package(self.root)
 
     def test_reject_foreign_license(self):
         (self.licenses / "author-key.pem").write_text("test")

@@ -1,6 +1,7 @@
 /* vidaa/draw.c - software UI. All geometry uses a 1280x720 design grid. */
 #include "hotaru.h"
 #include "version.h"
+#include "../src/vendor/qrcodegen.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,7 +105,15 @@ static const char *const notes[][2] = {
     [AWAKE] = {"Консоль включена. Выберите Играть.", "Already awake. Select Play."},
     [WRONG_HOST] = {"Другая консоль по этому IP. Проверьте адрес.", "Different PS5 at this IP. Check the address."},
     [CHECK_PAIR] = {"Нет сеанса. Проверьте сеть и привязку PS5.", "No session. Check the network and pairing."},
-    [WOKE] = {"Запрос отправлен. Подождите и выберите Играть.", "Request sent. Wait, then select Play."}
+    [WOKE] = {"Запрос отправлен. Подождите и выберите Играть.", "Request sent. Wait, then select Play."},
+    [BAD_NAME] = {"Начните с буквы. Допустимы A-Z, 0-9, - и _.", "Start with a letter. Use A-Z, 0-9, - and _."},
+    [NO_NAME] = {"Проверьте ник и видимость профиля.", "Check the name and profile visibility."},
+    [LOOKUP_FAILED] = {"Поиск недоступен. Войдите в PSN по QR.", "Lookup offline. Sign in to PSN via QR."},
+    [PHONE_FAILED] = {"Проверьте подключение ТВ к сети.", "Check your TV's network connection."},
+    [QR_EXPIRED] = {"Время истекло. Откройте новый QR-код.", "Time is up. Open a new QR code."},
+    [PHONE_RECEIVED] = {"Проверьте ник и нажмите \"Найти\".", "Check the username and select Find."},
+    [SIGNIN_FAILED] = {"Не удалось войти. Повторите вход в PSN.", "Sign-in failed. Sign in to PSN again."},
+    [BAD_CODE] = {"Проверьте код и регистр букв.", "Check the code and letter case."}
 };
 
 static void gamepad(void) {
@@ -180,6 +189,115 @@ static void form(const Model *m, bool english) {
     button(790, 507, 393, 68, m->focus == 12, pin || m->page == LOGIN ? TR("Подтвердить", "Confirm") : TR("Далее", "Next"));
 }
 
+static void account_entry(const Model *m, bool english) {
+    bool nick = m->page == NICKNAME;
+    text(80, 183, 445, HERO, INK, nick ? TR("Ник PSN", "PSN username") :
+         TR("Код с телефона", "Sign-in code"), false);
+    text(80, 216, 445, BODY, MUTED, nick ?
+         TR("Сетевой идентификатор из профиля PS5", "Your online ID from your PS5 profile") :
+         TR("Код из адресной строки браузера", "Code from your browser's address bar"), false);
+
+    box(80, 235, 436, 66, 12, TILE);
+    if (nick) {
+        text(99, 278, 398, TITLE, m->nickname[0] ? INK : MUTED, m->nickname[0] ? m->nickname :
+             TR("3-16 символов", "3-16 characters"), false);
+    } else {
+        size_t n = strlen(m->code);
+        char masked[64] = "";
+        if (n) {
+            for (size_t j = 0; j < n && j < 12; ++j) strcat(masked, "•");
+            char count[8];
+            snprintf(count, sizeof count, "%u", (unsigned)n);
+            text(439, 275, 60, BODY, MUTED, count, true);
+        }
+        text(99, 278, 326, TITLE, n ? INK : MUTED, n ? masked : TR("Код авторизации", "Authorization code"), false);
+    }
+    if (m->notice != HINT)
+        text(80, 334, 454, BODY, m->notice == FOUND || m->notice == PHONE_RECEIVED ? FOCUS : AMBER,
+             notes[m->notice][english], false);
+    if (nick) {
+        text(80, 365, 454, BODY, MUTED, TR("Кнопка \"Найти\" отправит ник в FlipScreen.",
+                                         "Find sends your username to FlipScreen."), false);
+        const char *other[] = {TR("Ник с телефона (QR)", "Use phone keyboard (QR)"),
+                               TR("Войти в PSN (QR)", "Sign in to PSN (QR)"),
+                               TR("Числовой Account ID", "Numeric Account ID")};
+        for (int i = 0; i < 3; ++i)
+            button(80, 397+i*68, 436, 52, m->focus == 41+i, other[i]);
+    } else {
+        text(80, 388, 454, LABEL, FOCUS, TR("Где найти код", "Where to find the code"), false);
+        text(80, 426, 454, BODY, INK, TR("Введите только символы после code=",
+                                         "Type only the characters after code="), false);
+        text(80, 454, 454, BODY, INK, TR("до знака & или до конца строки.",
+                                         "up to & or the end of the address."), false);
+        text(80, 500, 454, BODY, MUTED, TR("Соблюдайте регистр букв.",
+                                           "Match the upper and lower case letters."), false);
+        text(80, 528, 454, BODY, MUTED, TR("Пароль на телевизоре не нужен.",
+                                           "Keep your password on the phone."), false);
+    }
+    for (int i = 0; i < 40; ++i) {
+        char key[2] = {vidaa_letter(i, m->uppercase), 0};
+        const char *label = i == 38 ? (m->uppercase ? "ab" : "AB") : i == 39 ? "<" : key;
+        button(568+(i%8)*80, 154+(i/8)*76, 66, 60, m->focus == i, label);
+    }
+    button(568, 536, 626, 60, m->focus == 40, nick ? TR("Найти", "Find") : TR("Войти", "Sign in"));
+}
+
+/* Work in whole output pixels so the 1.5x UI scale cannot distort the modules. */
+static bool qr_image(const char *url) {
+    uint8_t data[qrcodegen_BUFFER_LEN_MAX], scratch[qrcodegen_BUFFER_LEN_MAX];
+    if (!*url || !qrcodegen_encodeText(url, scratch, data, qrcodegen_Ecc_MEDIUM,
+                                       1, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true)) return false;
+    int n = qrcodegen_getSize(data);
+    int side = px(448), pitch = side/(n+8);
+    int x0 = px(744) + (side-n*pitch)/2, y0 = px(146) + (side-n*pitch)/2;
+    box(738, 140, 460, 460, 15, 0xffffff);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            if (!qrcodegen_getModule(data, x, y)) continue;
+            for (int j = 0; j < pitch; ++j) {
+                uint32_t *row = g_pixels + (y0+y*pitch+j)*g_w + x0 + x*pitch;
+                for (int i = 0; i < pitch; ++i) row[i] = 0xff000000u;
+            }
+        }
+    }
+    return true;
+}
+
+static void account_qr(const Model *m, bool english) {
+    bool phone = m->page == PHONE_QR;
+    if (!qr_image(m->qr_url)) {
+        text(80, 340, 1120, TITLE, AMBER, TR("QR-код недоступен. Нажмите Назад.",
+                                              "QR code unavailable. Press Back."), true);
+        return;
+    }
+    text(80, 205, 630, HERO, INK, phone ? TR("Ник с телефона", "Enter on your phone") :
+         TR("Вход в PSN", "Sign in to PSN"), false);
+    const char *steps[] = {
+        phone ? TR("Телефон и ТВ должны быть в одной сети.", "Connect your phone to the TV's network.") :
+                TR("Сканируйте QR-код камерой телефона.", "Scan the QR code with your phone camera."),
+        phone ? TR("Сканируйте QR-код и введите ник PSN.", "Scan the QR code and type your PSN name.") :
+                TR("Войдите на сайте Sony с аккаунтом PS5.", "Sign in to Sony with your PS5 account."),
+        phone ? TR("Проверьте ник на ТВ и нажмите \"Найти\".", "Check it on the TV and select Find.") :
+                TR("Найдите code= в адресе страницы.", "Find code= in the final page's address.")
+    };
+    for (int i = 0; i < 3; ++i) {
+        char number[2] = {(char)('1'+i), 0};
+        int y = 263 + 70*i;
+        box(80, y, 42, 42, 21, TILE);
+        text(80, y+29, 42, LABEL, FOCUS, number, true);
+        text(142, y+29, 570, LABEL, INK, steps[i], false);
+    }
+    if (phone) {
+        text(80, 517, 625, LABEL, FOCUS, TR("QR-код действует 3 минуты.", "This QR code is valid for 3 minutes."), false);
+        text(80, 554, 625, BODY, MUTED, TR("На локальной странице нужен только ник.",
+                                           "The local page only needs your username."), false);
+    } else {
+        text(80, 486, 625, BODY, MUTED, TR("Страница может быть пустой. Откройте адресную строку.",
+                                           "The page may be blank. Tap the browser's address bar."), false);
+        button(80, 522, 500, 62, true, TR("Ввести код на ТВ", "Enter code on TV"));
+    }
+}
+
 void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     bool english = m->settings.english;
     g_pixels = pixels;
@@ -195,16 +313,22 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     box(117, 60, 10, 10, 5, INK);
     box(130, 70, 10, 10, 5, INK);
     text(155, 78, 640, TITLE, INK, VIDAA_NAME, false);
-    text(890, 76, 310, BODY, MUTED, TR("Для VIDAA", "For VIDAA"), true);
+    bool entry = m->page == NICKNAME || m->page == SONY_CODE;
+    bool qr = m->page == PHONE_QR || m->page == SONY_QR;
+    text(890, 76, 310, BODY, MUTED, (entry || qr) && m->target.ip[0] ? m->target.ip : TR("Для VIDAA", "For VIDAA"), true);
     box(80, 110, 1120, 2, 0, TILE);
     if (m->page == HOME) home(m, english);
+    else if (entry) account_entry(m, english);
+    else if (qr) account_qr(m, english);
     else if (m->page == FORGET) {
         text(100, 285, 1080, HERO, INK, TR("Забыть эту PS5?", "Forget this PS5?"), true);
         text(100, 345, 1080, LABEL, MUTED, TR("Для подключения понадобится новый код.", "You will need a new pairing code."), true);
         button(280, 420, 345, 68, !m->focus, TR("Отмена", "Cancel"));
         button(655, 420, 345, 68, m->focus, TR("Забыть", "Forget"));
-    } else if (m->page == SCANNING || m->page == CONNECTING || m->page == LINKING || m->page == VERIFYING) {
+    } else if (m->page == SCANNING || m->page == CONNECTING || m->page == LINKING ||
+               m->page == VERIFYING || m->page == RESOLVING) {
         const char *msg = m->page == SCANNING ? TR("Поиск PS5 в сети...", "Looking for PS5...") :
+                          m->page == RESOLVING ? TR("Получаем Account ID...", "Looking up the Account ID...") :
                           m->page == VERIFYING ? TR("Проверка PS5...", "Checking PS5...") :
                           m->page == LINKING ? TR("Сопряжение с PS5...", "Pairing with PS5...") :
                           TR("Подключение...", "Connecting...");
@@ -221,5 +345,9 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     box(80, 629, 1120, 2, 0, TILE);
     text(80, 673, 1120, BODY, MUTED, m->page == HOME ?
         TR("Стрелки   Выбор         OK   Открыть         Назад   Выход", "Arrows   Navigate         OK   Select         Back   Exit") :
+        entry ? TR("Стрелки   Выбор        OK   Ввод        AB / ab   Регистр        <   Стереть        Назад   Вернуться",
+                   "Arrows   Navigate        OK   Enter        AB / ab   Case        <   Delete        Back   Return") :
+        m->page == PHONE_QR ? TR("Назад   Закрыть QR-код", "Back   Close QR code") :
+        m->page == SONY_QR ? TR("OK   Ввести код         Назад   Вернуться", "OK   Enter code         Back   Return") :
         TR("Стрелки   Выбор         OK   Подтвердить         Назад   Вернуться", "Arrows   Navigate         OK   Confirm         Back   Return"), false);
 }

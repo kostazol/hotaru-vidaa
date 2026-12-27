@@ -19,6 +19,7 @@ ARCH = "mtk9655"
 START = "start_hotaru.sh"
 AR_MAGIC = b"!<arch>\n"
 MAX_IPK = 32 * 1024 * 1024
+CA_SHA256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12"
 LICENSES = {name + ".txt" for name in (
     "boost", "chiaki-ng", "curl", "gf-complete", "jerasure", "json-c",
     "libevent", "miniupnpc", "nanopb", "openssl", "opus",
@@ -89,6 +90,9 @@ def package_entries(root, app):
     binary = read_file(build / "hotaru")
     check_elf(binary, app)
     icon = read_file(build / "icon.png")
+    ca = read_file(root / "out/vidaa-deps/include/vidaa-ca.pem")
+    if hashlib.sha256(ca).hexdigest() != CA_SHA256:
+        raise ValueError("Unexpected public CA bundle")
     if not icon.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 140, 140)):
         raise ValueError("Expected a 140x140 PNG icon")
 
@@ -125,6 +129,8 @@ def package_entries(root, app):
         f"{base}/{START}": Entry(launcher(pkg), 0o755),
         f"{base}/hotaru": Entry(binary, 0o755),
         f"{base}/icon.png": Entry(icon),
+        f"{base}/ca.pem": Entry(ca),
+        f"{base}/licenses/qrcodegen.txt": Entry(read_file(root / "LICENSES/qrcodegen.txt")),
         f"{base}/LICENSE": Entry(read_file(root / "LICENSE")),
         f"{base}/THIRD_PARTY_NOTICES.md": Entry(read_file(root / "vidaa/THIRD_PARTY_NOTICES.md")),
         f"{base}/licenses": Entry(None, 0o755),

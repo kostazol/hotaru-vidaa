@@ -23,7 +23,9 @@ a2594bf74e2ba5b15347e37084a66908376d0e7c87d439f548aad9d85121d80f https://archive
 80a2f8b9991b65410da7f1d6af93b22812ce3f68278395a7867e1db38e1f736c https://archive.ubuntu.com/ubuntu/pool/universe/p/protobuf/python3-protobuf_3.21.12-8.2build1_amd64.deb
 
 # Target libraries follow the upstream webOS build. No target system libraries are downloaded from the TV.
-83c7329fe52c850677d75e5d0b0ca245309b97e8ecbcfdc1dfdc4ab9fac35b39 https://github.com/openssl/openssl/releases/download/openssl-3.2.1/openssl-3.2.1.tar.gz
+809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4 https://curl.se/download/curl-8.24.0.tar.gz
+e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12 https://curl.se/ca/cacert-2026-12-03.pem
 c9b32b4253be5ae63d1ff16eea06b94b5f0f2951b7a02aceef58e3a3ce49c51f https://github.com/xiph/opus/releases/download/v1.4/opus-1.4.tar.gz
 024d302a3aadcbf9f78735320a6d5aedf8b77876c8ac8bbb95081ca55054c7eb https://github.com/json-c/json-c/archive/json-c-0.17-20230812.tar.gz
 c57f3e78f9d2e97d62c0f50dc88cbed7e8c883d0364cae605a35595931301beb https://github.com/miniupnp/miniupnp/archive/refs/tags/miniupnpc_2_2_7.tar.gz

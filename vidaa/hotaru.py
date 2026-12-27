@@ -8,6 +8,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECT = {
+    "src/chiaki/session_real.c": "PSN OAuth definitions: resources.py, psn.c, test_psn.c. Review session changes separately.",
+    "src/vendor/qrcodegen.c": "QR encoding: draw.c, test_draw.c",
+    "src/vendor/qrcodegen.h": "QR encoding: draw.c, test_draw.c",
+    "LICENSES/qrcodegen.txt": "package.py, THIRD_PARTY_NOTICES.md",
     "src/media/feeder.c": "hotaru_queue.c, compat/SDL.h, test_hotaru_queue.c",
     "src/media/feeder.h": "hotaru_queue.c, test_hotaru_queue.c",
     "chiaki-ng": "deps.sh, remote.c, test_remote.c, test_pad.c, THIRD_PARTY_NOTICES.md",

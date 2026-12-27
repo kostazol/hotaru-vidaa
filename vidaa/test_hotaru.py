@@ -17,7 +17,8 @@ class AdapterTests(unittest.TestCase):
                 continue
             for name in includes.findall(path.read_text(encoding="utf-8")):
                 if "src/" in name:
-                    self.assertEqual((path.name, name), ("hotaru_queue.c", "../src/media/feeder.h"))
+                    self.assertIn((path.name, name), {("hotaru_queue.c", "../src/media/feeder.h"),
+                                                     ("draw.c", "../src/vendor/qrcodegen.h")})
                 if "chiaki/" in name:
                     self.assertEqual(path.name, "remote.c")
                 self.assertNotEqual(Path(name).name, "SDL.h", path.name)
@@ -50,8 +51,9 @@ class HotaruTests(unittest.TestCase):
         self.feeder.parent.mkdir(parents=True)
         for name in hotaru.DIRECT:
             if name != "chiaki-ng":
+                (self.root / name).parent.mkdir(parents=True, exist_ok=True)
                 (self.root / name).write_bytes(b"fixture\n")
-        self.git("add", "src", "LICENSE")
+        self.git("add", "src", "LICENSE", "LICENSES")
         self.base = commit(self.root, "base")
         self.data = {"reviewed": self.base, "inputs": {
             name: self.git("rev-parse", ":" + name).decode().strip() for name in hotaru.DIRECT
@@ -90,8 +92,7 @@ class HotaruTests(unittest.TestCase):
 
     def test_report_tracks_deletions_new_modules_and_deferred_updates(self):
         self.feeder.rename(self.root / "src/new queue.c")
-        (self.root / "src/chiaki").mkdir()
-        (self.root / "src/chiaki/session_real.c").write_bytes(b"new")
+        (self.root / "src/chiaki/session.c").write_bytes(b"new")
         self.git("add", "-A", "src")
         self.pin("3" * 40)
         tip = commit(self.root, "upstream update", "-p", self.base)
