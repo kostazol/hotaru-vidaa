@@ -155,42 +155,54 @@ static void home(const Model *m, bool english) {
         button(82, 275+i*(h+(paired ? 9 : 14)), 480, h, i == m->focus, label);
     }
     char mode[100];
-    snprintf(mode, sizeof mode, "%s  /  %up%u  /  %u Mbps",
-        m->video.attempted ? (m->video.software ? "CPU" : "MI") : TR("Профиль", "Profile"),
-        m->video.attempted && m->video.height ? m->video.height : quality_height(m->settings.quality),
-        m->video.attempted && m->video.fps ? m->video.fps : quality_fps(m->settings.quality),
-        m->video.attempted && m->video.mbps ? m->video.mbps : quality_mbps(m->settings.quality));
+    VideoQuality q = m->settings.quality;
+    snprintf(mode, sizeof mode, TR("Профиль  /  %s  /  %up%u  /  %u Мбит/с", "Profile  /  %s  /  %up%u  /  %u Mbps"),
+             quality_codec_name(q.codec), quality_height(q), quality_fps(q), quality_mbps(q));
     text(647, 562, 540, BODY, MUTED, mode, true);
-    if (m->storage_code) {
+    if (!strcmp(m->video.failure, "HEVC needs MI")) {
+        text(647, 597, 540, BODY, AMBER, TR("Декодер HEVC недоступен. Выберите H.264.",
+                                        "HEVC decoder unavailable. Select H.264."), true);
+    } else if (m->storage_code) {
         snprintf(summary, sizeof summary, TR("Ошибка хранения %d", "Storage error %d"), m->storage_code);
         text(647, 597, 540, BODY, AMBER, summary, true);
     } else if (*m->video.failure || *m->video.hardware) {
         const char *why = *m->video.failure ? m->video.failure : m->video.hardware;
         text(647, 597, 540, BODY, AMBER, why, true);
+    } else if (m->video.attempted && m->video.height && m->video.fps) {
+        const VideoStatus *v = &m->video;
+        snprintf(mode, sizeof mode, TR("Сеанс  /  %s  /  %s  /  %up%u  /  %u Мбит/с",
+                                      "Session  /  %s  /  %s  /  %up%u  /  %u Mbps"),
+                 v->software ? "CPU" : "MI", video_stream_name(v->stream), v->height, v->fps, v->mbps);
+        text(647, 597, 540, BODY, MUTED, mode, true);
     }
 }
 
 static void quality_screen(const Model *m, bool english) {
     VideoQuality q = m->draft_quality;
     const char *labels[] = {TR("Разрешение", "Resolution"), TR("Частота кадров", "Frame rate"),
-                            TR("Битрейт", "Bitrate"), TR("Сглаживание", "Smooth playback")};
-    char values[4][48];
+                            TR("Битрейт", "Bitrate"), TR("Сглаживание", "Smooth playback"),
+                            TR("Кодек", "Codec")};
+    char values[5][48];
     snprintf(values[0], sizeof values[0], "%up", quality_height(q));
-    snprintf(values[1], sizeof values[1], "%u fps", quality_fps(q));
-    snprintf(values[2], sizeof values[2], "%u Mbps", quality_mbps(q));
-    if (quality_delay(q)) snprintf(values[3], sizeof values[3], "%u ms", quality_delay(q));
+    snprintf(values[1], sizeof values[1], TR("%u кадров/с", "%u fps"), quality_fps(q));
+    snprintf(values[2], sizeof values[2], TR("%u Мбит/с", "%u Mbps"), quality_mbps(q));
+    if (quality_delay(q)) snprintf(values[3], sizeof values[3], TR("%u мс", "%u ms"), quality_delay(q));
     else snprintf(values[3], sizeof values[3], "%s", TR("Выкл.", "Off"));
+    snprintf(values[4], sizeof values[4], "%s", quality_codec_name(q.codec));
     text(80, 175, 1120, TITLE, INK, TR("Качество игры", "Stream settings"), false);
-    for (int i=0; i<4; ++i) {
-        int y = 207 + i*77;
-        text(90, y+41, 490, LABEL, INK, labels[i], false);
+    for (int i=0; i<5; ++i) {
+        int y = 195 + i*64;
+        text(90, y+33, 490, LABEL, INK, labels[i], false);
         char choice[80];
         snprintf(choice, sizeof choice, "<   %.47s   >", values[i]);
-        button(615, y, 560, 62, m->focus == i, choice);
+        button(615, y, 560, 50, m->focus == i, choice);
     }
-    button(615, 523, 560, 64, m->focus == 4, TR("Сохранить", "Save"));
-    text(90, 548, 510, BODY, MUTED, TR("Сглаживание добавляет задержку.", "Smoothing adds input latency."), false);
-    text(90, 577, 510, BODY, MUTED, TR("Выбирайте для своей сети.", "Choose for your network."), false);
+    button(615, 530, 560, 60, m->focus == 5, TR("Сохранить", "Save"));
+    text(90, 538, 510, BODY, MUTED, TR("Сглаживание добавляет задержку.", "Smoothing adds input latency."), false);
+    text(90, 567, 510, BODY, q.codec != STREAM_AVC ? AMBER : MUTED,
+         TR("Для H.265 (HEVC) нужен декодер MI.", "H.265 (HEVC) requires the MI decoder."), false);
+    text(90, 596, 510, BODY, q.codec == STREAM_HDR ? AMBER : MUTED,
+         TR("Поддержка HDR зависит от телевизора.", "HDR support depends on your TV."), false);
 }
 
 static void form(const Model *m, bool english) {
@@ -308,16 +320,16 @@ static bool qr_image(const char *url) {
 
 static void diagnostics(const Model *m, bool english) {
     bool github = m->focus != 0;
-    text(80, 177, 635, TITLE, INK, github ? TR("Черновик GitHub Issue", "GitHub issue draft") :
+    text(80, 163, 635, TITLE, INK, github ? TR("Черновик GitHub Issue", "GitHub issue draft") :
          TR("Диагностика", "Diagnostics"), false);
     const char *p = m->report;
-    for (int i = 0; i < 11 && *p; ++i) {
+    for (int i = 0; i < 12 && *p; ++i) {
         char line[80];
         size_t n = strcspn(p, "\n");
         if (n >= sizeof line) break;
         memcpy(line, p, n);
         line[n] = 0;
-        text(80, 210 + 24*i, 640, BODY, i < 6 ? FOCUS : INK, line, false);
+        text(80, 198 + 23*i, 640, BODY, i < 7 ? FOCUS : INK, line, false);
         p += n;
         if (*p) ++p;
     }
@@ -423,6 +435,8 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     box(80, 629, 1120, 2, 0, TILE);
     text(80, 673, 1120, BODY, MUTED, m->page == HOME ?
         TR("Стрелки   Выбор         OK   Открыть         Назад   Выход", "Arrows   Navigate         OK   Select         Back   Exit") :
+        m->page == QUALITY ? TR("Вверх / вниз   Выбор        Влево / вправо   Изменить        Назад   Отмена",
+                                "Up / down   Navigate        Left / right   Change        Back   Cancel") :
         entry ? TR("Стрелки   Выбор        OK   Ввод        AB / ab   Регистр        <   Стереть        Назад   Вернуться",
                    "Arrows   Navigate        OK   Enter        AB / ab   Case        <   Delete        Back   Return") :
         m->page == DIAGNOSTICS ? (m->logging == LOG_ACTIVE || m->logging == LOG_CONNECTING ?

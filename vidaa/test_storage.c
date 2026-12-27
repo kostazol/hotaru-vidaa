@@ -48,11 +48,79 @@ static void remove_profile(const char *path) {
     assert(d >= 0 && !unlinkat(d, RECORD, 0) && !close(d) && !rmdir(path));
 }
 
+static void put_bytes(int d, const unsigned char *data, size_t size) {
+    int fd = openat(d, RECORD, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    assert(fd >= 0 && write(fd, data, size) == (ssize_t)size && !close(fd));
+}
+
+static void formats(const char *path) {
+    /* Literal wire offsets ensure that changes to C structs cannot move old fields. */
+    assert(!mkdir(path, 0700));
+    int d = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    assert(d >= 0);
+    unsigned char data[89] = "HT01\1\1";
+    memcpy(data + 6, &fixture.pair, 62);
+    Profile p;
+    put_bytes(d, data, 68);
+    assert(vidaa_load(&p) && p.english && p.paired && !memcmp(&p.pair, &fixture.pair, 62));
+    assert(!p.log_ip[0] && p.quality.codec == STREAM_AVC && quality_mbps(p.quality) == 10);
+    const unsigned rates[] = {10,15,20,2,4,6,8,12,25,30,40,50};
+    const char address[16] = "192.168.123.123";
+    memcpy(data, "HT02", 4);
+    data[68] = 1;
+    data[69] = 1;
+    data[71] = 2;
+    memcpy(data + 72, address, sizeof address);
+    for (unsigned i = 0; i < 7; ++i) {
+        data[70] = i;
+        put_bytes(d, data, 88);
+        assert(vidaa_load(&p) && p.english && p.paired && !memcmp(&p.pair, &fixture.pair, 62));
+        assert(quality_height(p.quality) == 1080 && quality_fps(p.quality) == 30);
+        assert(quality_delay(p.quality) == 0 && quality_mbps(p.quality) == rates[i]);
+        assert(p.quality.codec == STREAM_AVC && !strcmp(p.log_ip, address));
+        assert(vidaa_save(&p));
+        int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
+        unsigned char encoded[90];
+        assert(fd >= 0 && read(fd, encoded, sizeof encoded) == 89 && !close(fd));
+        assert(!memcmp(encoded, "HT03", 4) && !memcmp(encoded + 4, data + 4, 68));
+        assert(encoded[72] == STREAM_AVC && !memcmp(encoded + 73, address, sizeof address));
+    }
+    data[70] = 7; /* An index added in HT03 must not validate a corrupt HT02. */
+    put_bytes(d, data, 88);
+    assert(!vidaa_load(&p) && !p.paired && vidaa_storage_error() == EBADMSG);
+    memcpy(data, "HT03", 4);
+    put_bytes(d, data, 88);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    memcpy(data + 73, address, sizeof address);
+    data[72] = STREAM_HDR + 1;
+    put_bytes(d, data, sizeof data);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    data[72] = STREAM_HEVC;
+    put_bytes(d, data, sizeof data);
+    assert(vidaa_load(&p) && p.quality.codec == STREAM_HEVC && quality_mbps(p.quality) == 12);
+    for (unsigned i = 7; i < sizeof rates / sizeof rates[0]; ++i) {
+        p.quality.bitrate = i;
+        p.quality.codec = STREAM_HDR;
+        assert(vidaa_save(&p) && vidaa_load(&p));
+        assert(quality_mbps(p.quality) == rates[i] && p.quality.codec == STREAM_HDR);
+        assert(!strcmp(p.log_ip, address) && p.english && p.paired && !memcmp(&p.pair, &fixture.pair, 62));
+    }
+    p.quality.codec = STREAM_HDR + 1;
+    assert(!vidaa_save(&p) && vidaa_storage_error() == EINVAL);
+    assert(vidaa_load(&p) && p.quality.codec == STREAM_HDR && !strcmp(p.log_ip, address));
+    p = fixture;
+    p.quality.codec = STREAM_HEVC;
+    assert(vidaa_save(&p) && vidaa_load(&p) && p.quality.codec == STREAM_HEVC && !p.log_ip[0]);
+    assert(!close(d));
+    remove_profile(path);
+}
+
 int main(void) {
     char tmp[] = "/tmp/hotaru-storage-XXXXXX";
     assert(mkdtemp(tmp) && !unsetenv("HOTARU_DATA_DIR"));
     snprintf(external, sizeof external, "%s/%s-data", tmp, VIDAA_PACKAGE);
     snprintf(local, sizeof local, "%s/data", tmp);
+    formats(external);
     Profile empty = {.english = true}, current;
     launch(false, &fixture);
     launch(true, NULL);
@@ -118,6 +186,6 @@ int main(void) {
     assert(!chmod(custom, 0700) && vidaa_load(&current) && current.paired && !vidaa_storage_error());
     remove_profile(custom);
     assert(!rmdir(tmp));
-    puts("PASS: private pairing across processes, fallback, forget, permissions and symlinks");
+    puts("PASS: HT01/02/03 profiles, codecs, pairing across processes, fallback, forget and permissions");
     return 0;
 }

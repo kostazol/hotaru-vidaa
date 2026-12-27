@@ -1,4 +1,4 @@
-/* vidaa/media.c - MediaTek live H.264 video plane and nonblocking ALSA audio. */
+/* vidaa/media.c - MediaTek live AVC/HEVC video plane and nonblocking ALSA audio. */
 #include "media.h"
 
 #include <dlfcn.h>
@@ -51,6 +51,7 @@ _Static_assert(sizeof(packet_t) == 32 && sizeof(subscription_t) == 24, "unexpect
 
 enum {
     MI_H264 = 2,
+    MI_H265 = 12,
     MI_FORMAT = 0x1014,
     MI_VIDEO_ONLY = 0x1013,
     MI_LIVE = 0x1022,
@@ -273,7 +274,7 @@ static void fit_display(void) {
     if (accepted(g_mi.position(display, &screen))) g_mi.apply(display);
 }
 
-static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned fps) {
+static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned fps, bool hevc) {
     const struct {
         const char *name;
         uint32_t type;
@@ -304,7 +305,7 @@ static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned
     }
 
     _Alignas(8) const video_format_t format = {
-        .codec = MI_H264,
+        .codec = hevc ? MI_H265 : MI_H264,
         .width = width,
         .height = height,
         .rate_millihz = fps * 1000,
@@ -329,7 +330,7 @@ static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned
     return healthy();
 }
 
-bool media_open(unsigned width, unsigned height, unsigned fps) {
+bool media_open(unsigned width, unsigned height, unsigned fps, bool hevc) {
     if (g_session.initialized || g_session.pcm) return false;
     atomic_store(&g_shown, 0);
     g_busy = false;
@@ -344,7 +345,7 @@ bool media_open(unsigned width, unsigned height, unsigned fps) {
     rc = g_mi.init(NULL);
     if (!accepted(rc)) return problem_code("MM_Init", rc);
     g_session.initialized = true;
-    if (!start_video(use_aout, width, height, fps)) {
+    if (!start_video(use_aout, width, height, fps, hevc)) {
         media_close();
         return false;
     }

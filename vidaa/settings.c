@@ -109,16 +109,36 @@ typedef struct {
 } Record;
 typedef struct {
     Record base;
-    VideoQuality quality;
+    uint8_t resolution, fps, bitrate, smoothing;
     char log_ip[16];
 } Record2;
-_Static_assert(sizeof(Record2) == sizeof(Record) + 20, "settings record size");
+typedef struct {
+    Record base;
+    VideoQuality quality;
+    char log_ip[16];
+} Record3;
+_Static_assert(sizeof(Record) == 68 && sizeof(Record2) == 88, "legacy settings record sizes");
+_Static_assert(sizeof(Record3) == 89 && offsetof(VideoQuality, codec) == 4, "HT03 layout");
+
+/* HT02 placed the IP immediately after smoothing. Decode the old record
+ * explicitly so the first digit of the IP can never be taken as a codec. */
+static bool decode_record(Record3 *full, size_t size) {
+    if (size == sizeof(Record)) return !memcmp(full->base.magic, "HT01", 4);
+    if (size == sizeof(Record2)) {
+        Record2 old;
+        memcpy(&old, full, sizeof old);
+        if (memcmp(old.base.magic, "HT02", 4) || old.bitrate >= 7) return false;
+        full->quality = (VideoQuality){old.resolution, old.fps, old.bitrate, old.smoothing, STREAM_AVC};
+        memcpy(full->log_ip, old.log_ip, sizeof old.log_ip);
+    } else if (size != sizeof *full || memcmp(full->base.magic, "HT03", 4)) return false;
+    return quality_valid(full->quality) && !full->log_ip[15] &&
+           (!full->log_ip[0] || vidaa_private(full->log_ip));
+}
 
 static bool read_record(int d, Profile *p) {
     int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT;
-    Record2 full = {0};
-    Record *record = &full.base;
+    Record3 full = {0};
     struct stat s;
     bool ok = !fstat(fd, &s);
     if (ok && (!S_ISREG(s.st_mode) || s.st_uid != geteuid() ||
@@ -126,7 +146,10 @@ static bool read_record(int d, Profile *p) {
         errno = EACCES;
         ok = false;
     }
-    if (ok && s.st_size != sizeof *record && s.st_size != sizeof full) { errno = EBADMSG; ok = false; }
+    if (ok && (s.st_size < (off_t)sizeof(Record) || s.st_size > (off_t)sizeof full)) {
+        errno = EBADMSG;
+        ok = false;
+    }
     if (ok) {
         ssize_t n = read(fd, &full, (size_t)s.st_size);
         ok = n == s.st_size;
@@ -134,11 +157,8 @@ static bool read_record(int d, Profile *p) {
     }
     close_preserving_errno(fd);
     if (!ok) return false;
-    Record r = *record;
-    bool legacy = s.st_size == sizeof r && !memcmp(r.magic, "HT01", 4);
-    bool current = s.st_size == sizeof full && !memcmp(r.magic, "HT02", 4) && quality_valid(full.quality) &&
-                   !full.log_ip[15] && (!full.log_ip[0] || vidaa_private(full.log_ip));
-    if ((!legacy && !current) || r.english > 1 || r.paired > 1 ||
+    Record r = full.base;
+    if (!decode_record(&full, (size_t)s.st_size) || r.english > 1 || r.paired > 1 ||
         (r.paired && (r.pair.ip[15] || !vidaa_private(r.pair.ip) ||
                       !memcmp(r.pair.mac, (uint8_t[6]){0}, 6)))) {
         errno = EBADMSG;
@@ -157,12 +177,13 @@ static bool write_record(int d, const Profile *p) {
         errno = EINVAL;
         return false;
     }
-    Record2 r = {.base = {.magic = "HT01", .english = p->english, .paired = p->paired}, .quality = p->quality};
+    Record3 r = {.base = {.magic = "HT01", .english = p->english, .paired = p->paired}, .quality = p->quality};
     if (p->paired) r.base.pair = p->pair;
     memcpy(r.log_ip, p->log_ip, sizeof r.log_ip);
-    bool extended = p->quality.resolution || p->quality.fps || p->quality.bitrate || p->quality.smoothing || p->log_ip[0];
+    bool extended = p->quality.resolution || p->quality.fps || p->quality.bitrate ||
+                    p->quality.smoothing || p->quality.codec || p->log_ip[0];
     size_t size = extended ? sizeof r : sizeof r.base;
-    if (extended) memcpy(r.base.magic, "HT02", 4);
+    if (extended) memcpy(r.base.magic, "HT03", 4);
     char tmp[64];
     snprintf(tmp, sizeof tmp, ".hotaru-%ld-%u", (long)getpid(), vidaa_time());
     int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);

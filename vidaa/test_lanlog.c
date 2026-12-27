@@ -28,7 +28,8 @@ static long status;
 static CURLcode result;
 static unsigned pumps;
 static const char report[] = VIDAA_VERSION "  VIDAA\nStore 0  Paired 1  MI 720p60 10M 60ms\nMI OK  \n"
-                             "V 50  Err 0  PCM 2  Quit 0\nRX 50 L 0 R 0 Q 0/1\nG 20 P 2 S 50 Re 0 Grab 2/0\n\n\n\n\n3s  connected";
+                             "V 50  Err 0  PCM 2  Quit 0\nRX 50 L 0 R 0 Q 0/1\nG 20 P 2 S 50 Re 0 Grab 2/0\n"
+                             "C HDR/Main10 KB 1024 F 2 I 1\n\n\n\n\n3s  connected";
 
 static CURLMcode pump(CURLM *multi, int *running) {
     assert(multi && sender.multi == multi && sender.easy);

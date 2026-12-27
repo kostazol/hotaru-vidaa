@@ -10,12 +10,14 @@
 #include <stdatomic.h>
 
 static bool fail_start, expect_cpu, low_profile;
+static ChiakiCodec expected_codec = CHIAKI_CODEC_H264;
 static ChiakiErrorCode fake_start(ChiakiSession *s) {
-    assert(s->connect_info.ps5 && s->connect_info.video_profile.codec == CHIAKI_CODEC_H264);
-    assert(s->connect_info.video_profile.width == (low_profile ? 640 : expect_cpu ? 960 : 1280));
-    assert(s->connect_info.video_profile.height == (low_profile ? 360 : expect_cpu ? 540 : 720));
+    bool hevc = expected_codec != CHIAKI_CODEC_H264;
+    assert(s->connect_info.ps5 && s->connect_info.video_profile.codec == expected_codec);
+    assert(s->connect_info.video_profile.width == (hevc ? 1920 : low_profile ? 640 : expect_cpu ? 960 : 1280));
+    assert(s->connect_info.video_profile.height == (hevc ? 1080 : low_profile ? 360 : expect_cpu ? 540 : 720));
     assert(s->connect_info.video_profile.max_fps == (low_profile || expect_cpu ? 30 : 60));
-    assert(s->connect_info.video_profile.bitrate == (low_profile ? 2000 : expect_cpu ? 5000 : 10000));
+    assert(s->connect_info.video_profile.bitrate == (hevc ? 12000 : low_profile ? 2000 : expect_cpu ? 5000 : 10000));
     assert(s->video_sample_cb && s->audio_sink.frame_cb && s->event_cb);
     return fail_start ? CHIAKI_ERR_UNKNOWN : CHIAKI_ERR_SUCCESS;
 }
@@ -62,8 +64,10 @@ bool media_busy(void) { return !allow_media; }
 const char *media_error(void) { return allow_media ? "" : "MM_Open 9"; }
 bool media_open_audio(void) { assert(cpu_open && !opened); return opened = true; }
 unsigned media_shown(void) { return (unsigned)video_frames; }
-bool media_open(unsigned w, unsigned h, unsigned fps) {
-    assert(w == (low_profile ? 640u : 1280u) && h == (low_profile ? 360u : 720u) && fps == (low_profile ? 30u : 60u));
+bool media_open(unsigned w, unsigned h, unsigned fps, bool hevc) {
+    assert(hevc == (expected_codec != CHIAKI_CODEC_H264));
+    assert(w == (hevc ? 1920u : low_profile ? 640u : 1280u));
+    assert(h == (hevc ? 1080u : low_profile ? 360u : 720u) && fps == (low_profile ? 30u : 60u));
     assert(!opened);
     opened = allow_media;
     return opened;
@@ -74,7 +78,10 @@ void media_close(void) {
 }
 bool media_video(const uint8_t *buf, size_t n, uint32_t arrival) {
     (void)arrival;
-    assert(opened && n == 5 && buf[3] == 1 && buf[4] == 0x65);
+    assert(opened);
+    if (expected_codec == CHIAKI_CODEC_H264) assert(n == 5 && buf[3] == 1 && buf[4] == 0x65);
+    else if (n == 14) assert(buf[3] == 0x40 && buf[10] == 0x42 && buf[13] == (expected_codec == CHIAKI_CODEC_H265_HDR ? 2 : 1));
+    else assert(n == 1010 && buf[4] == 0x26 && buf[5] == 1);
     atomic_fetch_add(&video_frames, 1);
     return true;
 }
@@ -103,6 +110,38 @@ static void send_media(void) {
     unit[4] = 0;
     for (int i = 0; i < 500 && (!audio_frames || !video_frames); ++i) usleep(10000);
     assert(audio_frames == 1 && video_frames == 1);
+}
+
+static void check_hevc(Pair *p, bool hdr) {
+    VideoQuality quality = {.resolution=1, .bitrate=7, .codec=hdr ? STREAM_HDR : STREAM_HEVC};
+    expected_codec = hdr ? CHIAKI_CODEC_H265_HDR : CHIAKI_CODEC_H265;
+    allow_media = false;
+    allow_cpu = true;
+    assert(remote_connect(p, quality) == VIDEO_FAIL && !cpu_open && !opened);
+    assert(!remote_video_status().software && !strcmp(remote_video_status().failure, "HEVC needs MI"));
+    allow_media = true;
+    video_frames = 0;
+    assert(remote_connect(p, quality) == WAIT && opened);
+    uint8_t header[] = {0,0,1,0x40,1,0x0c,0,0,0,1,0x42,1,1,hdr ? 2 : 1};
+    uint8_t picture[1010] = {0,0,0,1,0x26,1,0x80};
+    assert(!has_picture(picture, 5, true, NULL));
+    assert(has_picture((uint8_t[]){0,0,1,2,1}, 5, true, NULL));
+    assert(!has_picture((uint8_t[]){0,0,1,0x44,1}, 5, true, NULL));
+    assert(g_session.video_sample_cb(header, sizeof header, 0, false, NULL));
+    assert(!remote_video_status().received);
+    assert(g_session.video_sample_cb(picture, sizeof picture, 2, true, NULL));
+    ChiakiEvent e = {.type=CHIAKI_EVENT_VIDEO_FEC_FAILURE, .video_fec_failure.idr_request_sent=true};
+    g_session.event_cb(&e, NULL);
+    for (int i = 0; i < 500 && video_frames < 2; ++i) usleep(10000);
+    VideoStatus status = remote_video_status();
+    assert(video_frames == 2 && status.received == 1 && status.lost == 2 && status.repaired == 1);
+    assert(status.kib == 1 && status.fec_failures == 1 && status.idr_pending == 1);
+    assert(status.codec == quality.codec && status.stream == (hdr ? VIDEO_MAIN10 : VIDEO_HEVC));
+    uint8_t avc[] = {0,0,1,0x67,0x64};
+    assert(!g_session.video_sample_cb(avc, sizeof avc, 0, false, NULL));
+    assert(remote_poll(p) == VIDEO_FAIL && !strcmp(remote_video_status().failure, "codec mismatch"));
+    remote_stop();
+    assert(!opened && !cpu_open && !g_queue && remote_video_status().stream == VIDEO_AVC);
 }
 
 int main(void) {
@@ -164,6 +203,10 @@ int main(void) {
     VideoStatus low = remote_video_status();
     assert(low.height == 360 && low.fps == 30 && low.mbps == 2 && low.delay == 0 && !low.software);
     remote_stop();
+    low_profile = false;
+    check_hevc(&p, false);
+    check_hevc(&p, true);
+    assert(remote_connect(&p, (VideoQuality){.codec=STREAM_CODEC_COUNT}) == IO_ERROR);
     puts("PASS: real libchiaki session init, Opus round-trip and threaded queues with synthetic console and output");
     return 0;
 }

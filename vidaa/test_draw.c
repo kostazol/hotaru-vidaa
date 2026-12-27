@@ -86,6 +86,37 @@ static void account_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     m->uppercase = false;
 }
 
+static void quality_screens(Model *m, uint32_t *pixels, int w, int h, bool save) {
+    bool en = m->settings.english;
+    m->notice = HINT;
+    m->draft_quality = (VideoQuality){.resolution=1, .smoothing=1, .bitrate=11};
+    for (unsigned codec = STREAM_AVC; codec < STREAM_CODEC_COUNT; ++codec) {
+        m->page = QUALITY;
+        m->draft_quality.codec = codec;
+        for (int i = 0; i <= 5; ++i) {
+            m->focus = i;
+            vidaa_draw(m, pixels, w, h);
+            int y = i == 5 ? 542 : 207 + 64*i;
+            assert(pixels[(y*w/1280)*w + 633*w/1280] == 0xff81f5ce);
+            if (save && codec == STREAM_HDR && i == 4)
+                dump(en ? "quality-en" : "quality-ru", pixels, w, h);
+        }
+        m->page = HOME;
+        m->settings.quality = m->draft_quality;
+        m->video = (VideoStatus){0};
+        vidaa_draw(m, pixels, w, h);
+        m->video = (VideoStatus){.attempted=true, .codec=codec, .height=1080, .fps=60, .mbps=50,
+            .stream=codec == STREAM_AVC ? VIDEO_AVC : codec == STREAM_HEVC ? VIDEO_HEVC : VIDEO_MAIN10};
+        vidaa_draw(m, pixels, w, h);
+        if (codec == STREAM_HDR) {
+            m->notice = NO_DECODER;
+            strcpy(m->video.failure, "HEVC needs MI");
+            vidaa_draw(m, pixels, w, h);
+            if (save) dump(en ? "hevc-error-en" : "hevc-error-ru", pixels, w, h);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     (void)argv;
     for (int w = 1280; w <= 1920; w += 640) {
@@ -142,23 +173,30 @@ int main(int argc, char **argv) {
             diagnostic_record(&m, "user exit");
             for (int j = 0; j < 2; ++j) {
                 m.focus = j;
+                if (j) m.video = (VideoStatus){.attempted=true, .height=1080, .fps=60, .mbps=50,
+                    .codec=STREAM_HDR, .stream=VIDEO_MAIN10, .kib=123456, .fec_failures=34, .idr_pending=21};
                 diagnostic_report(&m);
                 assert(*m.qr_url && !strstr(m.qr_url, m.settings.pair.ip));
+                unsigned lines = 1;
+                for (const char *p = m.report; *p; ++p) if (*p == '\n') ++lines;
+                assert(lines == 12 && strstr(m.report, "\nC ") && strstr(m.report, "user exit"));
+                if (j) assert(strstr(m.report, "\nC HDR/Main10 KB 123456 F 34 I 21\n"));
                 vidaa_draw(&m, pixels, w, h);
                 check_qr(m.qr_url, pixels, w);
+                bool last_event = false;
+                for (int y = 438*w/1280; y < 456*w/1280; ++y)
+                    for (int x = 80*w/1280; x < 640*w/1280; ++x)
+                        if (pixels[y*w+x] != 0xff0b172b) last_event = true;
+                assert(last_event);
                 if (argc > 1) dump(j ? (en ? "issue-en" : "issue-ru") :
                                    (en ? "log-en" : "log-ru"), pixels, w, h);
             }
             m.logging = LOG_ACTIVE;
             vidaa_draw(&m, pixels, w, h);
-            m.page = QUALITY;
-            m.draft_quality = (VideoQuality){.resolution=1,.fps=1,.bitrate=2,.smoothing=1};
-            for (int i=0; i<5; ++i) {
-                m.focus=i;
-                vidaa_draw(&m, pixels, w, h);
-            }
-            if (argc > 1) dump(en ? "quality-en" : "quality-ru", pixels, w, h);
+            quality_screens(&m, pixels, w, h, argc > 1);
             m.page = HOME;
+            m.notice = NO_STORE;
+            m.video = (VideoStatus){0};
             m.storage_code = 13;
             vidaa_draw(&m, pixels, w, h);
         }

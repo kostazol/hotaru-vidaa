@@ -289,21 +289,24 @@ void vidaa_key(Model *m, VidaaKey key) {
         }
     }
     else if (m->page == QUALITY) {
-        if (key == VIDAA_UP) m->focus = (m->focus + 4) % 5;
-        if (key == VIDAA_DOWN) m->focus = (m->focus + 1) % 5;
-        if (m->focus == 4 && key == VIDAA_OK) {
+        if (key == VIDAA_UP) m->focus = (m->focus + 5) % 6;
+        if (key == VIDAA_DOWN) m->focus = (m->focus + 1) % 6;
+        if (m->focus == 5 && key == VIDAA_OK) {
             m->settings.quality = m->draft_quality;
             m->video = (VideoStatus){0};
             bool saved = !m->storage_error && save_profile(m, &m->settings);
             page(m, HOME, saved ? HINT : NO_STORE);
             m->focus = m->settings.paired ? 5 : 3;
-        } else if (m->focus < 4 && (key == VIDAA_LEFT || key == VIDAA_RIGHT || key == VIDAA_OK)) {
-            uint8_t *fields[] = {&m->draft_quality.resolution, &m->draft_quality.fps,
-                                 &m->draft_quality.bitrate, &m->draft_quality.smoothing};
-            const unsigned counts[] = {4,2,7,3};
-            unsigned n = counts[m->focus];
-            uint8_t *value = fields[m->focus];
-            *value = (uint8_t)((*value + (key == VIDAA_LEFT ? n-1 : 1)) % n);
+        } else if (m->focus < 5 && (key == VIDAA_LEFT || key == VIDAA_RIGHT || key == VIDAA_OK)) {
+            VideoQuality *q = &m->draft_quality;
+            int step = key == VIDAA_LEFT ? -1 : 1;
+            switch (m->focus) {
+                case 0: q->resolution = (q->resolution + 4 + step) % 4; break;
+                case 1: q->fps ^= 1; break;
+                case 2: q->bitrate = quality_step_bitrate(q->bitrate, step); break;
+                case 3: q->smoothing = (q->smoothing + 3 + step) % 3; break;
+                case 4: q->codec = (q->codec + STREAM_CODEC_COUNT + step) % STREAM_CODEC_COUNT; break;
+            }
         }
     } else if (m->page == FORGET) {
         if (key != VIDAA_OK) {

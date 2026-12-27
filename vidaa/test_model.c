@@ -900,14 +900,59 @@ static void diagnostics_test(void) {
     assert(m.page == LOG_ADDRESS && m.focus == 12 && !strcmp(m.digits, HOST));
     vidaa_key(&m, VIDAA_BACK);
     vidaa_key(&m, VIDAA_BACK);
+}
+
+static void quality_test(void) {
+    Model m = {0};
+    Profile remembered;
+    assert(vidaa_load(&m.settings) && !strcmp(m.settings.log_ip, HOST));
     choose(&m, 3);
-    assert(m.page == QUALITY);
+    assert(m.page == QUALITY && !m.focus && m.draft_quality.codec == STREAM_AVC);
+    vidaa_key(&m, VIDAA_UP);
+    assert(m.focus == 5);
+    vidaa_key(&m, VIDAA_LEFT);
+    assert(m.focus == 5 && m.draft_quality.codec == STREAM_AVC);
+    vidaa_key(&m, VIDAA_UP);
+    assert(m.focus == 4);
+    vidaa_key(&m, VIDAA_LEFT);
+    assert(m.draft_quality.codec == STREAM_HDR && m.settings.quality.codec == STREAM_AVC);
+    vidaa_key(&m, VIDAA_BACK);
+    assert(m.page == HOME && m.focus == 3 && m.settings.quality.codec == STREAM_AVC);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == QUALITY && m.draft_quality.codec == STREAM_AVC);
+    vidaa_key(&m, VIDAA_UP);
+    vidaa_key(&m, VIDAA_DOWN);
+    assert(!m.focus);
     vidaa_key(&m, VIDAA_RIGHT);
     vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_RIGHT);
-    for(int i=0;i<3;i++) vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_DOWN);
+    assert(m.focus == 2 && quality_mbps(m.draft_quality) == 10);
+    const unsigned rates[] = {12, 15, 20, 25, 30, 40, 50, 2, 4, 6, 8, 10};
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
+        vidaa_key(&m, VIDAA_RIGHT);
+        assert(quality_valid(m.draft_quality) && quality_mbps(m.draft_quality) == rates[i]);
+    }
+    for (int i = 0; i < 5; ++i) vidaa_key(&m, VIDAA_LEFT);
+    assert(quality_mbps(m.draft_quality) == 50);
+    vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_OK);
-    assert(vidaa_load(&remembered) && quality_height(remembered.quality)==1080 && quality_fps(remembered.quality)==30 && !strcmp(remembered.log_ip, HOST));
+    assert(quality_delay(m.draft_quality) == 120);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == QUALITY && m.focus == 4 && m.draft_quality.codec == STREAM_HEVC);
+    vidaa_key(&m, VIDAA_RIGHT);
+    assert(m.draft_quality.codec == STREAM_HDR);
+    vidaa_key(&m, VIDAA_RIGHT);
+    assert(m.draft_quality.codec == STREAM_AVC);
+    vidaa_key(&m, VIDAA_LEFT);
+    vidaa_key(&m, VIDAA_DOWN);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == HOME && m.focus == 3 && m.notice == HINT);
+    assert(vidaa_load(&remembered) && quality_height(remembered.quality) == 1080 &&
+           quality_fps(remembered.quality) == 30 && quality_mbps(remembered.quality) == 50 &&
+           quality_delay(remembered.quality) == 120 && remembered.quality.codec == STREAM_HDR &&
+           !strcmp(remembered.log_ip, HOST));
     assert(vidaa_save(&(Profile){0}));
 }
 
@@ -925,6 +970,7 @@ int main(void) {
     discovery_test();
     manual_search_test();
     diagnostics_test();
+    quality_test();
     model_test();
     storage_test(tmp);
     assert(!rmdir(tmp) && !unsetenv(STORAGE));

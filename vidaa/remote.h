@@ -13,10 +13,18 @@ typedef enum {
     BAD_LOGIN_PIN, REQUEST_FAILED
 } Result;
 
+enum { VIDEO_UNKNOWN, VIDEO_AVC, VIDEO_HEVC, VIDEO_MAIN10 };
+static inline const char *video_stream_name(unsigned stream) {
+    static const char *const names[] = {"Wait", "AVC", "HEVC", "Main10"};
+    return stream <= VIDEO_MAIN10 ? names[stream] : "Wait";
+}
+
 typedef struct {
     bool attempted, software, busy;
     uint32_t samples, errors, audio;
     unsigned height, fps, mbps, delay;
+    unsigned codec, stream;
+    uint32_t kib, fec_failures, idr_pending;
     uint32_t received, lost, repaired, queue_drops, queue_peak, gap_ms, push_ms, shown, paced_restarts;
     int quit;
     char hardware[27], failure[20];

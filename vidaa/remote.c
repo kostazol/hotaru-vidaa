@@ -34,6 +34,9 @@ static VideoQuality g_requested_quality;
 static atomic_uint g_samples, g_errors, g_audio;
 static atomic_int g_quit;
 static atomic_uint g_received, g_lost, g_repaired, g_gap, g_push_ms, g_restarts;
+static atomic_uint g_stream, g_kib, g_fec, g_idr;
+static atomic_bool g_mismatch;
+static unsigned g_partial_kib;
 static uint32_t g_last_rx, g_pace_start;
 static bool g_had_rx, g_pace_started;
 static pacer_t g_pacer;
@@ -48,6 +51,10 @@ static void video_stats(VideoStatus *status) {
     status->audio = atomic_load(&g_audio);
     status->quit = atomic_load(&g_quit);
     status->received = atomic_load(&g_received);
+    status->stream = atomic_load(&g_stream);
+    status->kib = atomic_load(&g_kib);
+    status->fec_failures = atomic_load(&g_fec);
+    status->idr_pending = atomic_load(&g_idr);
     status->lost = atomic_load(&g_lost);
     status->repaired = atomic_load(&g_repaired);
     status->gap_ms = atomic_load(&g_gap);
@@ -102,6 +109,11 @@ bool remote_wake(const Pair *p) {
 
 static void event(ChiakiEvent *e, void *unused) {
     (void)unused;
+    if (e->type == CHIAKI_EVENT_VIDEO_FEC_FAILURE) {
+        ++g_fec;
+        /* libchiaki also sets this flag when already waiting for an IDR. */
+        if (e->video_fec_failure.idr_request_sent) ++g_idr;
+    }
     if (e->type == CHIAKI_EVENT_QUIT) {
         atomic_store(&g_quit, (int)e->quit.reason);
         /* Hotaru f8db54b. UNKNOWN covers both a timeout and an unmapped refusal from the console. */
@@ -133,11 +145,23 @@ static void play_audio(VidaaAudioType type, uint8_t *bytes, size_t len) {
     } else g_sink.frame_cb(bytes, len, g_sink.user);
 }
 
-static bool has_picture(const uint8_t *bytes, size_t len) {
-    for (size_t i = 0; i + 3 < len; ++i) {
-        if (bytes[i] || bytes[i+1] || bytes[i+2] != 1) continue;
-        unsigned kind = bytes[i+3] & 31;
-        if (kind >= 1 && kind <= 5) return true;
+/* libchiaki sends parameter sets separately on each profile change. Inspect
+ * layer zero Annex B headers without modifying the data passed to MI. Main 10
+ * is an SPS profile, not proof that the panel switched to HDR. */
+static bool has_picture(const uint8_t *bytes, size_t len, bool hevc, unsigned *stream) {
+    for (size_t i = 3; i < len; ++i) {
+        if (bytes[i-3] || bytes[i-2] || bytes[i-1] != 1 || (bytes[i] & 0x80)) continue;
+        unsigned nal = bytes[i];
+        bool hevc_header = len-i >= 2 && !(nal & 1) && (bytes[i+1] & 0xf8) == 0 && (bytes[i+1] & 7);
+        if (stream) {
+            if (nal == 0x67) *stream = VIDEO_AVC;
+            if (hevc_header && nal == 0x40) *stream = VIDEO_HEVC;
+            /* SPS starts with one byte before general_profile_space/tier/idc. */
+            if (hevc_header && nal == 0x42 && len-i >= 4)
+                *stream = (bytes[i+3] & 31) == 2 ? VIDEO_MAIN10 : VIDEO_HEVC;
+        }
+        if (hevc ? hevc_header && (nal >> 1) <= 31 : (nal & 31) >= 1 && (nal & 31) <= 5)
+            return true;
     }
     return false;
 }
@@ -161,7 +185,7 @@ static uint32_t pace(uint32_t arrival) {
 }
 
 static void play_video(const uint8_t *bytes, size_t len, uint32_t arrival) {
-    if (g_video.delay && has_picture(bytes, len)) arrival = pace(arrival);
+    if (g_video.delay && has_picture(bytes, len, g_video.codec != STREAM_AVC, NULL)) arrival = pace(arrival);
     uint32_t begin = vidaa_time();
     int result = g_video.software ? software_decode(bytes, len) :
                  media_video(bytes, len, arrival) ? 1 : -1;
@@ -186,7 +210,18 @@ static void audio_frame(uint8_t *buf, size_t len, void *user) {
 }
 static bool video_frame(uint8_t *buf, size_t len, int32_t lost, bool repaired, void *user) {
     (void)user;
-    if (has_picture(buf, len)) {
+    bool hevc = g_video.codec != STREAM_AVC;
+    unsigned stream = VIDEO_UNKNOWN;
+    bool picture = has_picture(buf, len, hevc, &stream);
+    if (stream) {
+        atomic_store(&g_stream, stream);
+        if (hevc != (stream != VIDEO_AVC)) atomic_store(&g_mismatch, true);
+    }
+    if (atomic_load(&g_mismatch)) return false;
+    g_partial_kib += len % 1024;
+    atomic_fetch_add(&g_kib, (unsigned)(len / 1024) + g_partial_kib / 1024);
+    g_partial_kib %= 1024;
+    if (picture) {
         uint32_t now = vidaa_time();
         if (g_had_rx) record_max(&g_gap, now - g_last_rx);
         g_had_rx = true;
@@ -212,7 +247,7 @@ static void release_media(void) {
     if (!g_video.software && *media_error()) {
         snprintf(g_video.hardware, sizeof g_video.hardware, "%.26s", media_error());
         /* Switch on the next explicit Play request, never reconnect silently. */
-        g_retry_software = true;
+        g_retry_software = g_video.codec == STREAM_AVC;
     }
 }
 
@@ -229,10 +264,11 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
         memcpy(g_video.hardware, reason, sizeof reason);
     } else {
         g_video = (VideoStatus){.attempted=true};
-        if (!media_open(height*16/9, height, fps)) {
+        if (!media_open(height*16/9, height, fps, quality.codec != STREAM_AVC)) {
             g_video.busy = media_busy();
             snprintf(g_video.hardware, sizeof g_video.hardware, "%.26s", media_error());
-            g_video.software = true;
+            if (quality.codec == STREAM_AVC) g_video.software = true;
+            else strcpy(g_video.failure, "HEVC needs MI");
         }
     }
     if (g_video.software) {
@@ -244,6 +280,8 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
     g_video.fps = fps;
     g_video.mbps = mbps;
     g_video.delay = quality_delay(quality);
+    g_video.codec = quality.codec;
+    if (*g_video.failure) return VIDEO_FAIL;
     if (g_video.software) {
         if (!software_open()) {
             strcpy(g_video.failure, "H.264 init");
@@ -255,6 +293,9 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
     g_samples = g_errors = g_audio = 0;
     atomic_store(&g_quit, 0);
     g_received = g_lost = g_repaired = g_gap = g_push_ms = g_restarts = 0;
+    g_stream = VIDEO_UNKNOWN;
+    g_partial_kib = g_kib = g_fec = g_idr = 0;
+    g_mismatch = false;
     g_had_rx = g_pace_started = false;
     pacer_reset(&g_pacer);
     g_drops = 0;
@@ -277,7 +318,8 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
         height == 720 ? CHIAKI_VIDEO_RESOLUTION_PRESET_720p : CHIAKI_VIDEO_RESOLUTION_PRESET_1080p;
     chiaki_connect_video_profile_preset(&info.video_profile, resolution,
         fps == 30 ? CHIAKI_VIDEO_FPS_PRESET_30 : CHIAKI_VIDEO_FPS_PRESET_60);
-    info.video_profile.codec = CHIAKI_CODEC_H264;
+    static const ChiakiCodec codecs[] = {CHIAKI_CODEC_H264, CHIAKI_CODEC_H265, CHIAKI_CODEC_H265_HDR};
+    info.video_profile.codec = codecs[quality.codec];
     info.video_profile.bitrate = mbps * 1000;
     if (chiaki_session_init(&g_session, &info, &g_log) != CHIAKI_ERR_SUCCESS) {
         strcpy(g_video.failure, "Session init");
@@ -300,6 +342,10 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
 
 Result remote_poll(Pair *target) {
     Result r = atomic_exchange(&g_result, WAIT);
+    if (g_active && atomic_load(&g_mismatch)) {
+        strcpy(g_video.failure, "codec mismatch");
+        return VIDEO_FAIL;
+    }
     if (r == PAIRED) *target = g_new;
     if (r == LIVE) {
         g_live = true;
