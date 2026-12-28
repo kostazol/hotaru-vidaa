@@ -12,18 +12,19 @@
       "tests": ["test_remote.c","test_model.c","test_storage.c"], "tv": "pending"
     },
     {
-      "id": "socket", "status": "adapted", "behavior": "Receive buffer comparison and per-socket drops",
-      "source": ["src/chiaki/session_real.c"], "adapters": ["stream_socket.h","remote.c"],
-      "tests": ["test_remote.c"], "tv": "pending"
+      "id": "socket", "status": "deferred", "behavior": "Core-managed receive buffer; per-socket drops and receive intervals unavailable",
+      "source": ["src/chiaki/session_real.c"], "adapters": ["core_bridge.cpp","remote.c"],
+      "tests": ["test_core_bridge.c","test_remote.c"], "tv": "pending",
+      "reason": "New core manages its socket; the old receive-buffer and raw packet instrumentation need a new upstream API."
     },
     {
       "id": "session", "status": "adapted", "behavior": "Attempt-local events, quit priority, stop and deferred cleanup",
-      "source": ["src/chiaki/session_real.c","src/app.c"], "adapters": ["session_events.h","remote.c"],
-      "tests": ["test_remote.c"], "tv": "pending"
+      "source": ["src/chiaki/session_real.c","src/app.c"], "adapters": ["session_events.h","remote.c","core_bridge.cpp"],
+      "tests": ["test_remote.c","test_core_bridge.c"], "tv": "pending"
     },
     {
       "id": "audio", "status": "adapted", "behavior": "Audio queue target and measured PCM delay",
-      "source": ["src/chiaki/session_real.c","src/media/ndl.c"], "adapters": ["remote.c","media.c","audio_clock.h"],
+      "source": ["src/chiaki/session_real.c","src/media/ndl.c"], "adapters": ["remote.c","media.c","audio_clock.h","core_bridge.cpp"],
       "tests": ["test_remote.c","test_media.c"], "tv": "pending"
     },
     {
@@ -38,7 +39,7 @@
     },
     {
       "id": "recovery", "status": "adapted", "behavior": "Retry rejected headers and request IDR after downstream loss",
-      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c"],
+      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","core_bridge.cpp"],
       "tests": ["test_remote.c"], "tv": "pending"
     },
     {
@@ -52,8 +53,8 @@
       "tests": ["test_draw.c","test_model.c","test_display.c"], "tv": "pending"
     },
     {
-      "id": "quality", "status": "adapted", "behavior": "Three LAN presets, independent codec and UDP settings",
-      "source": ["src/ui/home_settings.c","src/chiaki/session_real.c"], "adapters": ["quality.h","model.c"],
+      "id": "quality", "status": "adapted", "behavior": "Three LAN presets, independent codec and core-managed network buffer",
+      "source": ["src/ui/home_settings.c","src/chiaki/session_real.c"], "adapters": ["quality.h","model.c","core_bridge.cpp"],
       "tests": ["test_model.c","test_storage.c"], "tv": "pending"
     },
     {
@@ -63,13 +64,13 @@
     },
     {
       "id": "wake", "status": "adapted", "behavior": "Wake, recheck, connect and cancel with a deadline",
-      "source": ["src/app.c"], "adapters": ["model.c"],
-      "tests": ["test_model.c"], "tv": "pending"
+      "source": ["src/app.c"], "adapters": ["model.c","core_bridge.cpp"],
+      "tests": ["test_model.c","test_core_bridge.c"], "tv": "pending"
     },
     {
       "id": "reconnect", "status": "adapted", "behavior": "Bounded retry only for busy after intentional restart",
-      "source": ["src/app.c","src/chiaki/session_real.c"], "adapters": ["model.c","remote.c"],
-      "tests": ["test_model.c","test_remote.c"], "tv": "pending"
+      "source": ["src/app.c","src/chiaki/session_real.c"], "adapters": ["model.c","remote.c","core_bridge.cpp"],
+      "tests": ["test_model.c","test_remote.c","test_core_bridge.c"], "tv": "pending"
     },
     {
       "id": "controller", "status": "adapted", "behavior": "Neutral capture, linked devices and dropped evdev events",
@@ -78,7 +79,7 @@
     },
     {
       "id": "touch", "status": "adapted", "behavior": "Touch, sensor, battery and feedback capability detection",
-      "source": ["src/input/gamepad.c","src/chiaki/session_real.c"], "adapters": ["pad.c","remote.c"],
+      "source": ["src/input/gamepad.c","src/chiaki/session_real.c"], "adapters": ["pad.c","remote.c","core_bridge.cpp"],
       "tests": ["test_pad.c","test_remote.c"], "tv": "pending"
     },
     {
@@ -128,28 +129,24 @@
       "adapters": ["model.c","settings.c"], "tests": ["test_model.c","test_storage.c"], "tv": "pending"
     },
     {
-      "id": "cancel", "status": "adapted", "behavior": "Cancel probe and PIN waits, stop congestion control first, join away from UI",
-      "source": ["src/chiaki/session_real.c","chiaki-ng","src/app.c"],
-      "adapters": ["remote.c","main.c","patches/chiaki/08-cancel-senkusha.patch","patches/chiaki/03-stop-congestion-before-takion.patch","patches/chiaki/04-pin-lock-order.patch","patches/chiaki/02-first-ctrl-failure.patch"],
-      "tests": ["test_remote.c","patches/tests/test_session.c"], "tv": "pending"
+      "id": "cancel", "status": "adapted", "behavior": "Cancel pairing and session waits, join away from UI",
+      "source": ["src/chiaki/session_real.c","chiaki-ng","src/app.c"], "adapters": ["remote.c","main.c","core_bridge.cpp"],
+      "tests": ["test_remote.c","test_core_bridge.c"], "tv": "pending"
     },
     {
       "id": "prohibited", "status": "adapted", "behavior": "Keep the session live when display is temporarily prohibited by the console",
-      "source": ["src/chiaki/session_real.c","chiaki-ng"],
-      "adapters": ["remote.c","model.c","display.c","draw.c","patches/chiaki/01-optional-display-callback.patch"],
-      "tests": ["test_remote.c","test_model.c","test_draw.c","patches/tests/test_session.c"], "tv": "pending"
+      "source": ["src/chiaki/session_real.c","chiaki-ng"], "adapters": ["remote.c","model.c","display.c","draw.c","core_bridge.cpp"],
+      "tests": ["test_remote.c","test_model.c","test_draw.c"], "tv": "pending"
     },
     {
-      "id": "loss", "status": "adapted", "behavior": "Count failed video intervals once and handle packet sequence wrap",
-      "source": ["chiaki-ng","src/chiaki/session_real.c"],
-      "adapters": ["remote.c","patches/chiaki/05-packet-sequence-stats.patch","patches/chiaki/06-video-fec-loss-count.patch"],
-      "tests": ["test_remote.c","patches/tests/test_media.c"], "tv": "pending"
+      "id": "loss", "status": "adapted", "behavior": "Report core video gaps and keyframe requests",
+      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","core_bridge.cpp","patches/core/01-arm32-compat.patch"],
+      "tests": ["test_remote.c"], "tv": "pending"
     },
     {
-      "id": "redundancy", "status": "adapted", "behavior": "Use audio copies in the same datagram before concealment",
-      "source": ["chiaki-ng","src/chiaki/session_real.c"],
-      "adapters": ["remote.c","audio_clock.h","patches/chiaki/07-audio-redundancy-before-concealment.patch"],
-      "tests": ["test_remote.c","patches/tests/test_media.c"], "tv": "pending"
+      "id": "redundancy", "status": "adapted", "behavior": "Core receives audio and handles redundancy before delivery",
+      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","audio_clock.h","core_bridge.cpp"],
+      "tests": ["test_remote.c"], "tv": "pending"
     },
     {
       "id": "psn", "status": "adapted", "behavior": "Sony authorization code and account lookup without stored tokens",
@@ -163,7 +160,7 @@
     },
     {
       "id": "storage", "status": "adapted", "behavior": "Retry a failed write, protect corrupt data and read older formats",
-      "source": ["src/config/config.c","src/app.c"], "adapters": ["settings.c","model.c"],
+      "source": ["src/config/config.c","src/app.c"], "adapters": ["settings.c","model.c","core_bridge.cpp"],
       "tests": ["test_storage.c","test_model.c"], "tv": "pending"
     },
     {
@@ -172,14 +169,13 @@
       "tests": ["test_lifecycle.cpp","test_model.c","test_display.c","test_lanlog.c"], "tv": "pending"
     },
     {
-      "id": "telemetry", "status": "adapted", "behavior": "Packet, frame, output and controller windows and opt-in sanitized reports",
-      "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["diagnostics.c","lanlog.c","remote.c","media.c","patches/chiaki/09-av-observer.patch"],
+      "id": "telemetry", "status": "adapted", "behavior": "Core aggregate video, frame, output and controller windows, opt-in T4 reports",
+      "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["diagnostics.c","lanlog.c","remote.c","media.c","core_bridge.cpp"],
       "tests": ["test_lanlog.c","test_remote.c","test_media.c"], "tv": "pending"
     },
     {
       "id": "dualsense-output", "status": "adapted", "behavior": "Optional matched DualSense USB or Bluetooth trigger and waveform output",
-      "source": ["chiaki-ng","src/input/gamepad.c","src/chiaki/session_real.c"],
-      "adapters": ["dualsense.c","dualsense.h","pad.c","remote.c","main.c"],
+      "source": ["chiaki-ng","src/input/gamepad.c","src/chiaki/session_real.c"], "adapters": ["dualsense.c","dualsense.h","pad.c","remote.c","main.c","core_bridge.cpp"],
       "tests": ["test_dualsense.c","test_remote.c","test_pad.c"], "tv": "pending"
     },
     {

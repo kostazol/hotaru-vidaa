@@ -1409,7 +1409,7 @@ static void diagnostics_test(void) {
     assert(!strstr(m.report, "private") && !strstr(m.report, "987654321"));
     vidaa_key(&m, VIDAA_OK);
     assert(strstr(m.qr_url, "https://github.com/kostazol/hotaru-vidaa/issues/new?") == m.qr_url);
-    assert(strstr(m.qr_url, "&body=PS+Remote+Play%2F") && !strstr(m.qr_url, "private"));
+    assert(strstr(m.qr_url, "&body=PS+Remote+Play+Beta%2F") && !strstr(m.qr_url, "private"));
     vidaa_key(&m, VIDAA_0);
     assert(m.page == LOG_ADDRESS && !*m.qr_url);
     type(&m, "8.8.8.8");
@@ -1509,7 +1509,7 @@ static void quality_test(void) {
     vidaa_key(&m, VIDAA_DOWN);
     assert(m.focus == 5 && !m.draft_quality.stock_buffer);
     vidaa_key(&m, VIDAA_OK);
-    assert(m.draft_quality.stock_buffer && !m.preset);
+    assert(!m.draft_quality.stock_buffer && !m.preset);
     vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_OK);
@@ -1517,7 +1517,7 @@ static void quality_test(void) {
     assert(vidaa_load(&remembered) && quality_height(remembered.quality) == 1080 &&
            quality_fps(remembered.quality) == 30 && quality_mbps(remembered.quality) == 50 &&
            quality_delay(remembered.quality) == 120 && remembered.quality.codec == STREAM_HDR &&
-           remembered.quality.stock_buffer && !strcmp(remembered.log_ip, HOST));
+           !remembered.quality.stock_buffer && !strcmp(remembered.log_ip, HOST));
     assert(vidaa_save(&(Profile){0}));
 }
 

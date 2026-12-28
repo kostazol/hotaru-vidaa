@@ -39,13 +39,15 @@ python3 -B -m unittest discover -s vidaa -p 'test_*.py'
 source "$work/env.sh"
 qemu=("${QEMU_ARM:-qemu-arm}" -L "$SYSROOT/usr/arm-linux-gnueabihf")
 read -r -a libs < "$deps/link.txt"
-bash vidaa/patches/tests/build.sh "$work/src/chiaki-$(git rev-parse :chiaki-ng)" "$tests/chiaki-arm" \
-    "$CC" -isystem "$deps/include" "${libs[@]//@STAGING@/$deps}"
-"${qemu[@]}" "$tests/chiaki-arm"
+# The old library's patch regression suite belongs to the stable branch.
+# Exercise the actual new engine separately from the adapter's synthetic input.
+"$CC" -std=gnu11 "${common[@]}" vidaa/test_core_bridge.c -L"$out" -lhotaru-core \
+    -Wl,-rpath,"$PWD/$out" -o "$tests/core-arm"
+"${qemu[@]}" "$tests/core-arm"
 compile_queue_test "$CC" -arm
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" \
     vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c vidaa/dualsense.c src/media/pacer.c src/input/haptic.c "$tests/feeder-arm.o" \
-    -o "$tests/session-arm" "${libs[@]//@STAGING@/$deps}"
+    -o "$tests/session-arm" "$deps/lib/libopus.a" -lpthread -ldl -lm
 "$CC" -std=c11 "${common[@]}" -I"$out" vidaa/test_model.c vidaa/model.c vidaa/diagnostics.c vidaa/settings.c -o "$tests/model-arm"
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" vidaa/test_software.c vidaa/software.c \
     -o "$tests/software-arm" "${libs[@]//@STAGING@/$deps}"

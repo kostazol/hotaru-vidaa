@@ -37,7 +37,7 @@ bool vidaa_account(const char *decimal, uint8_t account[8]) {
 }
 
 #ifndef VIDAA_PACKAGE
-#define VIDAA_PACKAGE "tv.kraster.hotaru"
+#define VIDAA_PACKAGE "tv.kraster.hotaru.beta"
 #endif
 #ifndef VIDAA_DATA_EXTERNAL
 #define VIDAA_DATA_EXTERNAL "/APPS/" VIDAA_PACKAGE "-data"

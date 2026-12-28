@@ -204,7 +204,7 @@ static void quality_screen(const Model *m, bool english) {
     else if (quality_delay(q)) snprintf(values[3], sizeof values[3], TR("%u мс", "%u ms"), quality_delay(q));
     else snprintf(values[3], sizeof values[3], "%s", TR("Выкл.", "Off"));
     snprintf(values[4], sizeof values[4], "%s", quality_codec_name(q.codec));
-    snprintf(values[5], sizeof values[5], "%s", q.stock_buffer ? TR("Обычный", "Default") : TR("4 МиБ", "4 MiB"));
+    snprintf(values[5], sizeof values[5], "%s", TR("Chiaki Core", "Chiaki Core"));
     if (m->preset) {
         VideoQuality preset = q;
         quality_set_preset(&preset, m->preset);
@@ -219,13 +219,13 @@ static void quality_screen(const Model *m, bool english) {
         int y = 179 + i*54;
         text(90, y+28, 490, LABEL, INK, labels[i], false);
         char choice[80];
-        snprintf(choice, sizeof choice, "<   %.47s   >", values[i]);
+        snprintf(choice, sizeof choice, i == 5 ? "%.47s" : "<   %.47s   >", values[i]);
         button(615, y, 560, 40, m->focus == i, choice);
     }
     button(615, 560, 560, 46, m->focus == 7, restart ?
            TR("Сохранить и переподключиться", "Save and reconnect") : TR("Сохранить", "Save"));
     text(90, 574, 510, BODY, MUTED, m->focus == 5 ?
-         TR("Размер буфера может ограничить ТВ.", "Your TV may cap the buffer size.") :
+         TR("Буфер настраивает новое ядро.", "The new core manages this buffer.") :
          m->focus == 6 ? TR("Профиль применяется при сохранении.", "Save to apply the selected preset.") :
          TR("Сглаживание добавляет задержку.", "Smoothing adds input latency."), false);
     text(90, 602, 510, BODY, q.codec != STREAM_AVC ? AMBER : MUTED,

@@ -38,6 +38,9 @@ for box in [(88, 252, 268, 308), (150, 190, 206, 370)]:
     draw.rounded_rectangle(box, 18, "#81f5ce")
 for x, y in [(380, 210), (310, 280), (450, 280), (380, 350)]:
     draw.ellipse((x-29, y-29, x+29, y+29), "#f2f6ff")
+draw.rounded_rectangle((350, 28, 532, 120), 20, "#e0ad60")
+draw.text((441, 74), "BETA", font=ImageFont.truetype(str(font_dir / "DejaVuSans-Bold.ttf"), 42),
+          fill="#141c2c", anchor="mm")
 tile.resize((140, 140), Image.Resampling.LANCZOS).save(out / "icon.png")
 
 # The controller artwork is rasterized once at build time. Store runs of identical RGB pixels.

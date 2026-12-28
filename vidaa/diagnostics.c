@@ -125,13 +125,13 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
     const MediaStats *d = &v->media;
     const AnnexBInfo *a = &v->info;
     int n = snprintf(out, LAN_REPORT_SIZE,
-        "%s\nT3 %u %u %u %u %u %u\n"
+        "%s\nT4 %u %u %u %u %u %u\n"
         "W %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "AV %u %u %u %u %u %u %u\n"
         "MI2 %u %u %u %u %u %u %u %u %u\n"
         "SPS %u %u %u %u %u %u %u %u %u\n"
         "PAD %u %u %u %u %u %u\n"
-        "RX3 %u %u %u %u\n"
+        "RX4 %u %u %u %u\n"
         "OUT3 %u %u %u %u %u %u %u %u\n"
         "DS3 %u %u %u %u %u %u %u %u",
         m->report, v->rcvbuf_before, v->rcvbuf_target, v->rcvbuf_after, (unsigned)v->rcvbuf_set,

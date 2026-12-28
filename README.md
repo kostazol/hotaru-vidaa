@@ -1,4 +1,6 @@
-# PS Remote Play for VIDAA
+# PS Remote Play Beta for VIDAA
+
+This beta builds a separate application with package `tv.kraster.hotaru.beta`, AppId 99010405, and [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core). Pair and configure it separately from the 0.1.x application.
 
 An independent, experimental PS5 Remote Play client for Hisense VIDAA TVs. The TV connects directly to one PS5 on the same local network. The project is unaffiliated with Sony Interactive Entertainment and Hisense.
 
@@ -17,7 +19,7 @@ An independent, experimental PS5 Remote Play client for Hisense VIDAA TVs. The T
 - Select **Play** to follow a paired PS5 across local address changes and wake it from rest. **Change IP address** lets you verify a new address without repeating registration.
 - Choose H.264, H.265 or H.265 HDR at 360p to 1080p, 30 or 60 fps, with a target of 2 to 50 Mbps and optional smoothing. Both H.265 modes require the hardware decoder. H.264 also has a software fallback capped at 540p30.
 - Open the in-game menu with **Back** or **Share + Options**. View incoming stream statistics, adjust smoothing live (including Auto), toggle vibration or the touchpad, reconnect, or request rest mode. Saving an unchanged profile keeps the current session.
-- Compare the 4 MiB receive buffer request with the original 100 KiB request. The kernel sets the actual capacity. Optional [LAN telemetry](vidaa/TELEMETRY.md) separates socket drops, lost frames and queue drops.
+- Chiaki Core manages the network buffer. Optional [LAN telemetry](vidaa/TELEMETRY.md) reports frame and output measurements; per-socket drops and packet arrival intervals are currently unavailable.
 - Decode Opus audio and capture the primary controller and its associated input nodes during use. Touch, motion, battery and rumble depend on the interfaces exposed by the TV. The TV remote remains available.
 - Open **Diagnostics (QR)** for an offline report. Press OK to show a separate link to a prefilled GitHub issue. Opening the link sends the report to GitHub. Posting is manual.
 
@@ -25,13 +27,15 @@ TV testing confirmed discovery and remote number keys in 0.1.4, pairing in 0.1.5
 
 ## Build
 
-Use the `vidaa-platform` branch. The [build instructions](vidaa/README.md#сборка) list the Linux tools, submodules and packaging requirements. From a prepared checkout on Ubuntu or WSL, run
+Use the `vidaa-core-beta` branch. The [build instructions](vidaa/README.md#сборка) list the Linux tools, submodules and packaging requirements. From a prepared checkout on Ubuntu or WSL, run
 
 ```sh
 python3 -B vidaa/hotaru.py check
 bash vidaa/deps.sh
+QEMU_ARM=qemu-arm-static bash vidaa/core-build.sh
 bash vidaa/build.sh
 QEMU_ARM=qemu-arm-static bash vidaa/test.sh
+QEMU_ARM=qemu-arm-static bash vidaa/core-test.sh
 python3 -B vidaa/package.py
 ```
 

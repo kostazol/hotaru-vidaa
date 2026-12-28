@@ -364,7 +364,7 @@ static void quality_key(Model *m, VidaaKey key) {
             case 2: q->bitrate = quality_step_bitrate(q->bitrate, step); break;
             case 3: q->smoothing = quality_step_delay(q->smoothing, step); break;
             case 4: q->codec = (q->codec + STREAM_CODEC_COUNT + step) % STREAM_CODEC_COUNT; break;
-            case 5: q->stock_buffer ^= 1; break;
+            case 5: break;
             case 6: {
                 unsigned p = m->preset;
                 quality_set_preset(q, step > 0 ? (p == 3 ? 1 : p+1) : (p <= 1 ? 3 : p-1));

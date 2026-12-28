@@ -1,33 +1,27 @@
-/* vidaa/remote.c - libchiaki LAN backend. No PSN tokens, external requests or simulated connections. */
+/* VIDAA media and session adapter for libchiaking 2.0. */
 #include "remote.h"
 #include "runtime.h"
 #include "media.h"
 #include "software.h"
 #include "hotaru_queue.h"
 #include "../src/media/pacer.h"
-#include <chiaki/session.h>
-#include <chiaki/opusdecoder.h>
-#include <chiaki/regist.h>
-#include <chiaki/discovery.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 
-#include <chiaki/orientation.h>
 #include "../src/input/haptic.h"
 #include "session_events.h"
-#include "stream_socket.h"
+#include "core_bridge.h"
+#include <opus/opus.h>
 #include "audio_clock.h"
 #include "vidaa_pacer.h"
 
-static ChiakiLog g_log;
-static ChiakiRegist g_reg;
-static ChiakiSession g_session;
-static ChiakiOpusDecoder g_decoder;
-static ChiakiAudioSink g_sink;
+static OpusDecoder *g_decoder;
+static bool g_raw_pcm;
 static VidaaMediaQueue *g_queue;
 static bool g_registering, g_active, g_live, g_wait_pin, g_stereo, g_releasing;
 /* The UI owns all transitions. During shutdown it only reads this snapshot,
@@ -50,12 +44,12 @@ static atomic_uint g_last_video, g_delay, g_av_delay;
  * calls under this lock. The session owner samples the kernel once a second. */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static VideoStatus g_video, g_previous;
-static StreamSocket g_socket;
+static uint64_t g_previous_units;
 static VideoWindow g_peaks;
 static uint32_t g_window_start, g_partial_kib, g_last_rx;
 static bool g_had_rx;
-static uint32_t g_last_packet, g_last_submit;
-static bool g_had_packet, g_had_submit;
+static uint32_t g_last_submit;
+static bool g_had_submit;
 
 static void record_max(unsigned *peak, unsigned value) {
     if (value > *peak) *peak = value;
@@ -65,23 +59,6 @@ static void record_time(unsigned *peak, unsigned *interval, unsigned ms) {
     record_max(peak, ms);
     record_max(interval, ms);
 }
-/* The observation is before frame assembly; no packet content is retained. */
-static void observe_packet(void *token, bool video) {
-    if (!video || token != attempt_token() || atomic_load(&g_stopping)) return;
-    uint32_t now = vidaa_time();
-    pthread_mutex_lock(&g_lock);
-    ++g_peaks.packets;
-    if (g_had_packet) {
-        uint32_t gap = now - g_last_packet;
-        record_max(&g_peaks.packet_gap_ms, gap);
-        g_peaks.packet_gap50 += gap >= 50;
-        g_peaks.packet_gap100 += gap >= 100;
-    }
-    g_last_packet = now;
-    g_had_packet = true;
-    pthread_mutex_unlock(&g_lock);
-}
-
 static void output_stats(VideoStatus *status) {
     status->media = media_stats();
     status->shown = status->software ? 0 : media_shown();
@@ -113,17 +90,12 @@ uint32_t remote_window_number(void) {
 static void close_window(uint32_t now, bool initial) {
     uint32_t elapsed = now - g_window_start;
     if (!initial && elapsed < 1000) return;
-    /* CONNECTED published g_socket before LIVE. No worker reads procfs. */
-    uint32_t drops = 0;
-    pthread_mutex_lock(&g_lock);
-    StreamSocket stream = g_socket;
-    pthread_mutex_unlock(&g_lock);
-    bool known = socket_drops(&stream, &drops);
+    CoreStats stats = core_stats();
     VideoStatus current = {0};
     queue_stats(&current);
     pthread_mutex_lock(&g_lock);
-    g_video.drops_known = known;
-    if (known) g_video.socket_drops = drops;
+    g_video.drops_known = false;
+    if (stats.available) g_video.idr_requests = (uint32_t)stats.keyframes;
     g_video.queue_drops = current.queue_drops;
     g_video.audio_drops = current.audio_drops;
     if (!initial) {
@@ -139,29 +111,26 @@ static void close_window(uint32_t now, bool initial) {
         w.restarts = g_video.paced_restarts - g_previous.paced_restarts;
         w.queue_drops = g_video.queue_drops - g_previous.queue_drops;
         w.audio_drops = g_video.audio_drops - g_previous.audio_drops;
-        w.drops_known = known && g_previous.drops_known && drops >= g_previous.socket_drops;
-        if (w.drops_known) w.drops = drops - g_previous.socket_drops;
+        w.drops_known = false;
+        if (stats.available && stats.video_units >= g_previous_units)
+            w.packets = (uint32_t)(stats.video_units - g_previous_units);
         g_video.window = w;
     }
+    g_previous_units = stats.video_units;
     g_previous = g_video;
     g_peaks = (VideoWindow){0};
     g_window_start = now;
     pthread_mutex_unlock(&g_lock);
 }
 
-bool remote_init(void) {
-    chiaki_log_init(&g_log, 0, NULL, NULL);
-    return chiaki_lib_init() == CHIAKI_ERR_SUCCESS;
-}
+static const CoreCallbacks callbacks;
 
-static void registered(ChiakiRegistEvent *e, void *token) {
+bool remote_init(void) { return core_init(); }
+
+static void registered(const Pair *paired, void *token) {
     if (token != attempt_token()) return;
-    const ChiakiRegisteredHost *h = e->registered_host;
-    if (e->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS && h && chiaki_target_is_ps5(h->target) &&
-        memcmp(h->server_mac, (uint8_t[6]){0}, 6)) {
-        memcpy(g_new.registration, h->rp_regist_key, sizeof g_new.registration);
-        memcpy(g_new.key, h->rp_key, sizeof g_new.key);
-        memcpy(g_new.mac, h->server_mac, sizeof g_new.mac);
+    if (paired && vidaa_private(paired->ip) && memcmp(paired->mac, (uint8_t[6]){0}, 6)) {
+        g_new = *paired;
         publish(token, PAIRED);
     } else publish(token, DENIED);
 }
@@ -169,23 +138,14 @@ static void registered(ChiakiRegistEvent *e, void *token) {
 bool remote_link(const Pair *p, uint32_t pin) {
     remote_cleanup();
     if (g_registering || g_active || g_releasing || !vidaa_private(p->ip) || pin > 99999999) return false;
-    g_new = *p;
-    ChiakiRegistInfo info = {.host = g_new.ip, .pin = pin, .target = CHIAKI_TARGET_PS5_1};
-    memcpy(info.psn_account_id, p->account, sizeof p->account);
     void *token = begin_attempt();
-    g_registering = chiaki_regist_start(&g_reg, &g_log, &info, registered, token) == CHIAKI_ERR_SUCCESS;
+    g_registering = core_pair_start(p, pin, &callbacks, token);
     return g_registering;
 }
 
 bool remote_wake(const Pair *p) {
     remote_cleanup();
-    if (!vidaa_private(p->ip) || g_active || g_registering || g_releasing) return false;
-    char hex[17] = {0}, *end;
-    memcpy(hex, p->registration, sizeof p->registration);
-    errno = 0;
-    uint64_t credential = strtoull(hex, &end, 16);
-    if (errno || !credential || *end) return false;
-    return chiaki_discovery_wakeup(&g_log, NULL, p->ip, credential, true) == CHIAKI_ERR_SUCCESS;
+    return vidaa_private(p->ip) && !g_active && !g_registering && !g_releasing && core_wake(p);
 }
 
 /* DualSense haptics use the same conversion as Hotaru. A sustained level
@@ -196,12 +156,7 @@ static struct {
     uint32_t last, sent;
     bool active;
 } g_rumble;
-static ChiakiOrientationTracker g_orient;
-static ChiakiAccelNewZero g_zero;
-static bool g_motion;
-static unsigned g_motion_seq, g_motion_ts;
-
-static void haptics(uint8_t *data, size_t size, void *token) {
+static void haptics(const uint8_t *data, size_t size, void *token) {
     if (token != attempt_token() || !data || size < 4 || size > 4096) return;
     dualsense_samples(data, size);
     pthread_mutex_lock(&g_lock);
@@ -236,71 +191,33 @@ bool remote_rumble(uint8_t *left, uint8_t *right) {
     return changed;
 }
 
-static Result quit_result(ChiakiQuitReason reason) {
-    switch (reason) {
-        case CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE: return RP_IN_USE;
-        case CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED:
-        case CHIAKI_QUIT_REASON_CTRL_CONNECTION_REFUSED: return RP_REFUSED;
-        case CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH: return RP_VERSION;
-        /* UNKNOWN includes both a timeout and an unmapped refusal. */
-        case CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN: return REQUEST_FAILED;
-        default: return DISCONNECTED;
+static void event(Result result, int reason, void *token) {
+    if (token != attempt_token() || atomic_load(&g_stopping)) return;
+    if (reason) {
+        pthread_mutex_lock(&g_lock);
+        if (!g_video.quit) g_video.quit = reason;
+        pthread_mutex_unlock(&g_lock);
     }
+    publish(token, result);
 }
-
-static void event(ChiakiEvent *e, void *token) {
-    if (token != attempt_token()) return;
-    if (atomic_load(&g_stopping) && e->type != CHIAKI_EVENT_QUIT) return;
-    switch (e->type) {
-        case CHIAKI_EVENT_CONNECTED: {
-            StreamSocket stream = stream_socket(g_session.stream_connection.takion.sock,
-                                                g_requested_quality.stock_buffer);
-            pthread_mutex_lock(&g_lock);
-            g_socket = stream;
-            g_video.rcvbuf_before = stream.before;
-            g_video.rcvbuf_after = stream.after;
-            g_video.rcvbuf_target = stream.target;
-            g_video.rcvbuf_set = stream.applied;
-            pthread_mutex_unlock(&g_lock);
-            publish(token, LIVE);
-            break;
-        }
-        case CHIAKI_EVENT_QUIT:
-            pthread_mutex_lock(&g_lock);
-            if (!g_video.quit) g_video.quit = (int)e->quit.reason;
-            pthread_mutex_unlock(&g_lock);
-            publish(token, quit_result(e->quit.reason));
-            break;
-        case CHIAKI_EVENT_LOGIN_PIN_REQUEST:
-            publish(token, e->login_pin_request.pin_incorrect ? BAD_LOGIN_PIN : LOGIN_PIN);
-            break;
-        case CHIAKI_EVENT_VIDEO_FEC_FAILURE:
-            pthread_mutex_lock(&g_lock);
-            ++g_video.fec_failures;
-            /* libchiaki also sets this flag when already waiting for an IDR. */
-            if (e->video_fec_failure.idr_request_sent) ++g_video.idr_pending;
-            pthread_mutex_unlock(&g_lock);
-            break;
-        case CHIAKI_EVENT_RUMBLE: {
-            pthread_mutex_lock(&g_lock);
-            g_rumble.left = e->rumble.left;
-            g_rumble.right = e->rumble.right;
-            g_rumble.last = vidaa_time();
-            g_rumble.active = true;
-            haptic_reset(&g_rumble.acc);
-            pthread_mutex_unlock(&g_lock);
-            break;
-        }
-        case CHIAKI_EVENT_TRIGGER_EFFECTS: {
-            TriggerEffects effects = {.left = {e->trigger_effects.type_left},
-                                      .right = {e->trigger_effects.type_right}};
-            memcpy(effects.left + 1, e->trigger_effects.left, 10);
-            memcpy(effects.right + 1, e->trigger_effects.right, 10);
-            dualsense_trigger(&effects);
-            break;
-        }
-        default: break;
-    }
+static void gap(void *token) {
+    if (token != attempt_token() || atomic_load(&g_stopping)) return;
+    pthread_mutex_lock(&g_lock);
+    ++g_video.fec_failures;
+    pthread_mutex_unlock(&g_lock);
+}
+static void rumble(uint8_t left, uint8_t right, void *token) {
+    if (token != attempt_token() || atomic_load(&g_stopping)) return;
+    pthread_mutex_lock(&g_lock);
+    g_rumble.left = left;
+    g_rumble.right = right;
+    g_rumble.last = vidaa_time();
+    g_rumble.active = true;
+    haptic_reset(&g_rumble.acc);
+    pthread_mutex_unlock(&g_lock);
+}
+static void triggers(const TriggerEffects *effects, void *token) {
+    if (token == attempt_token() && !atomic_load(&g_stopping)) dualsense_trigger(effects);
 }
 
 static unsigned g_pace_start, g_pace_delay;
@@ -363,13 +280,7 @@ static uint32_t pace(uint32_t arrival) {
     return atomic_load(&g_delay) == delay ? due : vidaa_time();
 }
 
-static void format(uint32_t channels, uint32_t rate, void *unused) {
-    (void)unused;
-    g_stereo = channels == 2 && rate == 48000;
-}
-
-static void pcm(int16_t *samples, size_t frames, void *unused) {
-    (void)unused;
+static void pcm(const int16_t *samples, size_t frames) {
     if (atomic_load(&g_stopping)) return;
     bool ok = g_stereo && media_audio(samples, frames);
     pthread_mutex_lock(&g_lock);
@@ -383,11 +294,19 @@ static AudioClock g_audio_clock;
 static void play_audio(VidaaAudioType type, uint8_t *bytes, size_t len, uint32_t arrival) {
     if (atomic_load(&g_stopping)) return;
     if (type == VIDAA_AUDIO_HEADER) {
-        ChiakiAudioHeader header;
+        CoreAudioFormat header;
         if (len != sizeof header) return;
         memcpy(&header, bytes, len);
-        g_audio_clock = (AudioClock){.rate = header.rate, .frames = header.frame_size};
-        g_sink.header_cb(&header, g_sink.user);
+        g_audio_clock = (AudioClock){.rate = header.rate, .frames = header.frames};
+        if (g_decoder) opus_decoder_destroy(g_decoder);
+        g_decoder = NULL;
+        g_raw_pcm = header.raw_pcm;
+        g_stereo = header.channels == 2 && header.rate == 48000;
+        if (g_stereo && !g_raw_pcm) {
+            int error = OPUS_OK;
+            g_decoder = opus_decoder_create(48000, 2, &error);
+            if (error != OPUS_OK) g_stereo = false;
+        }
         return;
     }
     unsigned limit = atomic_load(&g_delay);
@@ -402,25 +321,32 @@ static void play_audio(VidaaAudioType type, uint8_t *bytes, size_t len, uint32_t
         pthread_mutex_unlock(&g_lock);
         return;
     }
-    if (playout_wait(audio_due(&g_audio_clock, arrival, now, delay, limit, buffered), limit))
-        g_sink.frame_cb(bytes, len, g_sink.user);
+    if (!playout_wait(audio_due(&g_audio_clock, arrival, now, delay, limit, buffered), limit)) return;
+    if (g_raw_pcm && len % 4 == 0) {
+        pcm((const int16_t *)bytes, len / 4);
+    } else if (g_decoder && len <= INT32_MAX) {
+        int16_t samples[5760 * 2];
+        int frames = opus_decode(g_decoder, bytes, (opus_int32)len, samples, 5760, 0);
+        if (frames > 0) pcm(samples, (size_t)frames);
+        else { pthread_mutex_lock(&g_lock); ++g_video.audio_errors; pthread_mutex_unlock(&g_lock); }
+    }
 }
 
-static ChiakiAudioHeader g_header;
+static CoreAudioFormat g_header;
 static bool g_audio_pending;
 
-static void audio_header(ChiakiAudioHeader *h, void *token) {
+static void audio_header(CoreAudioFormat h, void *token) {
     if (token != attempt_token() || atomic_load(&g_stopping)) return;
-    g_header = *h;
-    g_audio_pending = !hotaru_queue_audio(g_queue, VIDAA_AUDIO_HEADER, h, sizeof *h);
+    g_header = h;
+    g_audio_pending = !hotaru_queue_audio(g_queue, VIDAA_AUDIO_HEADER, &h, sizeof h);
 }
-static void audio_frame(uint8_t *buf, size_t len, void *token) {
-    if (token != attempt_token() || atomic_load(&g_stopping)) return;
+static bool audio_frame(const uint8_t *buf, size_t len, void *token) {
+    if (token != attempt_token() || atomic_load(&g_stopping)) return false;
     if (g_audio_pending) {
-        if (!hotaru_queue_audio(g_queue, VIDAA_AUDIO_HEADER, &g_header, sizeof g_header)) return;
+        if (!hotaru_queue_audio(g_queue, VIDAA_AUDIO_HEADER, &g_header, sizeof g_header)) return false;
         g_audio_pending = false;
     }
-    hotaru_queue_audio(g_queue, VIDAA_AUDIO_FRAME, buf, len);
+    return !len || hotaru_queue_audio(g_queue, VIDAA_AUDIO_FRAME, buf, len);
 }
 
 /* A rejection may happen on either side of the queue. An IDR already
@@ -435,7 +361,7 @@ static PendingHeader g_rx_header, g_output_header; /* one owner per queue endpoi
 
 static void recover(void) { atomic_fetch_add(&g_requested_epoch, 1); }
 
-static void display_changed(void *token, bool blocked) {
+static void display_changed(bool blocked, void *token) {
     if (token != attempt_token() || atomic_load(&g_stopping)) return;
     if (!blocked && atomic_load(&g_blocked)) {
         atomic_store(&g_last_video, vidaa_time());
@@ -460,14 +386,7 @@ static void retry_keyframe(uint32_t now) {
     g_idr_attempted = true;
     ++g_idr_tries;
     g_last_idr = now;
-    /* libchiaki tears down Takion before notifying QUIT. It disables its
-     * feedback sender under this mutex first (streamconnection.c). Keep
-     * that lifetime guarantee while sending, regardless of event ordering. */
-    ChiakiStreamConnection *c = &g_session.stream_connection;
-    if (chiaki_mutex_lock(&c->feedback_sender_mutex) != CHIAKI_ERR_SUCCESS) return;
-    bool ok = c->feedback_sender_active && chiaki_session_request_idr(&g_session) == CHIAKI_ERR_SUCCESS;
-    chiaki_mutex_unlock(&c->feedback_sender_mutex);
-    if (ok) ++g_video.idr_requests;
+    if (core_request_idr()) ++g_video.idr_requests;
 }
 
 static void remember_header(PendingHeader *pending, const uint8_t *bytes, size_t len) {
@@ -509,7 +428,7 @@ static void stream_info(AnnexBInfo info) {
     pthread_mutex_unlock(&g_lock);
 }
 
-static bool video_frame(uint8_t *buf, size_t len, int32_t lost, bool repaired, void *token) {
+static bool video_frame(const uint8_t *buf, size_t len, int32_t lost, bool repaired, void *token) {
     if (token != attempt_token() || atomic_load(&g_stopping) || !buf || !len) return false;
     bool hevc = g_video.codec != STREAM_AVC;
     AnnexBInfo info = annexb_probe(buf, len, hevc);
@@ -550,14 +469,12 @@ static bool video_frame(uint8_t *buf, size_t len, int32_t lost, bool repaired, v
     if (g_rx_header.size) {
         if (!hotaru_queue_video(g_queue, g_rx_header.bytes, g_rx_header.size, epoch)) {
             if (header) remember_header(&g_rx_header, buf, len);
-            recover();
             return false;
         }
         g_rx_header.size = 0;
     }
     if (hotaru_queue_video(g_queue, buf, len, epoch)) return true;
     if (header) remember_header(&g_rx_header, buf, len);
-    recover();
     return false;
 }
 
@@ -616,7 +533,8 @@ static void release_media(void) {
     hotaru_queue_stop(g_queue);
     g_queue = NULL;
     output_stats(&g_video);
-    chiaki_opus_decoder_fini(&g_decoder);
+    if (g_decoder) opus_decoder_destroy(g_decoder);
+    g_decoder = NULL;
     if (g_video.software) software_close();
     media_close();
     if (!g_video.software && *media_error()) {
@@ -669,12 +587,12 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
         g_retry_software = true;
         media_open_audio();
     }
-    g_stereo = g_live = g_wait_pin = g_motion = false;
+    g_stereo = g_live = g_wait_pin = g_raw_pcm = false;
     dualsense_reset();
     g_stopping = g_mismatch = g_blocked = false;
     g_drops = g_partial_kib = g_pace_delay = 0;
     g_had_rx = g_audio_pending = g_idr_attempted = false;
-    g_had_packet = g_had_submit = false;
+    g_had_submit = false;
     g_audio_clock = (AudioClock){0};
     g_rx_header.size = g_output_header.size = 0;
     g_requested_epoch = g_accepted_epoch = 0;
@@ -684,13 +602,10 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
     g_auto_delay = g_video.automatic;
     g_pace_auto = false;
     memset(&g_rumble, 0, sizeof g_rumble);
-    g_socket = (StreamSocket){.fd = -1};
+    g_previous_units = 0;
     g_peaks = (VideoWindow){0};
     g_connect_at = vidaa_time();
     void *token = begin_attempt();
-    chiaki_opus_decoder_init(&g_decoder, &g_log);
-    chiaki_opus_decoder_set_cb(&g_decoder, format, pcm, NULL);
-    chiaki_opus_decoder_get_sink(&g_decoder, &g_sink);
     g_media_token = token;
     g_queue = hotaru_queue_start(play_video, play_audio);
     if (!g_queue) {
@@ -698,39 +613,11 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
         release_media();
         return VIDEO_FAIL;
     }
-    ChiakiConnectInfo info = {.host = p->ip, .ps5 = true, .enable_dualsense = true,
-                              .enable_idr_on_fec_failure = true, .packet_loss_max = 0.05};
-    memcpy(info.regist_key, p->registration, sizeof p->registration);
-    memcpy(info.morning, p->key, sizeof p->key);
-    memcpy(info.psn_account_id, p->account, sizeof p->account);
-    ChiakiVideoResolutionPreset resolution = height == 360 ? CHIAKI_VIDEO_RESOLUTION_PRESET_360p :
-        height == 540 ? CHIAKI_VIDEO_RESOLUTION_PRESET_540p :
-        height == 720 ? CHIAKI_VIDEO_RESOLUTION_PRESET_720p : CHIAKI_VIDEO_RESOLUTION_PRESET_1080p;
-    chiaki_connect_video_profile_preset(&info.video_profile, resolution,
-        fps == 30 ? CHIAKI_VIDEO_FPS_PRESET_30 : CHIAKI_VIDEO_FPS_PRESET_60);
-    static const ChiakiCodec codecs[] = {CHIAKI_CODEC_H264, CHIAKI_CODEC_H265, CHIAKI_CODEC_H265_HDR};
-    info.video_profile.codec = codecs[quality.codec];
-    info.video_profile.bitrate = mbps * 1000;
-    if (chiaki_session_init(&g_session, &info, &g_log) != CHIAKI_ERR_SUCCESS) {
-        strcpy(g_video.failure, "Session init");
-        release_media();
-        return IO_ERROR;
-    }
-    ChiakiAudioSink sink = {.user = token, .header_cb = audio_header, .frame_cb = audio_frame};
-    chiaki_session_set_audio_sink(&g_session, &sink);
-    ChiakiAudioSink rumble = {.user = token, .frame_cb = haptics};
-    chiaki_session_set_haptics_sink(&g_session, &rumble);
-    ChiakiCtrlDisplaySink display = {.user = token, .cantdisplay_cb = display_changed};
-    chiaki_session_ctrl_set_display_sink(&g_session, &display);
-    chiaki_session_set_video_sample_cb(&g_session, video_frame, token);
-    chiaki_session_set_event_cb(&g_session, event, token);
-    g_session.av_observer = observe_packet;
-    g_session.av_observer_user = token;
-    if (chiaki_session_start(&g_session) != CHIAKI_ERR_SUCCESS) {
+    Result started = core_start(p, height, fps, mbps, quality.codec, &callbacks, token);
+    if (started != WAIT) {
         strcpy(g_video.failure, "Session start");
-        chiaki_session_fini(&g_session);
         release_media();
-        return IO_ERROR;
+        return started;
     }
     g_active = true;
     return WAIT;
@@ -755,6 +642,7 @@ Result remote_poll(Pair *target) {
     }
     if (r != WAIT || !g_active) return r;
     if (!g_live) return !g_wait_pin && now - g_connect_at >= 30000 ? RP_TIMEOUT : WAIT;
+    if (core_connecting()) return WAIT;
     close_window(now, false);
     if (remote_display_blocked()) return WAIT;
     retry_keyframe(now);
@@ -767,72 +655,27 @@ Result remote_poll(Pair *target) {
     return WAIT;
 }
 
-void remote_pad(const VidaaPad *p) {
-    if (!g_active) return;
-    ChiakiControllerState state;
-    chiaki_controller_state_set_idle(&state);
-    state.buttons = p->buttons;
-    state.left_x = p->lx;
-    state.left_y = p->ly;
-    state.right_x = p->rx;
-    state.right_y = p->ry;
-    state.l2_state = p->l2;
-    state.r2_state = p->r2;
-    if (p->touch_down) {
-        state.touches[0].x = p->touch_x;
-        state.touches[0].y = p->touch_y;
-        state.touches[0].id = 0;
-        state.touch_id_next = 1;
-    }
-    if (p->motion) {
-        if (!g_motion || (int32_t)(p->motion_seq - g_motion_seq) < 0) {
-            chiaki_orientation_tracker_init(&g_orient);
-            chiaki_accel_new_zero_set_inactive(&g_zero, false);
-            g_motion_seq = p->motion_seq - 1;
-        } else if (p->motion_seq != g_motion_seq && p->motion_ts - g_motion_ts > 100000) {
-            g_orient.timestamp = p->motion_ts;
-        }
-        if (p->motion_seq != g_motion_seq) {
-            g_motion_seq = p->motion_seq;
-            g_motion_ts = p->motion_ts;
-            chiaki_orientation_tracker_update(&g_orient, p->gyro_x, p->gyro_y, p->gyro_z, p->accel_x,
-                                              p->accel_y, p->accel_z, &g_zero, false, p->motion_ts);
-        }
-        chiaki_orientation_tracker_apply_to_controller_state(&g_orient, &state);
-    }
-    g_motion = p->motion;
-    chiaki_session_set_controller_state(&g_session, &state);
-}
+void remote_pad(const VidaaPad *p) { if (g_active) core_input(p); }
 
-bool remote_rest(void) {
-    return g_active && g_live && chiaki_session_goto_bed(&g_session) == CHIAKI_ERR_SUCCESS;
-}
+bool remote_rest(void) { return g_active && g_live && core_rest(); }
 
 void remote_login(const char *pin) {
     if (!g_active) return;
     g_wait_pin = false;
     g_connect_at = vidaa_time();
-    chiaki_session_set_login_pin(&g_session, (const uint8_t *)pin, strlen(pin));
+    core_pin(pin);
 }
+
+static const CoreCallbacks callbacks = {
+    .paired = registered, .event = event, .video = video_frame, .gap = gap,
+    .format = audio_header, .audio = audio_frame, .haptics = haptics,
+    .rumble = rumble, .triggers = triggers, .blocked = display_changed,
+};
 
 static void *close_attempt(void *unused) {
     (void)unused;
-    if (g_close.registration) {
-        chiaki_regist_stop(&g_reg);
-        chiaki_regist_fini(&g_reg);
-    } else {
-        chiaki_session_stop(&g_session);
-        chiaki_session_join(&g_session);
-        /* The UI invalidated the token before stop. Preserve the final quit
-         * reason without publishing a stale event to the next attempt. */
-        if (!g_video.quit) g_video.quit = (int)g_session.quit_reason;
-        chiaki_session_fini(&g_session);
-        /* Network callbacks have stopped. feeder_stop joins both output
-         * workers before MI, ALSA and the decoders are released. */
-        release_media();
-    }
-    memset(&g_reg, 0, sizeof g_reg);
-    memset(&g_session, 0, sizeof g_session);
+    core_stop();
+    if (!g_close.registration) release_media();
     memset(&g_new, 0, sizeof g_new);
     atomic_store(&g_close.done, true);
     return NULL;

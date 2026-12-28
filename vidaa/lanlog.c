@@ -106,7 +106,7 @@ static bool launch(uint32_t now) {
         curl_easy_setopt(request, CURLOPT_CONNECTTIMEOUT_MS, 750L) ||
         curl_easy_setopt(request, CURLOPT_TIMEOUT_MS, (long)TRANSFER_MS) ||
         curl_easy_setopt(request, CURLOPT_NOSIGNAL, 1L) ||
-        curl_easy_setopt(request, CURLOPT_USERAGENT, "Hotaru-VIDAA/" VIDAA_RELEASE) ||
+        curl_easy_setopt(request, CURLOPT_USERAGENT, "Hotaru-VIDAA-Beta/" VIDAA_RELEASE) ||
         curl_easy_setopt(request, CURLOPT_WRITEFUNCTION, read_token) ||
         (!identify && (curl_easy_setopt(request, CURLOPT_HTTPHEADER, sender.headers) ||
                        curl_easy_setopt(request, CURLOPT_POSTFIELDS, sender.events[sender.head]))) ||
@@ -135,8 +135,8 @@ bool lanlog_begin(const char *ip, uint32_t now) {
  * reject URLs, key/value input, control characters and extra lines. */
 static bool metrics(const char *line) {
     static const struct { const char *tag; unsigned fields; } rows[] = {
-        {"T3", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
-        {"RX3", 4}, {"OUT3", 8}, {"DS3", 8}
+        {"T4", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
+        {"RX4", 4}, {"OUT3", 8}, {"DS3", 8}
     };
     for (unsigned i = 0; i < sizeof rows / sizeof *rows; ++i) {
         if (i && *line++ != '\n') return false;
