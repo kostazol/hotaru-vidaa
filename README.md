@@ -16,12 +16,12 @@ An independent, experimental PS5 Remote Play client for Hisense VIDAA TVs. The T
 - Save the console and language between launches. Select **Forget console** before uninstalling to clear the local pairing.
 - Select **Play** to follow a paired PS5 across local address changes and wake it from rest. **Change IP address** lets you verify a new address without repeating registration.
 - Choose H.264, H.265 or H.265 HDR at 360p to 1080p, 30 or 60 fps, with a target of 2 to 50 Mbps and optional smoothing. Both H.265 modes require the hardware decoder. H.264 also has a software fallback capped at 540p30.
-- Open the in-game menu with **Back** or **Share + Options**. View incoming stream statistics, adjust smoothing live, toggle vibration or the touchpad, reconnect, or request rest mode. Saving an unchanged profile keeps the current session.
+- Open the in-game menu with **Back** or **Share + Options**. View incoming stream statistics, adjust smoothing live (including Auto), toggle vibration or the touchpad, reconnect, or request rest mode. Saving an unchanged profile keeps the current session.
 - Compare the 4 MiB receive buffer request with the original 100 KiB request. The kernel sets the actual capacity. Optional [LAN telemetry](vidaa/TELEMETRY.md) separates socket drops, lost frames and queue drops.
 - Decode Opus audio and capture the primary controller and its associated input nodes during use. Touch, motion, battery and rumble depend on the interfaces exposed by the TV. The TV remote remains available.
 - Open **Diagnostics (QR)** for an offline report. Press OK to show a separate link to a prefilled GitHub issue. Opening the link sends the report to GitHub. Posting is manual.
 
-TV testing confirmed discovery and remote number keys in 0.1.4, pairing in 0.1.5 and hardware playback and Bluetooth DualSense input in 0.1.6. Version 0.1.7 delivered hardware 720p60 with LAN diagnostics. Version 0.1.9 is a test release awaiting TV tests, including HEVC playback and the panel's HDR mode. The screenshot comes from the software renderer. Local packaging produces an unsigned IPK.
+TV testing confirmed discovery and remote number keys in 0.1.4, pairing in 0.1.5 and hardware playback and Bluetooth DualSense input in 0.1.6. Version 0.1.7 delivered hardware 720p60 with LAN diagnostics. Version 0.1.9 TV tests confirmed hardware HEVC and HDR-coded Main10 input. Version 0.1.10 preserves the session under system overlays, adds automatic smoothing, more detailed diagnostics and experimental DualSense trigger and haptic output. Panel HDR and the new feedback paths still require device verification. The screenshot comes from the software renderer. Local packaging produces an unsigned IPK.
 
 ## Build
 

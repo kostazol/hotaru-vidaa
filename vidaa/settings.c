@@ -109,7 +109,8 @@ typedef struct {
 } Record;
 /* HT01 ends after the pairing. HT02..04 append the first 4, 5 or 6
  * quality bytes. HT05 adds the controller options after all six bytes.
- * HT02..05 end with the same 16-byte diagnostic address. */
+ * HT06 is HT05 with automatic smoothing. All extensions end with the
+ * same 16-byte diagnostic address. */
 enum { RUMBLE_OFF = 1, TOUCH_OFF = 2 };
 typedef struct {
     Record base;
@@ -125,7 +126,7 @@ static bool decode_record(const Stored *full, size_t size, Profile *p) {
     if (!memcmp(full->base.magic, "HT02", 4)) width = 4;
     else if (!memcmp(full->base.magic, "HT03", 4)) width = 5;
     else if (!memcmp(full->base.magic, "HT04", 4)) width = 6;
-    else if (!memcmp(full->base.magic, "HT05", 4)) width = 7;
+    else if (!memcmp(full->base.magic, "HT05", 4) || !memcmp(full->base.magic, "HT06", 4)) width = 7;
     else return false;
     if (size != sizeof(Record) + width + sizeof p->log_ip) return false;
     VideoQuality quality = {0};
@@ -134,6 +135,7 @@ static bool decode_record(const Stored *full, size_t size, Profile *p) {
     memcpy(&quality, full->extra, width == 7 ? sizeof quality : width);
     const char *ip = (const char *)full->extra + width;
     if (!quality_valid(quality) || (width == 4 && quality.bitrate >= 7) ||
+        ((quality.smoothing == QUALITY_AUTO) != (full->base.magic[3] == '6')) ||
         (width < 6 && quality.smoothing >= 3) || ip[15] || (*ip && !vidaa_private(ip))) return false;
     p->quality = quality;
     p->rumble_off = options & RUMBLE_OFF;
@@ -188,12 +190,13 @@ static bool write_record(int d, const Profile *p) {
     VideoQuality q = p->quality;
     /* Choose the oldest lossless representation, including after reverting a setting. */
     uint8_t options = (p->rumble_off ? RUMBLE_OFF : 0) | (p->touch_off ? TOUCH_OFF : 0);
-    size_t width = options ? 7 : q.stock_buffer || q.smoothing >= 3 ? 6 :
+    size_t width = options || q.smoothing == QUALITY_AUTO ? 7 : q.stock_buffer || q.smoothing >= 3 ? 6 :
                    q.codec || q.bitrate >= 7 ? 5 :
                    q.resolution || q.fps || q.bitrate || q.smoothing || p->log_ip[0] ? 4 : 0;
     size_t size = sizeof r.base;
     if (width) {
         r.base.magic[3] = (char)('2' + width - 4);
+        if (q.smoothing == QUALITY_AUTO) r.base.magic[3] = '6';
         memcpy(r.extra, &q, width == 7 ? sizeof q : width);
         if (width == 7) r.extra[6] = options;
         memcpy(r.extra + width, p->log_ip, strlen(p->log_ip));
@@ -287,4 +290,48 @@ bool vidaa_save(const Profile *p) {
     bool ok = access_record(NULL, p);
     storage_error = ok ? 0 : errno;
     return ok;
+}
+
+/* A bounded, non-identifying breadcrumb for loss of the LAN connection.
+ * The owner has to have opted in to diagnostics before the caller writes it. */
+static int checkpoint_file(bool create) {
+    const char *path = getenv("HOTARU_DATA_DIR");
+    if (!path) path = active_path;
+    if (!path) return -1;
+    int dir = private_dir(path, false);
+    if (dir < 0) return -1;
+    int mode = O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW;
+    int fd = openat(dir, "diagnostic.v1", mode | (create ? O_CREAT : 0), 0600);
+    close(dir);
+    if (fd < 0) return -1;
+    struct stat s;
+    if (fstat(fd, &s) || !S_ISREG(s.st_mode) || s.st_uid != geteuid() ||
+        s.st_nlink != 1 || (s.st_mode & 0777) != 0600 || s.st_size > 1) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+void vidaa_diag_mark(DiagnosticCheckpoint event) {
+    if ((unsigned)event > CHECKPOINT_EXIT) return;
+    int fd = checkpoint_file(true);
+    if (fd < 0) return;
+    uint8_t byte = (uint8_t)event;
+    if (pwrite(fd, &byte, 1, 0) != 1) {
+        close(fd);
+        return;
+    }
+    close(fd);
+}
+
+DiagnosticCheckpoint vidaa_diag_take(void) {
+    int fd = checkpoint_file(false);
+    uint8_t byte = 0;
+    if (fd < 0) return CHECKPOINT_NONE;
+    if (pread(fd, &byte, 1, 0) != 1 || byte > CHECKPOINT_EXIT) byte = 0;
+    uint8_t zero = 0;
+    if (pwrite(fd, &zero, 1, 0) != 1) byte = 0;
+    close(fd);
+    return (DiagnosticCheckpoint)byte;
 }

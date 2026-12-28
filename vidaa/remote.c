@@ -21,6 +21,7 @@
 #include "session_events.h"
 #include "stream_socket.h"
 #include "audio_clock.h"
+#include "vidaa_pacer.h"
 
 static ChiakiLog g_log;
 static ChiakiRegist g_reg;
@@ -42,7 +43,7 @@ static uint32_t g_connect_at;
 static Pair g_new;
 static bool g_retry_software;
 static VideoQuality g_requested_quality;
-static atomic_bool g_stopping, g_mismatch, g_blocked;
+static atomic_bool g_stopping, g_mismatch, g_blocked, g_auto_delay;
 static atomic_uint g_last_video, g_delay, g_av_delay;
 
 /* Protect only small value copies. No I/O, waiting for workers or library
@@ -53,6 +54,8 @@ static StreamSocket g_socket;
 static VideoWindow g_peaks;
 static uint32_t g_window_start, g_partial_kib, g_last_rx;
 static bool g_had_rx;
+static uint32_t g_last_packet, g_last_submit;
+static bool g_had_packet, g_had_submit;
 
 static void record_max(unsigned *peak, unsigned value) {
     if (value > *peak) *peak = value;
@@ -61,6 +64,22 @@ static void record_max(unsigned *peak, unsigned value) {
 static void record_time(unsigned *peak, unsigned *interval, unsigned ms) {
     record_max(peak, ms);
     record_max(interval, ms);
+}
+/* The observation is before frame assembly; no packet content is retained. */
+static void observe_packet(void *token, bool video) {
+    if (!video || token != attempt_token() || atomic_load(&g_stopping)) return;
+    uint32_t now = vidaa_time();
+    pthread_mutex_lock(&g_lock);
+    ++g_peaks.packets;
+    if (g_had_packet) {
+        uint32_t gap = now - g_last_packet;
+        record_max(&g_peaks.packet_gap_ms, gap);
+        g_peaks.packet_gap50 += gap >= 50;
+        g_peaks.packet_gap100 += gap >= 100;
+    }
+    g_last_packet = now;
+    g_had_packet = true;
+    pthread_mutex_unlock(&g_lock);
 }
 
 static void output_stats(VideoStatus *status) {
@@ -184,6 +203,7 @@ static unsigned g_motion_seq, g_motion_ts;
 
 static void haptics(uint8_t *data, size_t size, void *token) {
     if (token != attempt_token() || !data || size < 4 || size > 4096) return;
+    dualsense_samples(data, size);
     pthread_mutex_lock(&g_lock);
     uint8_t level;
     if (haptic_feed(&g_rumble.acc, data, size, &level)) g_rumble.left = g_rumble.right = level;
@@ -271,26 +291,38 @@ static void event(ChiakiEvent *e, void *token) {
             pthread_mutex_unlock(&g_lock);
             break;
         }
+        case CHIAKI_EVENT_TRIGGER_EFFECTS: {
+            TriggerEffects effects = {.left = {e->trigger_effects.type_left},
+                                      .right = {e->trigger_effects.type_right}};
+            memcpy(effects.left + 1, e->trigger_effects.left, 10);
+            memcpy(effects.right + 1, e->trigger_effects.right, 10);
+            dualsense_trigger(&effects);
+            break;
+        }
         default: break;
     }
 }
 
 static unsigned g_pace_start, g_pace_delay;
-static pacer_t g_pacer;
+static VidaaPacer g_pacer;
+static bool g_pace_auto;
 
 void remote_set_delay(unsigned ms) {
-    if (!g_active || ms > 200) return;
+    if (!g_active || ms > AUTO_DELAY_COMMAND) return;
     /* A saved live change must not invalidate an otherwise identical
      * software fallback attempt if MI fails later in this session. */
     VideoQuality quality = g_requested_quality;
     for (quality.smoothing = 0; quality_valid(quality); ++quality.smoothing) {
-        if (quality_delay(quality) == ms) break;
+        if (quality_delay_command(quality) == ms) break;
     }
     if (!quality_valid(quality)) return;
     g_requested_quality.smoothing = quality.smoothing;
-    g_video.delay = ms;
+    g_video.delay = quality_delay(quality);
+    g_video.automatic = quality.smoothing == QUALITY_AUTO;
+    atomic_store(&g_auto_delay, g_video.automatic);
+    ms = g_video.delay;
     atomic_store(&g_delay, ms);
-    atomic_store(&g_av_delay, ms);
+    atomic_store(&g_av_delay, g_video.automatic ? 150u : ms);
 }
 
 /* Bound cancellation latency even if the user switches from 200 ms to off.
@@ -299,7 +331,7 @@ static bool playout_wait(uint32_t due, unsigned limit) {
     for (;;) {
         if (atomic_load(&g_stopping)) return false;
         int32_t ms = (int32_t)(due - vidaa_time());
-        if (ms <= 0 || ms > (int32_t)limit || atomic_load(&g_delay) != limit) return true;
+        if (ms <= 0 || ms > (int32_t)limit + 34 || atomic_load(&g_delay) != limit) return true;
         struct timespec nap = {.tv_nsec = (long)(ms > 5 ? 5 : ms) * 1000000};
         nanosleep(&nap, NULL);
     }
@@ -307,21 +339,25 @@ static bool playout_wait(uint32_t due, unsigned limit) {
 
 static uint32_t pace(uint32_t arrival) {
     unsigned delay = atomic_load(&g_delay);
-    if (g_pace_delay != delay) {
-        pacer_reset(&g_pacer);
+    bool automatic = atomic_load(&g_auto_delay);
+    if (g_pace_delay != delay || g_pace_auto != automatic) {
+        g_pacer = (VidaaPacer){0};
         g_pace_start = arrival;
         g_pace_delay = delay;
+        g_pace_auto = automatic;
     }
     if (!delay) return arrival;
     double offset = (uint32_t)(arrival - g_pace_start) + 1.0;
-    unsigned restarts = g_pacer.restarts;
-    double target = pacer_schedule(&g_pacer, offset, 1000.0 / g_video.fps, delay);
-    if (g_pacer.restarts != restarts) {
+    unsigned restarts = g_pacer.restarts, clamps = g_pacer.forced;
+    double target = vidaa_pacer_schedule(&g_pacer, offset, 1000.0 / g_video.fps, delay, automatic);
+    if (g_pacer.restarts != restarts || g_pacer.forced != clamps) {
         pthread_mutex_lock(&g_lock);
-        ++g_video.paced_restarts;
+        g_video.paced_restarts += g_pacer.restarts - restarts;
+        g_peaks.pacing_clamps += g_pacer.forced - clamps;
         pthread_mutex_unlock(&g_lock);
     }
-    atomic_store(&g_av_delay, (unsigned)(g_pacer.delay_ms + 0.5));
+    unsigned estimate = (unsigned)(g_pacer.delay + 0.5);
+    atomic_store(&g_av_delay, estimate > delay ? delay : estimate);
     uint32_t due = g_pace_start + (uint32_t)(target - 1.0);
     playout_wait(due, delay);
     return atomic_load(&g_delay) == delay ? due : vidaa_time();
@@ -450,7 +486,17 @@ static void remember_header(PendingHeader *pending, const uint8_t *bytes, size_t
 static void stream_info(AnnexBInfo info) {
     pthread_mutex_lock(&g_lock);
     AnnexBInfo *out = &g_video.info;
-    if (info.sps) *out = info;
+    if (info.sps) {
+        /* Repeated copies of an unchanged parameter set do not invalidate
+         * previously received static metadata. A new picture format does. */
+        bool same_format = out->sps && out->width == info.width && out->height == info.height &&
+                           out->profile == info.profile && out->pq == info.pq && out->bt2020 == info.bt2020;
+        if (same_format) {
+            info.sei137 |= out->sei137;
+            info.sei144 |= out->sei144;
+        }
+        *out = info;
+    }
     else {
         out->header |= info.header;
         out->sei137 |= info.sei137;
@@ -539,6 +585,19 @@ static void play_video(const uint8_t *bytes, size_t len, uint32_t arrival, unsig
     record_time(&g_video.push_ms, &g_peaks.push_ms, end - begin);
     if (result > 0) ++g_video.samples;
     if (result < 0) ++g_video.errors;
+    if (result > 0 && info.picture) {
+        ++g_peaks.submitted;
+        if (g_had_submit) {
+            uint32_t gap = begin - g_last_submit;
+            record_max(&g_peaks.output_gap_ms, gap);
+            g_peaks.output_gap50 += gap >= 50;
+        }
+        g_had_submit = true;
+        g_last_submit = begin;
+        int32_t late = (int32_t)(begin - due);
+        if (late > 0) record_max(&g_peaks.late_ms, (unsigned)late);
+        g_peaks.late_frames += late >= 8;
+    }
     pthread_mutex_unlock(&g_lock);
     if (result < 0) {
         if (header) remember_header(&g_output_header, bytes, len);
@@ -599,6 +658,7 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
     g_video.fps = fps;
     g_video.mbps = mbps;
     g_video.delay = quality_delay(quality);
+    g_video.automatic = quality.smoothing == QUALITY_AUTO;
     g_video.codec = quality.codec;
     if (*g_video.failure) return VIDEO_FAIL;
     if (g_video.software) {
@@ -610,14 +670,19 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
         media_open_audio();
     }
     g_stereo = g_live = g_wait_pin = g_motion = false;
+    dualsense_reset();
     g_stopping = g_mismatch = g_blocked = false;
     g_drops = g_partial_kib = g_pace_delay = 0;
     g_had_rx = g_audio_pending = g_idr_attempted = false;
+    g_had_packet = g_had_submit = false;
     g_audio_clock = (AudioClock){0};
     g_rx_header.size = g_output_header.size = 0;
     g_requested_epoch = g_accepted_epoch = 0;
     g_idr_epoch = g_idr_tries = 0;
-    g_delay = g_av_delay = g_video.delay;
+    g_delay = g_video.delay;
+    g_av_delay = g_video.automatic ? 150u : g_video.delay;
+    g_auto_delay = g_video.automatic;
+    g_pace_auto = false;
     memset(&g_rumble, 0, sizeof g_rumble);
     g_socket = (StreamSocket){.fd = -1};
     g_peaks = (VideoWindow){0};
@@ -659,6 +724,8 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
     chiaki_session_ctrl_set_display_sink(&g_session, &display);
     chiaki_session_set_video_sample_cb(&g_session, video_frame, token);
     chiaki_session_set_event_cb(&g_session, event, token);
+    g_session.av_observer = observe_packet;
+    g_session.av_observer_user = token;
     if (chiaki_session_start(&g_session) != CHIAKI_ERR_SUCCESS) {
         strcpy(g_video.failure, "Session start");
         chiaki_session_fini(&g_session);
@@ -790,6 +857,7 @@ void remote_stop(void) {
     if (g_releasing || (!g_active && !g_registering)) return;
     atomic_store(&g_stopping, true);
     begin_attempt();
+    dualsense_play(false, false);
     g_close.snapshot = remote_video_status();
     g_close.registration = g_registering;
     g_close.started = false;

@@ -49,6 +49,10 @@ static FILE *fake_fopen(const char *, const char *);
 #undef open
 #undef clock_gettime
 
+void dualsense_attach(const DualSenseIdentity *identity) { (void)identity; }
+void dualsense_detach(void) {}
+DualSenseStatus dualsense_status(void) { return (DualSenseStatus){0}; }
+
 #include <chiaki/controller.h>
 #define SAME(bit, name) _Static_assert((unsigned)(bit) == CHIAKI_CONTROLLER_BUTTON_##name, "wrong " #name)
 SAME(CROSS, CROSS);

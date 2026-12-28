@@ -166,7 +166,7 @@ static void snapshots(void) {
     assert(lanlog_begin(HOST, UINT32_MAX - 10));
     lanlog_send(NULL, 0);
     lanlog_send("Authorization: value", 0);
-    char data[514];
+    char data[LAN_REPORT_SIZE + 32];
     snprintf(data, sizeof data, "%s\n", report);
     lanlog_send(data, 0);
     snprintf(data, sizeof data, "%s\r", report);
@@ -251,7 +251,13 @@ static void retries_and_expiry(void) {
     assert(!strncmp(sender.events[sender.head], "1 3000\n", 7));
     reply(3502, 0, CURLE_RECV_ERROR);
     reply(4502, 0, CURLE_COULDNT_CONNECT);
-    cleared(LOG_FAILED);
+    assert(lanlog_state() == LOG_CONNECTING && sender.reconnecting && !sender.queued);
+    lanlog_tick(9501);
+    assert(!sender.easy);
+    lanlog_tick(9502);
+    identify(9503);
+    assert(lanlog_state() == LOG_ACTIVE && !sender.reconnecting && sender.acknowledged == 0);
+    lanlog_stop();
     assert(lanlog_begin(HOST, 5000));
     identify(5001);
     lanlog_send(report, 5002);

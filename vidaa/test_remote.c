@@ -31,7 +31,7 @@ static ChiakiErrorCode fake_start(ChiakiSession *s) {
     assert(s->connect_info.video_profile.max_fps == (low_profile || expect_cpu ? 30 : 60));
     assert(s->connect_info.video_profile.bitrate == (hevc ? 12000 : low_profile ? 2000 : expect_cpu ? 5000 : 10000));
     assert(s->video_sample_cb && s->audio_sink.frame_cb && s->event_cb && s->display_sink.cantdisplay_cb);
-    assert(s->connect_info.enable_dualsense && s->haptics_sink.frame_cb);
+    assert(s->connect_info.enable_dualsense && s->haptics_sink.frame_cb && s->av_observer);
     s->stream_connection.takion.sock = -1;
     return fail_start ? CHIAKI_ERR_UNKNOWN : CHIAKI_ERR_SUCCESS;
 }
@@ -350,11 +350,19 @@ static void check_intervals(Pair *p) {
     assert(remote_video_status().rcvbuf_target == 4194304 && !remote_video_status().drops_known);
     remote_set_delay(200);
     assert(remote_video_status().delay == 200);
+    remote_set_delay(AUTO_DELAY_COMMAND);
+    assert(remote_video_status().automatic && remote_video_status().delay == 200 &&
+           remote_video_status().delay_ms == 150);
     remote_set_delay(0);
-    assert(!remote_video_status().delay && !remote_video_status().delay_ms);
+    assert(!remote_video_status().delay && !remote_video_status().delay_ms && !remote_video_status().automatic);
     g_video.kib = 1024;
     g_had_rx = true;
     g_last_rx = vidaa_time() - 150;
+    g_session.av_observer(g_session.av_observer_user, false);
+    assert(!g_peaks.packets);
+    g_had_packet = true;
+    g_last_packet = vidaa_time() - 100;
+    g_session.av_observer(g_session.av_observer_user, true);
     assert(send_avc(0x65));
     g_last_rx = vidaa_time() - 50;
     assert(send_avc(0x65));
@@ -364,6 +372,8 @@ static void check_intervals(Pair *p) {
     assert(w.number == 1 && remote_window_number() == 1);
     assert(w.ms == 1000 && w.frames == 2 && w.kbps == 8389 && w.fps10 == 20);
     assert(w.gap_ms >= 150 && w.gap50 == 2 && w.gap100 >= 1 && !w.drops_known);
+    assert(w.packets == 1 && w.packet_gap_ms >= 100 && w.packet_gap100 == 1);
+    assert(w.submitted == 2);
     close_window(g_window_start + 500, false);
     assert(remote_video_status().window.frames == 2);
     close_window(g_window_start + 1000, false);
@@ -374,6 +384,25 @@ static void check_intervals(Pair *p) {
     assert(send_avc(0x65));
     stop_and_drain();
     assert(!g_queue && remote_video_status().window.ms == 1000);
+}
+
+static void check_vidaa_pacer(void) {
+    VidaaPacer short_delay = {0}, auto_delay = {0};
+    double previous = 0;
+    for (unsigned i = 0; i < 1800; ++i) {
+        double period = 1000.0 / 60;
+        double arrival = i * period + 1;
+        if (i % 24 < 6) arrival = (i - i % 24 + 6) * period + 1;
+        double due = vidaa_pacer_schedule(&auto_delay, arrival, period, 200, true);
+        vidaa_pacer_schedule(&short_delay, arrival, period, 60, false);
+        assert(due >= arrival && due <= arrival + 200 + period + 0.01 && due >= previous);
+        previous = due;
+    }
+    assert(short_delay.restarts > 30 && auto_delay.restarts < short_delay.restarts / 4);
+    double later = previous + 250;
+    unsigned restarts = auto_delay.restarts;
+    assert(vidaa_pacer_schedule(&auto_delay, later, 1000.0 / 60, 200, true) >= later);
+    assert(auto_delay.restarts == restarts + 1 && auto_delay.reserve <= 200);
 }
 
 static void check_recovery(Pair *p) {
@@ -564,6 +593,7 @@ int main(void) {
     check_pacing(142, 150, 0);
     check_pacing(142, 200, 0);
     check_intervals(&p);
+    check_vidaa_pacer();
     check_recovery(&p);
     check_audio_clock();
     check_prohibited_and_cancel(&p);

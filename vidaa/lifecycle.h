@@ -20,6 +20,9 @@ bool lifecycle_destroyed(void);
 
 /* Initially active. Drain and ignore input while a system overlay holds focus. */
 bool lifecycle_focused(void);
+/* Loss of focus alone can be the TV's own picture-settings overlay. */
+bool lifecycle_suspended(void);
+unsigned lifecycle_suspend_generation(void);
 
 /* Call after releasing the session and window, including on partial startup.
  * Then flush diagnostics and use _exit to avoid unloading code beneath SDK threads. */

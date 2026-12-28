@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "dualsense.h"
 
 typedef enum {
     VIDAA_NONE, VIDAA_UP, VIDAA_DOWN, VIDAA_LEFT, VIDAA_RIGHT, VIDAA_OK, VIDAA_BACK, VIDAA_HOME,
@@ -28,6 +29,7 @@ typedef struct {
     bool connected, touch, motion, rumble;
     int battery; /* 0..100, or -1 if unavailable */
     uint32_t scan_us, gap_ms; /* latest input scan, peak poll interval during play */
+    DualSenseStatus ds;
 } PadStatus;
 
 /* Poll on the UI thread. Always fills state, neutral when disconnected.

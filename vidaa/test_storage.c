@@ -154,6 +154,8 @@ static void formats(const char *path) {
     p.quality.smoothing = 5;
     assert(vidaa_save(&p) && vidaa_load(&p) && quality_delay(p.quality) == 100);
     p.quality.smoothing = 6;
+    assert(vidaa_save(&p) && vidaa_load(&p) && p.quality.smoothing == QUALITY_AUTO);
+    p.quality.smoothing = 7;
     assert(!vidaa_save(&p) && vidaa_storage_error() == EINVAL);
     p.quality.smoothing = 2;
     for (unsigned i = 7; i < sizeof rates / sizeof rates[0]; ++i) {
@@ -253,8 +255,13 @@ int main(void) {
     assert(!vidaa_load(&current) && vidaa_storage_error() == EACCES && !current.paired);
     assert(!vidaa_save(&empty) && vidaa_storage_error() == EACCES);
     assert(!chmod(custom, 0700) && vidaa_load(&current) && current.paired && !vidaa_storage_error());
+    vidaa_diag_mark(CHECKPOINT_FOCUS);
+    assert(vidaa_diag_take() == CHECKPOINT_FOCUS && vidaa_diag_take() == CHECKPOINT_NONE);
+    char checkpoint[200];
+    snprintf(checkpoint, sizeof checkpoint, "%s/diagnostic.v1", custom);
+    assert(!unlink(checkpoint));
     remove_profile(custom);
     assert(!rmdir(tmp));
-    puts("PASS: HT01/02/03/04/05 profiles, rollback, controllers, codecs, pairing, fallback, forget and permissions");
+    puts("PASS: HT01-06 profiles, rollback, controllers, codecs, pairing, fallback, forget and private diagnostic checkpoint");
     return 0;
 }

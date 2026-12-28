@@ -7,7 +7,8 @@ enum { STREAM_AVC, STREAM_HEVC, STREAM_HDR, STREAM_CODEC_COUNT };
 typedef struct { uint8_t resolution, fps, bitrate, smoothing, codec, stock_buffer; } VideoQuality;
 /* Keep the original HT02 indexes on disk, step through the menu in Mbps order. */
 static const uint8_t quality_rates[] = {10,15,20,2,4,6,8,12,25,30,40,50};
-static const uint8_t quality_delays[] = {60,120,0,150,200,100};
+enum { QUALITY_AUTO = 6, AUTO_DELAY_COMMAND = 201 };
+static const uint8_t quality_delays[] = {60,120,0,150,200,100,200};
 static inline bool quality_valid(VideoQuality q) {
     return q.resolution < 4 && q.fps < 2 && q.bitrate < sizeof quality_rates &&
            q.smoothing < sizeof quality_delays && q.codec < STREAM_CODEC_COUNT && q.stock_buffer < 2;
@@ -34,8 +35,11 @@ static inline unsigned quality_mbps(VideoQuality q) {
 static inline unsigned quality_delay(VideoQuality q) {
     return quality_delays[q.smoothing];
 }
+static inline unsigned quality_delay_command(VideoQuality q) {
+    return q.smoothing == QUALITY_AUTO ? AUTO_DELAY_COMMAND : quality_delay(q);
+}
 static inline uint8_t quality_step_delay(unsigned index, int direction) {
-    static const uint8_t order[] = {2,0,5,1,3,4};
+    static const uint8_t order[] = {2,0,5,1,3,4,QUALITY_AUTO};
     for (unsigned i = 0; i < sizeof order; ++i)
         if (order[i] == index)
             return order[(i + (direction < 0 ? sizeof order - 1 : 1)) % sizeof order];

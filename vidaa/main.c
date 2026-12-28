@@ -40,13 +40,29 @@ static int run(void) {
         m.notice = NO_STORE;
     }
     diagnostic_record(&m, m.storage_error ? "store read failed" : "storage");
+    static const char *const previous[] = {"", "prior focus lost", "prior foreground", "prior suspend", "prior exit"};
+    DiagnosticCheckpoint checkpoint = vidaa_diag_take();
+    if (checkpoint != CHECKPOINT_NONE) diagnostic_record(&m, previous[checkpoint]);
     if (!lifecycle_register(VIDAA_REGISTER)) return 10;
     if (!display_open()) return 11;
     bool started = false, focus = true;
+    unsigned suspend_generation = 0;
     uint32_t menu_update = 0;
     while (!g_stop && !lifecycle_destroyed() && !m.quit) {
+        unsigned suspend = lifecycle_suspend_generation();
+        if (suspend_generation != suspend) {
+            suspend_generation = suspend;
+            remote_pad(&(VidaaPad){0});
+            pad_close();
+            if (m.logging == LOG_ACTIVE) vidaa_diag_mark(CHECKPOINT_SUSPEND);
+            diagnostic_record(&m, "sleep");
+            vidaa_suspend(&m);
+            display_reset_input();
+            focus = false;
+        }
         if (lifecycle_focused()) {
             if (!focus) {
+                if (m.logging == LOG_ACTIVE) vidaa_diag_mark(CHECKPOINT_FOREGROUND);
                 diagnostic_record(&m, "foreground");
                 display_reset_input();
                 m.redraw = true;
@@ -59,6 +75,8 @@ static int run(void) {
             pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             m.controller = pad_status();
             display_input(&m, key);
+            bool feedback = vidaa_streaming(&m) && playing && !m.stream_menu && !m.quit;
+            dualsense_play(feedback, !m.settings.rumble_off);
             if (vidaa_streaming(&m)) {
                 bool active = playing && !m.stream_menu && !m.quit;
                 if (m.settings.touch_off) {
@@ -67,18 +85,23 @@ static int run(void) {
                 }
                 remote_pad(active ? &pad : &(VidaaPad){0});
                 uint8_t left, right;
-                if (remote_rumble(&left, &right) && active && !m.settings.rumble_off)
+                if (remote_rumble(&left, &right) && active && !m.settings.rumble_off && !m.controller.ds.hd)
                     pad_rumble(left, right);
-                if (playing && !active) pad_rumble(0, 0);
+                if (!active || m.settings.rumble_off || m.controller.ds.hd) pad_rumble(0, 0);
             } else if (playing) {
                 pad_rumble(0, 0);
             }
         } else if (focus) {
-            diagnostic_record(&m, "sleep");
+            if (m.logging == LOG_ACTIVE) vidaa_diag_mark(CHECKPOINT_FOCUS);
+            diagnostic_record(&m, "focus lost");
             focus = false;
+            dualsense_play(false, false);
             remote_pad(&(VidaaPad){0});
             pad_close();
-            vidaa_suspend(&m);
+            /* A TV volume or picture-settings overlay temporarily owns input.
+             * Keep the video plane, network session and opted-in journal live. */
+            m.controller = pad_status();
+            pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             display_reset_input();
         }
         if (m.quit) break;
@@ -90,7 +113,7 @@ static int run(void) {
             if (m.page == DIAGNOSTICS) diagnostic_report(&m);
             m.redraw = true;
         }
-        vidaa_tick(&m);
+        if (!lifecycle_suspended()) vidaa_tick(&m);
         diagnostic_tick(&m);
         if (m.page == PLAYING && m.stream_menu) {
             uint32_t now = vidaa_time();
@@ -115,6 +138,7 @@ static int run(void) {
         usleep(m.page == PLAYING ? 4000 : 12000);
     }
     if (m.logging == LOG_ACTIVE) {
+        vidaa_diag_mark(CHECKPOINT_EXIT);
         diagnostic_record(&m, "exit");
         /* Bound the final flush even when the laptop went to sleep. */
         for (int i = 0; i < 10; ++i) {
@@ -142,6 +166,8 @@ int main(int argc, char **argv) {
     search_end();
     remote_stop();
     pad_close();
+    /* Allow the output worker to clear the controller before exiting the process. */
+    usleep(30000);
     /* Never wait indefinitely on a stalled driver during app destruction. */
     for (unsigned i = 0; i < 200 && remote_closing(); ++i) {
         if (remote_cleanup()) break;

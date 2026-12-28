@@ -25,11 +25,13 @@ static inline const char *video_stream_name(unsigned stream) {
 typedef struct {
     uint32_t ms, frames, kib, lost, fec, restarts, drops, gap_ms, queue_ms, push_ms;
     uint32_t queue_drops, audio_drops, fps10, kbps, gap50, gap100, number;
+    uint32_t packets, packet_gap_ms, packet_gap50, packet_gap100;
+    uint32_t submitted, output_gap_ms, output_gap50, late_frames, late_ms, pacing_clamps;
     bool drops_known;
 } VideoWindow;
 
 typedef struct {
-    bool attempted, software, busy;
+    bool attempted, software, busy, automatic;
     uint32_t samples, errors, audio;
     unsigned height, fps, mbps, delay;
     unsigned codec, stream;

@@ -125,12 +125,15 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
     const MediaStats *d = &v->media;
     const AnnexBInfo *a = &v->info;
     int n = snprintf(out, LAN_REPORT_SIZE,
-        "%s\nT2 %u %u %u %u %u %u\n"
+        "%s\nT3 %u %u %u %u %u %u\n"
         "W %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "AV %u %u %u %u %u %u %u\n"
         "MI2 %u %u %u %u %u %u %u %u %u\n"
         "SPS %u %u %u %u %u %u %u %u %u\n"
-        "PAD %u %u %u %u %u %u",
+        "PAD %u %u %u %u %u %u\n"
+        "RX3 %u %u %u %u\n"
+        "OUT3 %u %u %u %u %u %u %u %u\n"
+        "DS3 %u %u %u %u %u %u %u %u",
         m->report, v->rcvbuf_before, v->rcvbuf_target, v->rcvbuf_after, (unsigned)v->rcvbuf_set,
         (unsigned)v->drops_known, v->socket_drops,
         w->number, w->ms, w->frames, w->kib, w->fps10, w->kbps, w->lost, w->fec, w->restarts,
@@ -142,7 +145,13 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         a->width, a->height, a->profile, (unsigned)a->sps, (unsigned)a->vui, (unsigned)a->pq,
         (unsigned)a->bt2020, (unsigned)a->sei137, (unsigned)a->sei144,
         (unsigned)m->controller.connected, (unsigned)m->controller.touch, (unsigned)m->controller.motion,
-        (unsigned)m->controller.rumble, m->controller.scan_us, m->controller.gap_ms);
+        (unsigned)m->controller.rumble, m->controller.scan_us, m->controller.gap_ms,
+        w->packets, w->packet_gap_ms, w->packet_gap50, w->packet_gap100,
+        w->submitted, w->output_gap_ms, w->output_gap50, w->late_frames, w->late_ms,
+        w->pacing_clamps, (unsigned)v->automatic, d->clock_valid,
+        (unsigned)m->controller.ds.triggers, (unsigned)m->controller.ds.hd, m->controller.ds.effects_received,
+        m->controller.ds.effects, m->controller.ds.haptics_received, m->controller.ds.haptic_reports,
+        m->controller.ds.errors, m->controller.ds.dropped);
     return n > 0 && n < LAN_REPORT_SIZE;
 }
 
@@ -162,12 +171,14 @@ void diagnostic_tick(Model *m) {
         if (m->logging == LOG_ACTIVE) diagnostic_record(m, "enabled");
         if (m->page == DIAGNOSTICS) diagnostic_report(m);
         m->redraw = true;
+        return;
     }
     /* Align with completed windows. Two independent one-second timers can
      * drift, duplicate an interval and omit the next one after a slow tick. */
     if (m->logging == LOG_ACTIVE &&
         ((vidaa_streaming(m) && m->last_window != remote_window_number()) ||
-         (m->page == CONNECTING && now - m->last_report >= 1000))) {
+         ((m->page == CONNECTING || m->page == RETRYING) && now - m->last_report >= 1000) ||
+         (!vidaa_streaming(m) && now - m->last_report >= 5000))) {
         snapshot(m);
     }
 }

@@ -1,0 +1,25 @@
+diff --git a/lib/include/chiaki/session.h b/lib/include/chiaki/session.h
+--- a/lib/include/chiaki/session.h
++++ b/lib/include/chiaki/session.h
+@@ -251,6 +251,9 @@
+ 	ChiakiAudioSink audio_sink;
+ 	ChiakiAudioSink haptics_sink;
+ 	ChiakiCtrlDisplaySink display_sink;
++	/* Called for each parsed AV packet before frame assembly; metadata only. */
++	void (*av_observer)(void *user, bool video);
++	void *av_observer_user;
+ 
+ 	ChiakiThread session_thread;
+ 
+diff --git a/lib/src/streamconnection.c b/lib/src/streamconnection.c
+--- a/lib/src/streamconnection.c
++++ b/lib/src/streamconnection.c
+@@ -414,6 +414,8 @@
+ 			stream_connection_takion_data(stream_connection, event->data.data_type, event->data.buf, event->data.buf_size);
+ 			break;
+ 		case CHIAKI_TAKION_EVENT_TYPE_AV:
++			if(stream_connection->session->av_observer)
++				stream_connection->session->av_observer(stream_connection->session->av_observer_user, event->av->is_video);
+ 			stream_connection_takion_av(stream_connection, event->av);
+ 			break;
+ 		default:

@@ -200,7 +200,8 @@ static void quality_screen(const Model *m, bool english) {
     snprintf(values[0], sizeof values[0], "%up", quality_height(q));
     snprintf(values[1], sizeof values[1], TR("%u кадров/с", "%u fps"), quality_fps(q));
     snprintf(values[2], sizeof values[2], TR("%u Мбит/с", "%u Mbps"), quality_mbps(q));
-    if (quality_delay(q)) snprintf(values[3], sizeof values[3], TR("%u мс", "%u ms"), quality_delay(q));
+    if (q.smoothing == QUALITY_AUTO) snprintf(values[3], sizeof values[3], "%s", TR("Авто (до 200)", "Auto (up to 200)"));
+    else if (quality_delay(q)) snprintf(values[3], sizeof values[3], TR("%u мс", "%u ms"), quality_delay(q));
     else snprintf(values[3], sizeof values[3], "%s", TR("Выкл.", "Off"));
     snprintf(values[4], sizeof values[4], "%s", quality_codec_name(q.codec));
     snprintf(values[5], sizeof values[5], "%s", q.stock_buffer ? TR("Обычный", "Default") : TR("4 МиБ", "4 MiB"));
@@ -238,7 +239,7 @@ static void form(const Model *m, bool english) {
                           pc ? TR("Адрес ПК", "PC address") : address ? TR("Адрес PS5", "PS5 address") : account ? "PSN Account ID" :
                           pin ? TR("Код сопряжения", "Pairing code") : TR("Код входа", "Login passcode");
     text(80, 206, 620, HERO, INK, heading, false);
-    const char *first = pc ? TR("Журнал на ПК по HTTP до 30 минут или выхода.", "Send logs via HTTP for 30 minutes or until exit.") :
+    const char *first = pc ? TR("Журнал на ПК по HTTP до 2 часов или выхода.", "Send logs via HTTP for 2 hours or until exit.") :
         change ? TR("Проверим, что это уже привязанная PS5.", "We'll check that this is your paired PS5.") :
         address ? TR("Нужен IPv4 из вашей домашней сети.", "Use an IPv4 address on your home network.") :
         account ? TR("Введите числовой идентификатор аккаунта.", "Enter the decimal ID of your PSN account.") :
@@ -451,6 +452,10 @@ static void controller_status(const Model *m, bool english) {
         text(x, 600, 20, BODY, enabled[i] ? BG : MUTED, enabled[i] ? "+" : "-", true);
         text(x+28, 601, 124, BODY, enabled[i] ? INK : MUTED, names[i], false);
     }
+    if (pad->ds.triggers || pad->ds.hd)
+        text(96, 627, 476, BODY, FOCUS,
+             pad->ds.hd ? TR("Курки и HD отдача доступны", "Triggers + HD haptics available") :
+                          TR("Адаптивные курки доступны", "Adaptive triggers available"), false);
 }
 
 static void stream_panel(const Model *m, bool english) {
@@ -466,11 +471,13 @@ static void stream_panel(const Model *m, bool english) {
     text(96, 76, 218, TITLE, INK, TR("Игра", "Play"), false);
     char mode[64];
     snprintf(mode, sizeof mode, "%s  /  %s  /  %up", m->video.software ? "CPU" : "MI",
-             video_stream_name(m->video.stream), m->video.height);
+             m->video.info.pq && m->video.info.bt2020 ? "HDR PQ" : video_stream_name(m->video.stream), m->video.height);
     text(320, 74, 252, BODY, FOCUS, mode, true);
     char smoothing[96];
     unsigned delay = quality_delay(m->settings.quality);
-    if (delay) snprintf(smoothing, sizeof smoothing, TR("<   Сглаживание   %u мс   >", "<   Smoothing   %u ms   >"), delay);
+    if (m->settings.quality.smoothing == QUALITY_AUTO)
+        snprintf(smoothing, sizeof smoothing, TR("<   Авто   %u мс   >", "<   Auto   %u ms   >"), m->video.delay_ms);
+    else if (delay) snprintf(smoothing, sizeof smoothing, TR("<   Сглаживание   %u мс   >", "<   Smoothing   %u ms   >"), delay);
     else snprintf(smoothing, sizeof smoothing, "%s", TR("<   Сглаживание   Выкл.   >", "<   Smoothing   Off   >"));
     const char *items[MENU_COUNT] = {
         [MENU_RESUME] = TR("Продолжить", "Resume"),

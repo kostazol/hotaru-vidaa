@@ -7,9 +7,9 @@
       "tests": ["test_hotaru_queue.c"], "tv": "pending"
     },
     {
-      "id": "pacing", "status": "direct", "behavior": "Live smoothing and restart after gaps",
-      "source": ["src/media/pacer.c","src/media/pacer.h"], "adapters": ["remote.c"],
-      "tests": ["test_remote.c"], "tv": "pending"
+      "id": "pacing", "status": "adapted", "behavior": "Live smoothing, automatic reserve and bounded restart after gaps",
+      "source": ["src/media/pacer.c","src/media/pacer.h"], "adapters": ["remote.c","vidaa_pacer.h","quality.h"],
+      "tests": ["test_remote.c","test_model.c","test_storage.c"], "tv": "pending"
     },
     {
       "id": "socket", "status": "adapted", "behavior": "Receive buffer comparison and per-socket drops",
@@ -167,14 +167,26 @@
       "tests": ["test_storage.c","test_model.c"], "tv": "pending"
     },
     {
-      "id": "focus", "status": "adapted", "behavior": "Close the active session on application suspension and release input",
-      "source": ["src/main.c","src/platform/display.c"], "adapters": ["main.c","lifecycle.cpp","display.c"],
-      "tests": ["test_lifecycle.cpp","test_model.c","test_display.c"], "tv": "pending"
+      "id": "focus", "status": "adapted", "behavior": "Keep sessions through a system overlay and release resources on application suspension",
+      "source": ["src/main.c","src/platform/display.c"], "adapters": ["main.c","lifecycle.cpp","display.c","model.c","lanlog.c"],
+      "tests": ["test_lifecycle.cpp","test_model.c","test_display.c","test_lanlog.c"], "tv": "pending"
     },
     {
-      "id": "telemetry", "status": "adapted", "behavior": "Window statistics and opt-in sanitized reports",
-      "source": ["src/chiaki/session_real.c","src/ui/log_view.c"], "adapters": ["diagnostics.c","lanlog.c"],
-      "tests": ["test_lanlog.c","test_remote.c"], "tv": "pending"
+      "id": "telemetry", "status": "adapted", "behavior": "Packet, frame, output and controller windows and opt-in sanitized reports",
+      "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["diagnostics.c","lanlog.c","remote.c","media.c","patches/chiaki/09-av-observer.patch"],
+      "tests": ["test_lanlog.c","test_remote.c","test_media.c"], "tv": "pending"
+    },
+    {
+      "id": "dualsense-output", "status": "adapted", "behavior": "Optional matched DualSense USB or Bluetooth trigger and waveform output",
+      "source": ["chiaki-ng","src/input/gamepad.c","src/chiaki/session_real.c"],
+      "adapters": ["dualsense.c","dualsense.h","pad.c","remote.c","main.c"],
+      "tests": ["test_dualsense.c","test_remote.c","test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "controller-speaker", "status": "deferred", "behavior": "Separate controller speaker audio from LAN console",
+      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","dualsense.c"],
+      "tests": ["test_remote.c","test_dualsense.c"], "tv": "pending",
+      "reason": "The pinned protocol has no LAN controller speaker audio lane; newer core speaker routing is cloud-specific. Verify independently before exposing a route."
     },
     {
       "id": "panel", "status": "deferred", "behavior": "Automatic HDR and low-latency display mode",

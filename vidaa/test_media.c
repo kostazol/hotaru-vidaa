@@ -520,7 +520,7 @@ static void playback_metrics(void) {
     }
     MediaStats v = media_stats();
     assert(g_test.clock_calls == 4 && v.clock_samples == 3 && v.clock_advances == 1);
-    assert(v.lag_ms == 47 * 16 - 480 && v.ready == MI_FRAME_CHANGED);
+    assert(!v.clock_valid && !v.lag_ms && v.ready == MI_FRAME_CHANGED);
     assert(media_pcm_delay() == 0);
     g_test.queued = 2400;
     assert(media_audio(g_samples, 1));

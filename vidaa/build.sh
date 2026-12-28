@@ -29,7 +29,7 @@ flags=(-Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -fvisibilit
 "$CC" -std=c11 "${flags[@]}" -c src/media/pacer.c -o "$out/pacer.o"
 "$CC" -std=c11 "${flags[@]}" -c src/input/haptic.c -o "$out/haptic.o"
 objects=("$out/feeder.o" "$out/qrcodegen.o" "$out/pacer.o" "$out/haptic.o")
-for src in vidaa/{main,display,model,draw,diagnostics,lanlog,settings,pad,search,remote,media,software,hotaru_queue,http,lookup,phone,psn}.c; do
+for src in vidaa/{main,display,model,draw,diagnostics,lanlog,settings,pad,dualsense,search,remote,media,software,hotaru_queue,http,lookup,phone,psn}.c; do
     obj="$out/$(basename "$src" .c).o"
     "$CC" -std=gnu11 "$src" -c -o "$obj" "${flags[@]}" -I"$out" -include "$out/version.h" -isystem "$deps/include"
     objects+=("$obj")

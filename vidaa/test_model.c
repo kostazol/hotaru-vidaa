@@ -1038,11 +1038,13 @@ static void stream_test(void) {
     assert(!m.stream_menu && active);
     vidaa_key(&m, VIDAA_BACK);
     vidaa_key(&m, VIDAA_DOWN);
-    for (int i = 0; i < 6; ++i) vidaa_key(&m, VIDAA_L1);
+    for (int i = 0; i < 7; ++i) vidaa_key(&m, VIDAA_L1);
     assert(!m.settings_pending && live_delay == 60);
     vidaa_key(&m, VIDAA_L1);
     Profile loaded;
     assert(!live_delay && active && m.settings_pending && vidaa_load(&loaded) && quality_delay(loaded.quality) == 60);
+    vidaa_key(&m, VIDAA_LEFT);
+    assert(live_delay == AUTO_DELAY_COMMAND);
     vidaa_key(&m, VIDAA_LEFT);
     vidaa_tick(&m);
     assert(m.settings_pending && vidaa_load(&loaded) && quality_delay(loaded.quality) == 60);
@@ -1117,7 +1119,8 @@ static void stream_test(void) {
     verified_action(&m, false, READY_5 HOST_ID);
     next_result = RP_IN_USE;
     vidaa_tick(&m);
-    assert(m.page == HOME && m.notice == BUSY_CONSOLE);
+    assert(m.page == RETRYING && m.restarting && m.retries == 1);
+    vidaa_key(&m, VIDAA_BACK);
     begin_restart(&m);
     vidaa_key(&m, VIDAA_BACK);
     assert(m.page == HOME && !m.restarting && !active);
@@ -1130,7 +1133,8 @@ static void stream_test(void) {
     assert(m.page == HOME && m.notice == BUSY_CONSOLE && !m.restarting && !active);
     connect_result = OUTPUT_BUSY;
     verified_action(&m, false, READY_5 HOST_ID);
-    assert(m.page == HOME && m.notice == WAIT_DECODER && !active && !m.restarting);
+    assert(m.page == RETRYING && !active && m.restarting);
+    vidaa_key(&m, VIDAA_BACK);
     connect_result = WAIT;
     const Result reasons[] = {RP_REFUSED, RP_VERSION, RP_TIMEOUT, REQUEST_FAILED, VIDEO_FAIL, OUTPUT_BUSY};
     const Notice notices[] = {REFUSED, INCOMPATIBLE, TIMED_OUT, CHECK_PAIR, NO_VIDEO, WAIT_DECODER};
@@ -1203,7 +1207,8 @@ static void closing_test(void) {
     check_unicast(&m, READY_5 HOST_ID);
     next_result = RP_IN_USE;
     vidaa_tick(&m);
-    assert(m.page == HOME && m.notice == BUSY_CONSOLE && !m.restarting);
+    assert(m.page == RETRYING && m.restarting && m.retries == 1);
+    vidaa_key(&m, VIDAA_BACK);
 }
 
 static void overlay_test(const char *tmp) {

@@ -1,6 +1,6 @@
 # PS Remote Play for VIDAA
 
-This client uses the threaded media queues, pacer and haptics converter from [Hotaru](https://github.com/renjfk/hotaru-webos)
+This client uses the threaded media queues, adaptive pacing reference and haptics converter from [Hotaru](https://github.com/renjfk/hotaru-webos)
 and the [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) Remote Play library.
 Their AGPLv3 terms with additional OpenSSL permissions are in LICENSE and licenses/chiaki-ng.txt.
 The VIDAA frontend, controller drawing, launcher and packaging are specific to this port.
@@ -9,6 +9,10 @@ Local changes under vidaa/patches/chiaki cover optional display notifications,
 CTRL errors, shutdown, PIN handling, packet and video loss accounting, audio
 redundancy and cancellation of the connection probe. Apply them only to the
 listed revision before compiling both the library and the client.
+An optional AV observer measures arrival intervals before frame assembly.
+DualSense reports follow the Linux hid-playstation and SDL HIDAPI PS5
+layouts and the public Bluetooth 0x32 haptic layout described by
+[DualPlay](https://github.com/maicolloaiza10150/DualPlay) and SAxense.
 
 The licenses directory contains the notices for the linked code and the embedded glyphs.
 

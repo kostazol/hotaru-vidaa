@@ -24,6 +24,19 @@ struct AppEvents {
     const Text name;
     std::atomic<bool> destroyed{ false };
     std::atomic<bool> focused{ true };
+    std::atomic<bool> suspended{ false };
+    std::atomic<unsigned> suspend_generation{ 0 };
+
+    int suspend_requested() {
+        if (!suspended.exchange(true)) ++suspend_generation;
+        /* Preserve the SDK's existing synchronous response. Cleanup
+         * runs on the UI thread after this notification. */
+        return -1;
+    }
+    int resume_requested() {
+        suspended.store(false);
+        return 0;
+    }
 
     /* Method order follows the native callback interface. No UI work on RPC threads. */
     virtual ~AppEvents() = default;
@@ -33,15 +46,16 @@ struct AppEvents {
         return 0;
     }
     virtual int destroy_extended(Text, Text) { return destroy({}, {}); }
-    virtual int suspend(Text, Text) { return -1; }
-    virtual int suspend_extended(Text, Text) { return -1; }
-    virtual int resume(Text, Text) { return 0; }
-    virtual int resume_extended(Text, Text) { return 0; }
-    virtual int suspending_to_ram(Text, int) { return -1; }
-    virtual int suspend_to_ram(Text, int) { return -1; }
-    virtual int resume_from_ram(Text, int) { return 0; }
-    virtual int resuming_from_ram(Text, int) { return 0; }
+    virtual int suspend(Text, Text) { return suspend_requested(); }
+    virtual int suspend_extended(Text, Text) { return suspend_requested(); }
+    virtual int resume(Text, Text) { return resume_requested(); }
+    virtual int resume_extended(Text, Text) { return resume_requested(); }
+    virtual int suspending_to_ram(Text, int) { return suspend_requested(); }
+    virtual int suspend_to_ram(Text, int) { return suspend_requested(); }
+    virtual int resume_from_ram(Text, int) { return resume_requested(); }
+    virtual int resuming_from_ram(Text, int) { return resume_requested(); }
     virtual int gained_focus() {
+        resume_requested();
         focused.store(true);
         return 0;
     }
@@ -50,13 +64,13 @@ struct AppEvents {
         return 0;
     }
     virtual int resources_ready() { return !destroyed.load(); }
-    virtual int release_resources() { return -1; }
+    virtual int release_resources() { return suspend_requested(); }
     virtual int status(Text, Text) { return 0; }
     virtual int message(Text, Text, Text) { return 0; }
     virtual int key(void *) { return 0; }
     virtual Text application_name() { return name; }
     virtual int query(Text, Text, Text) { return -1; }
-    virtual int client_suspend(Text) { return -1; }
+    virtual int client_suspend(Text) { return suspend_requested(); }
     virtual int client_ready(Text) { return 0; }
 };
 
@@ -174,8 +188,11 @@ bool lifecycle_register(const char *register_name) {
 bool lifecycle_destroyed(void) { return g_manager.events && g_manager.events->destroyed.load(); }
 
 bool lifecycle_focused(void) {
-    return !g_manager.events || (g_manager.events->focused.load() && !lifecycle_destroyed());
+    return !g_manager.events || (g_manager.events->focused.load() && !lifecycle_destroyed() && !lifecycle_suspended());
 }
+
+bool lifecycle_suspended(void) { return g_manager.events && g_manager.events->suspended.load(); }
+unsigned lifecycle_suspend_generation(void) { return g_manager.events ? g_manager.events->suspend_generation.load() : 0; }
 
 bool lifecycle_started(void) {
     if (g_manager.phase != Phase::registered || lifecycle_destroyed()) return false;

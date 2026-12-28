@@ -10,14 +10,15 @@
 #include <string.h>
 
 enum {
-    SESSION_MS = 30 * 60 * 1000, TRANSFER_MS = 2000, ATTEMPTS = 3,
+    SESSION_MS = 120 * 60 * 1000, TRANSFER_MS = 2000, ATTEMPTS = 3,
     QUEUE_SIZE = 8, BODY_SIZE = LAN_REPORT_SIZE + 32, TOKEN_SIZE = 32
 };
 
 static struct {
     LanlogState state;
     char ip[INET_ADDRSTRLEN], token[TOKEN_SIZE + 1];
-    uint32_t started, launched, last_try, acknowledged;
+    uint32_t started, launched, last_try, acknowledged, reconnect_at;
+    bool had_active, reconnecting;
     unsigned head, queued, attempts;
     char events[QUEUE_SIZE][BODY_SIZE];
     CURLM *multi;
@@ -134,7 +135,8 @@ bool lanlog_begin(const char *ip, uint32_t now) {
  * reject URLs, key/value input, control characters and extra lines. */
 static bool metrics(const char *line) {
     static const struct { const char *tag; unsigned fields; } rows[] = {
-        {"T2", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6}
+        {"T3", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
+        {"RX3", 4}, {"OUT3", 8}, {"DS3", 8}
     };
     for (unsigned i = 0; i < sizeof rows / sizeof *rows; ++i) {
         if (i && *line++ != '\n') return false;
@@ -189,6 +191,8 @@ static void complete(CURLcode result, long status, uint32_t now) {
     release_request();
     if (result == CURLE_OK && sender.state == LOG_CONNECTING && status == 200 && sender.received == TOKEN_SIZE) {
         sender.state = LOG_ACTIVE;
+        sender.had_active = true;
+        sender.reconnecting = false;
     } else if (result == CURLE_OK && sender.state == LOG_ACTIVE && status == 204) {
         OPENSSL_cleanse(sender.events[sender.head], BODY_SIZE);
         sender.head = (sender.head + 1) % QUEUE_SIZE;
@@ -200,7 +204,17 @@ static void complete(CURLcode result, long status, uint32_t now) {
                          /* read_token rejects a server's optional error page. */
                          ((result == CURLE_OK || result == CURLE_WRITE_ERROR) && status >= 500 && status < 600);
         if (temporary && sender.attempts < ATTEMPTS) sender.last_try = now;
-        else fail();
+        else if (sender.had_active && (temporary || (sender.state == LOG_ACTIVE && (status == 403 || status == 409)))) {
+            /* The opted-in receiver may have restarted or temporarily dropped
+             * off the network. Start a fresh authenticated local sequence;
+             * old reports/credentials never cross that boundary. */
+            sender.state = LOG_CONNECTING;
+            sender.reconnecting = true;
+            sender.reconnect_at = now + 5000;
+            sender.attempts = sender.head = sender.queued = sender.acknowledged = 0;
+            OPENSSL_cleanse(sender.token, sizeof sender.token);
+            OPENSSL_cleanse(sender.events, sizeof sender.events);
+        } else fail();
         return;
     }
     sender.attempts = 0;
@@ -210,6 +224,7 @@ void lanlog_tick(uint32_t now) {
     if (!enabled(now)) return;
     if (!sender.easy) {
         if (sender.state == LOG_ACTIVE && !sender.queued) return;
+        if (sender.reconnecting && (int32_t)(now - sender.reconnect_at) < 0) return;
         if (sender.attempts && now - sender.last_try < 500u * sender.attempts) return;
         if (!launch(now)) return;
     }

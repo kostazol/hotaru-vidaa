@@ -19,12 +19,13 @@ cc -std=c11 "${common[@]}" -I"$out" -DHOTARU_LAYOUT_TEST vidaa/test_draw.c vidaa
 for unit in media annexb display pad phone storage; do
     cc -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit"
 done
+cc -std=c11 "${common[@]}" -pthread vidaa/test_dualsense.c -ldl -o "$tests/dualsense"
 c++ -std=c++14 "${common[@]}" -isystem "$work/boost/usr/include" vidaa/test_lifecycle.cpp -ldl -o "$tests/lifecycle"
 for unit in lookup psn lanlog; do
     cc -std=c11 "${common[@]}" -I"$out" -isystem "$deps/include" "vidaa/test_$unit.c" -o "$tests/$unit" \
         -l:libcurl.so.4 -l:libjson-c.so.5 -lcrypto
 done
-for unit in queue model storage display media annexb pad lifecycle lookup phone psn lanlog; do "$tests/$unit"; done
+for unit in queue model storage display media annexb pad dualsense lifecycle lookup phone psn lanlog; do "$tests/$unit"; done
 "$tests/draw" dump
 python3 -B - <<'PY'
 from pathlib import Path
@@ -43,7 +44,7 @@ bash vidaa/patches/tests/build.sh "$work/src/chiaki-$(git rev-parse :chiaki-ng)"
 "${qemu[@]}" "$tests/chiaki-arm"
 compile_queue_test "$CC" -arm
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" \
-    vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c src/media/pacer.c src/input/haptic.c "$tests/feeder-arm.o" \
+    vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c vidaa/dualsense.c src/media/pacer.c src/input/haptic.c "$tests/feeder-arm.o" \
     -o "$tests/session-arm" "${libs[@]//@STAGING@/$deps}"
 "$CC" -std=c11 "${common[@]}" -I"$out" vidaa/test_model.c vidaa/model.c vidaa/diagnostics.c vidaa/settings.c -o "$tests/model-arm"
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" vidaa/test_software.c vidaa/software.c \
@@ -52,6 +53,7 @@ compile_queue_test "$CC" -arm
 for unit in media annexb display pad phone storage; do
     "$CC" -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit-arm"
 done
+"$CC" -std=c11 "${common[@]}" -pthread vidaa/test_dualsense.c -ldl -o "$tests/dualsense-arm"
 for unit in lookup psn lanlog; do
     "$CC" -std=c11 "${common[@]}" -I"$out" -isystem "$deps/include" "vidaa/test_$unit.c" -o "$tests/$unit-arm" \
         "${libs[@]//@STAGING@/$deps}"
@@ -62,7 +64,7 @@ lib="$SYSROOT/usr/arm-linux-gnueabihf/lib"
 for unit in model storage; do
     "${QEMU_ARM:-qemu-arm}" -L / "$lib/ld-linux-armhf.so.3" --library-path "$lib" "$tests/$unit-arm"
 done
-for unit in queue display media annexb software pad lifecycle session lookup phone psn lanlog; do "${qemu[@]}" "$tests/$unit-arm"; done
+for unit in queue display media annexb software pad dualsense lifecycle session lookup phone psn lanlog; do "${qemu[@]}" "$tests/$unit-arm"; done
 "${qemu[@]}" "$out/hotaru" --version
 rc=0
 "${qemu[@]}" "$out/hotaru" || rc=$?

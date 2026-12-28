@@ -341,7 +341,7 @@ static void close_quality(Model *m, bool save) {
     }
     if (restart) restart_stream(m);
     else if (m->stream_menu) {
-        if (save && delay) remote_set_delay(quality_delay(m->settings.quality));
+        if (save && delay) remote_set_delay(quality_delay_command(m->settings.quality));
         page(m, PLAYING, saved ? HINT : NO_STORE);
     } else {
         if (save) m->video = (VideoStatus){0};
@@ -402,7 +402,7 @@ static void stream_key(Model *m, VidaaKey key) {
             remember_live_settings(m);
             if (m->stream_focus == MENU_DELAY) {
                 p->quality.smoothing = quality_step_delay(p->quality.smoothing, key == VIDAA_LEFT ? -1 : 1);
-                remote_set_delay(quality_delay(p->quality));
+                remote_set_delay(quality_delay_command(p->quality));
             } else if (m->stream_focus == MENU_RUMBLE) p->rumble_off = !p->rumble_off;
             else p->touch_off = !p->touch_off;
             defer_live_settings(m);
@@ -494,10 +494,11 @@ void vidaa_key(Model *m, VidaaKey key) {
 static void connect_failed(Model *m, Result result, bool setup) {
     remote_stop();
     m->video = remote_video_status();
-    /* A just-ended session can keep the PS5 or the local decoder busy. Only
-     * retry these specific failures on a requested restart, never on Play. */
+    /* A just-ended session may keep PS5 busy. Retry boundedly for any
+     * explicitly initiated Play/restart and allow Back to cancel. */
     if ((result == RP_IN_USE || (setup && result == OUTPUT_BUSY)) &&
-        m->restarting && m->retries < RETRY_LIMIT) {
+        m->retries < RETRY_LIMIT) {
+        m->restarting = true;
         retry(m);
         return;
     }

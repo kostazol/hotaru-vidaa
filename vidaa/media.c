@@ -118,6 +118,7 @@ static struct {
     uint32_t token[8], last_picture, pictures;
     int64_t pts, picture_pts, previous_clock;
     bool no_clock;
+    unsigned clock_still;
     pcm_t *pcm;
 } g_session;
 
@@ -148,7 +149,7 @@ unsigned media_shown(void) { return atomic_load(&g_shown); }
 static struct {
     atomic_bool measuring;
     atomic_uint first_push, first_ready, resumed;
-    atomic_uint clock_samples, clock_advances, lag_ms;
+    atomic_uint clock_samples, clock_advances, lag_ms, clock_valid;
     atomic_uint pcm_ms, pcm_samples, pcm_peak_ms;
 } metrics;
 
@@ -161,6 +162,7 @@ static void reset_metrics(void) {
     atomic_store(&metrics.clock_samples, 0);
     atomic_store(&metrics.clock_advances, 0);
     atomic_store(&metrics.lag_ms, 0);
+    atomic_store(&metrics.clock_valid, 0);
     atomic_store(&metrics.pcm_ms, 0);
     atomic_store(&metrics.pcm_samples, 0);
     atomic_store(&metrics.pcm_peak_ms, 0);
@@ -178,7 +180,8 @@ MediaStats media_stats(void) {
     return (MediaStats){
         .ready = first & 255, .ready_ms = first >> 8, .resumed = atomic_load(&metrics.resumed),
         .clock_samples = atomic_load(&metrics.clock_samples), .clock_advances = atomic_load(&metrics.clock_advances),
-        .lag_ms = atomic_load(&metrics.lag_ms), .pcm_ms = atomic_load(&metrics.pcm_ms),
+        .lag_ms = atomic_load(&metrics.lag_ms), .clock_valid = atomic_load(&metrics.clock_valid),
+        .pcm_ms = atomic_load(&metrics.pcm_ms),
         .pcm_samples = atomic_load(&metrics.pcm_samples), .pcm_peak_ms = atomic_load(&metrics.pcm_peak_ms)
     };
 }
@@ -416,14 +419,21 @@ static void sample_clock(void) {
     _Alignas(8) int64_t time_info[8] = {-1};
     if (!accepted(g_mi.get(g_session.decoder, MI_TIME_INFO, NULL, time_info))) {
         g_session.no_clock = true;
+        atomic_store(&metrics.clock_valid, 0);
+        atomic_store(&metrics.lag_ms, 0);
         return;
     }
     int64_t clock = time_info[0];
     if (clock < 0 || clock > g_session.pts || g_session.pts - clock > UINT32_MAX) return;
-    if (atomic_load(&metrics.clock_samples) && clock > g_session.previous_clock)
+    if (atomic_load(&metrics.clock_samples) && clock > g_session.previous_clock) {
         atomic_fetch_add(&metrics.clock_advances, 1);
+        g_session.clock_still = 0;
+        atomic_store(&metrics.clock_valid, 1);
+    } else if (++g_session.clock_still >= 4) {
+        atomic_store(&metrics.clock_valid, 0);
+    }
     g_session.previous_clock = clock;
-    atomic_store(&metrics.lag_ms, (unsigned)(g_session.pts - clock));
+    atomic_store(&metrics.lag_ms, atomic_load(&metrics.clock_valid) ? (unsigned)(g_session.pts - clock) : 0);
     atomic_fetch_add(&metrics.clock_samples, 1);
 }
 
