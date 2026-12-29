@@ -282,6 +282,7 @@ static void seat_haptics(unsigned seat, const uint8_t *data, size_t size, void *
 }
 static struct {
     bool active, joined, has_account, needs_account, passcode_needed;
+    uint32_t retry_at;
     uint8_t account[8];
     uint8_t left, right;
 } g_extra_seats[VIDAA_MAX_PADS - 1];
@@ -303,6 +304,7 @@ static void seat_event(unsigned seat, bool joined, int refusal, void *token) {
         g_extra_seats[seat - 1].active = false;
         g_extra_seats[seat - 1].has_account = false;
         g_extra_seats[seat - 1].left = g_extra_seats[seat - 1].right = 0;
+        g_extra_seats[seat - 1].retry_at = vidaa_time() + 5000u;
     }
     pthread_mutex_unlock(&g_lock);
     if (!joined) dualsense_play_slot(seat, false, false);
@@ -802,6 +804,7 @@ Result remote_poll(Pair *target) {
         if (core_start_wan(&g_connect_pair, g_video.height, g_video.fps, g_video.mbps,
                            g_video.codec, &callbacks, token) == WAIT)
             return WAIT;
+        g_active = false;
     } else if (r == LOGIN_PIN || r == BAD_LOGIN_PIN) {
         g_wait_pin = true;
     } else if (r == VIDEO_FAIL && !g_headless_rest) {
@@ -844,16 +847,20 @@ static bool pick_secondary_account(uint8_t out[8]) {
 
 static void sync_extra_seats(void) {
     if (!g_active || !g_live || g_headless_rest) return;
+    uint32_t now = vidaa_time();
     for (unsigned seat = 1; seat < VIDAA_MAX_PADS; ++seat) {
         VidaaPad extra_pad;
         bool connected = pad_slot_poll(seat, &extra_pad);
         bool active = g_extra_seats[seat - 1].active;
         if (connected && !active) {
+            if (g_extra_seats[seat - 1].retry_at && (int32_t)(now - g_extra_seats[seat - 1].retry_at) < 0)
+                continue;
             uint8_t acc[8] = {0};
             const uint8_t *account = NULL;
             if (!g_ps4) {
                 if (!pick_secondary_account(acc)) {
                     g_extra_seats[seat - 1].needs_account = true;
+                    g_extra_seats[seat - 1].retry_at = now + 5000u;
                     continue;
                 }
                 account = acc;
@@ -862,8 +869,10 @@ static void sync_extra_seats(void) {
             if (core_seat_add(seat, pad_slot_is_dualsense(seat), account)) {
                 g_extra_seats[seat - 1].active = true;
                 g_extra_seats[seat - 1].has_account = account != NULL;
+                g_extra_seats[seat - 1].retry_at = 0;
                 if (account) memcpy(g_extra_seats[seat - 1].account, acc, 8);
-                dualsense_play_slot(seat, true, g_rumble_enabled);
+            } else {
+                g_extra_seats[seat - 1].retry_at = now + 5000u;
             }
         } else if (!connected && active) {
             core_seat_remove(seat);
@@ -872,14 +881,15 @@ static void sync_extra_seats(void) {
             g_extra_seats[seat - 1].active = g_extra_seats[seat - 1].joined = false;
             g_extra_seats[seat - 1].has_account = g_extra_seats[seat - 1].needs_account = false;
             g_extra_seats[seat - 1].passcode_needed = false;
+            g_extra_seats[seat - 1].retry_at = 0;
             g_extra_seats[seat - 1].left = g_extra_seats[seat - 1].right = 0;
             pthread_mutex_unlock(&g_lock);
         } else if (!connected) {
             g_extra_seats[seat - 1].needs_account = false;
+            g_extra_seats[seat - 1].retry_at = 0;
         }
         if (connected && g_extra_seats[seat - 1].active) {
             core_input_seat(seat, &extra_pad);
-            dualsense_play_slot(seat, true, g_rumble_enabled);
             uint8_t l = 0, r = 0;
             if (g_rumble_enabled && remote_seat_rumble(seat, &l, &r)) pad_slot_rumble(seat, l, r);
             else pad_slot_rumble(seat, 0, 0);

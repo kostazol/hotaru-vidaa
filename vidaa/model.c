@@ -631,14 +631,22 @@ void vidaa_key(Model *m, VidaaKey key) {
                 (void)remote_remove_console(&previous);
                 m->console_count = remote_list_consoles(m->consoles, VIDAA_MAX_CONSOLES);
                 if (m->console_count > 0) {
-                    m->active_console = 0;
-                    m->settings.pair = m->consoles[0].pair;
-                    m->settings.paired = true;
-                    m->pair_ps4 = m->consoles[0].ps4;
-                    search_set_ps4(m->pair_ps4);
-                    remote_set_ps4(m->pair_ps4);
-                    (void)save_profile(m, &m->settings);
-                    m->console_stale = true;
+                    Profile next = empty;
+                    next.pair = m->consoles[0].pair;
+                    next.paired = true;
+                    if (save_profile(m, &next)) {
+                        m->active_console = 0;
+                        m->settings = next;
+                        m->pair_ps4 = m->consoles[0].ps4;
+                        search_set_ps4(m->pair_ps4);
+                        remote_set_ps4(m->pair_ps4);
+                        m->console_stale = true;
+                    } else {
+                        m->settings = empty;
+                        m->active_console = 0;
+                        m->console_stale = false;
+                        removed = false;
+                    }
                 } else {
                     m->settings = empty;
                     m->active_console = 0;
