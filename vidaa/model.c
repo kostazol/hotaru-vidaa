@@ -691,7 +691,7 @@ void vidaa_key(Model *m, VidaaKey key) {
             page(m, HOME, removed ? CLEARED : CANNOT_SAVE);
         }
     } else if (m->page == NICKNAME || m->page == SONY_CODE) text_input(m, key);
-    else if (m->page == SONY_QR && key == VIDAA_OK) page(m, SONY_CODE, HINT);
+    else if (m->page == SONY_QR && !m->core_qr && key == VIDAA_OK) page(m, SONY_CODE, HINT);
     else if (vidaa_editing(m->page)) keyboard(m, key);
 }
 
@@ -880,6 +880,15 @@ static void verify_tick(Model *m, uint32_t elapsed) {
             m->rest_from_home = rest_from_home;
             m->check_only = check_only;
         } else {
+            if (!m->changing_ip && !m->check_only && !m->rest_from_home &&
+                m->route == ROUTE_AUTO && remote_wan_ready(&m->settings.pair)) {
+                Result started = remote_connect_wan(&m->settings.pair, m->settings.quality);
+                if (started == WAIT) {
+                    m->video = remote_video_status();
+                    page(m, CONNECTING, HINT);
+                } else connect_failed(m, started, true);
+                return;
+            }
             set_console_state(m, m->saw_other ? CONSOLE_WRONG_HOST : CONSOLE_OFFLINE, now);
             page(m, HOME, m->saw_other ? WRONG_HOST : r == IO_ERROR ? NETWORK : OFFLINE);
             focus_home_action(m, HOME_CHANGE_IP);

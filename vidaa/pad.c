@@ -711,6 +711,7 @@ static bool attach_extra(Device *dev, int fd, int node) {
         memcpy(output.physical, identity.physical, sizeof output.physical);
         dualsense_attach_slot((unsigned)slot + 1, &output);
     }
+    g_full_scan = 0;
     return true;
 }
 
