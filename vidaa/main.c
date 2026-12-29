@@ -43,6 +43,7 @@ static int run(void) {
         m.route = m.draft_route = vidaa_load_route();
         remote_set_route(m.route);
         m.console_count = remote_list_consoles(m.consoles, VIDAA_MAX_CONSOLES);
+        m.user_count = remote_user_count();
         for (size_t i = 0; i < m.console_count; ++i) {
             if (m.settings.paired && !memcmp(m.consoles[i].pair.mac, m.settings.pair.mac, 6) &&
                 !memcmp(m.consoles[i].pair.account, m.settings.pair.account, 8)) {

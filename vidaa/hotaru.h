@@ -94,7 +94,8 @@ typedef struct {
     bool redraw, quit, checking, storage_error, dirty;
     SavedConsoleInfo consoles[VIDAA_MAX_CONSOLES];
     size_t console_count, active_console;
-    unsigned pad_count;
+    unsigned pad_count, login_seat;
+    size_t user_count;
     bool pair_ps4, needs_second_account;
     RouteMode route, draft_route;
 } Model;

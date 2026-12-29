@@ -902,8 +902,29 @@ bool remote_seat_needs_account(void) {
         if (g_extra_seats[s].needs_account) return true;
     return false;
 }
+unsigned remote_seat_passcode_needed(void) {
+    pthread_mutex_lock(&g_lock);
+    unsigned out = 0;
+    for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s)
+        if (g_extra_seats[s].passcode_needed) { out = s + 1; break; }
+    pthread_mutex_unlock(&g_lock);
+    return out;
+}
 void remote_seat_login(unsigned seat, const char *pin) {
+    if (seat > 0 && seat < VIDAA_MAX_PADS) {
+        pthread_mutex_lock(&g_lock);
+        g_extra_seats[seat - 1].passcode_needed = false;
+        pthread_mutex_unlock(&g_lock);
+    }
     if (g_active && !g_headless_rest && pin) core_seat_pin(seat, pin);
+}
+int remote_nat_type(void) { return core_nat_type(); }
+bool remote_save_home_user(const uint8_t account[8], const char *name) {
+    return account && core_save_home_user(NULL, account, name);
+}
+size_t remote_user_count(void) {
+    CoreUserEntry users[16];
+    return core_list_users(NULL, users, 16);
 }
 
 void remote_pad_seat(unsigned seat, const VidaaPad *p) {

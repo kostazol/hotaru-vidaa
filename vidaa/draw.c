@@ -418,9 +418,11 @@ static void diagnostics(const Model *m, bool english) {
     text(80, 488, 640, BODY, github ? AMBER : MUTED, github ?
          TR("Ссылка передаст отчёт GitHub. Нужен вход.", "Opening the link sends this report to GitHub. Sign in.") :
          TR("Сканируйте QR, чтобы скопировать текст.", "Scan the QR code to copy the text."), false);
-    text(80, 516, 640, BODY, MUTED, github ?
-         TR("Проверьте текст перед публичной отправкой.", "Review the text before posting it publicly.") :
-         TR("Текст QR доступен без интернета.", "The text QR works offline."), false);
+    char meta[96];
+    snprintf(meta, sizeof meta, TR("Маршрут: %s   •   Аккаунтов: %u", "Route: %s   •   Accounts: %u"),
+             m->route == ROUTE_AUTO ? "Auto" : m->route == ROUTE_INTERNET ? "WAN" : "LAN",
+             (unsigned)m->user_count);
+    text(80, 516, 640, BODY, MUTED, meta, false);
     button(80, 540, 568, 60, true, github ? TR("Показать текстовый QR", "Show text QR") :
            TR("Показать QR для GitHub", "Show GitHub QR"));
 }

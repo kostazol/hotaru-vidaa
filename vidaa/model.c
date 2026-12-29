@@ -123,6 +123,7 @@ static void finish(Model *m, Notice note) {
     remote_stop();
     if (vidaa_streaming(m) || m->page == CONNECTING || m->page == LOGIN) m->video = remote_video_status();
     if (m->settings.paired && m->page != HOME) m->console_stale = true;
+    m->login_seat = 0;
     page(m, HOME, note);
 }
 
@@ -227,6 +228,8 @@ static void submit(Model *m) {
         /* An address can still pair if discovery replies are filtered by the LAN. */
         m->checking = search_begin(m->target.ip);
     } else if (m->page == ACCOUNT && vidaa_account(s, m->target.account)) {
+        (void)remote_save_home_user(m->target.account, "Local player");
+        m->user_count = remote_user_count();
         m->account_method = ACCOUNT;
         page(m, PIN, HINT);
     } else if (m->page == PIN && n == 8) {
@@ -234,6 +237,12 @@ static void submit(Model *m) {
         else if (remote_link(&m->target, (uint32_t)strtoul(s, NULL, 10))) page(m, LINKING, HINT);
         else page(m, PIN, FAILED);
     } else if (m->page == LOGIN && n == 4) {
+        if (m->login_seat > 0) {
+            remote_seat_login(m->login_seat, s);
+            m->login_seat = 0;
+            page(m, PLAYING, HINT);
+            return;
+        }
         remote_login(s);
         if (m->rest_from_home) {
             bool from_home = true;
@@ -1026,6 +1035,14 @@ void vidaa_tick(Model *m) {
             finish(m, REST_SENT);
         }
     } else if (m->page == LINKING || m->page == CONNECTING || m->page == LOGIN || vidaa_streaming(m)) {
+        if (m->page == PLAYING && !m->stream_menu) {
+            unsigned pin_seat = remote_seat_passcode_needed();
+            if (pin_seat > 0) {
+                m->login_seat = pin_seat;
+                page(m, LOGIN, HINT);
+                return;
+            }
+        }
         Result r = remote_poll(&m->target);
         if (m->page == PLAYING || r == LIVE) update_overlay(m, now);
         if (r == WAIT && (vidaa_streaming(m) || elapsed < (m->page == LOGIN ? 60000u : 30000u))) return;
