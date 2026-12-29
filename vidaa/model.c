@@ -228,8 +228,6 @@ static void submit(Model *m) {
         /* An address can still pair if discovery replies are filtered by the LAN. */
         m->checking = search_begin(m->target.ip);
     } else if (m->page == ACCOUNT && vidaa_account(s, m->target.account)) {
-        (void)remote_save_home_user(m->target.account, "Local player");
-        m->user_count = remote_user_count();
         m->account_method = ACCOUNT;
         page(m, PIN, HINT);
     } else if (m->page == PIN && n == 8) {
@@ -607,6 +605,10 @@ void vidaa_key(Model *m, VidaaKey key) {
                     m->page == RESOLVING && !m->sony ? 40 : 42;
             page(m, NICKNAME, HINT);
             m->focus = f;
+        } else if (m->page == LOGIN && m->login_seat > 0) {
+            remote_seat_login(m->login_seat, NULL);
+            m->login_seat = 0;
+            page(m, PLAYING, HINT);
         } else if (m->page == NICKNAME) {
             edit_ip(m, ADDRESS, m->target.ip);
         } else finish(m, m->page == RESTING && (!m->rest_from_home || m->rest_sent) ? REST_SENT : HINT);
@@ -1036,15 +1038,24 @@ void vidaa_tick(Model *m) {
         }
     } else if (m->page == LINKING || m->page == CONNECTING || m->page == LOGIN || vidaa_streaming(m)) {
         if (m->page == PLAYING && !m->stream_menu) {
-            unsigned pin_seat = remote_seat_passcode_needed();
+            bool rejected = false;
+            unsigned pin_seat = remote_seat_passcode_needed(&rejected);
             if (pin_seat > 0) {
                 m->login_seat = pin_seat;
-                page(m, LOGIN, HINT);
+                page(m, LOGIN, rejected ? TRY_PIN : HINT);
                 return;
             }
         }
         Result r = remote_poll(&m->target);
         if (m->page == PLAYING || r == LIVE) update_overlay(m, now);
+        if (r == WAIT && m->page == LOGIN && m->login_seat > 0) {
+            if (elapsed >= 60000u) {
+                remote_seat_login(m->login_seat, NULL);
+                m->login_seat = 0;
+                page(m, PLAYING, HINT);
+            }
+            return;
+        }
         if (r == WAIT && (vidaa_streaming(m) || elapsed < (m->page == LOGIN ? 60000u : 30000u))) return;
         if (r == PAIRED) {
             remote_stop();
@@ -1052,6 +1063,8 @@ void vidaa_tick(Model *m) {
             m->settings.paired = true;
             memset(&m->target, 0, sizeof m->target);
             save_profile(m, &m->settings);
+            (void)remote_save_home_user(m->settings.pair.account, "Local player");
+            m->user_count = remote_user_count();
             (void)remote_save_console(&m->settings.pair, m->pair_ps4, NULL);
             m->console_count = remote_list_consoles(m->consoles, VIDAA_MAX_CONSOLES);
             for (size_t i = 0; i < m->console_count; ++i) {

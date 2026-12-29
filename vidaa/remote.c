@@ -281,7 +281,7 @@ static void seat_haptics(unsigned seat, const uint8_t *data, size_t size, void *
     }
 }
 static struct {
-    bool active, joined, has_account, needs_account, passcode_needed;
+    bool active, joined, has_account, needs_account, passcode_needed, passcode_rejected;
     uint32_t retry_at;
     uint8_t account[8];
     uint8_t left, right;
@@ -295,11 +295,13 @@ static void seat_event(unsigned seat, bool joined, int refusal, void *token) {
     pthread_mutex_lock(&g_lock);
     if (refusal < 0) {
         g_extra_seats[seat - 1].passcode_needed = true;
+        g_extra_seats[seat - 1].passcode_rejected = (refusal == -2);
         pthread_mutex_unlock(&g_lock);
         return;
     }
     g_extra_seats[seat - 1].joined = joined;
     g_extra_seats[seat - 1].passcode_needed = false;
+    g_extra_seats[seat - 1].passcode_rejected = false;
     if (!joined) {
         g_extra_seats[seat - 1].active = false;
         g_extra_seats[seat - 1].has_account = false;
@@ -902,18 +904,26 @@ bool remote_seat_needs_account(void) {
         if (g_extra_seats[s].needs_account) return true;
     return false;
 }
-unsigned remote_seat_passcode_needed(void) {
+unsigned remote_seat_passcode_needed(bool *rejected) {
     pthread_mutex_lock(&g_lock);
     unsigned out = 0;
-    for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s)
-        if (g_extra_seats[s].passcode_needed) { out = s + 1; break; }
+    bool rej = false;
+    for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s) {
+        if (g_extra_seats[s].passcode_needed) {
+            out = s + 1;
+            rej = g_extra_seats[s].passcode_rejected;
+            break;
+        }
+    }
     pthread_mutex_unlock(&g_lock);
+    if (rejected) *rejected = rej;
     return out;
 }
 void remote_seat_login(unsigned seat, const char *pin) {
     if (seat > 0 && seat < VIDAA_MAX_PADS) {
         pthread_mutex_lock(&g_lock);
         g_extra_seats[seat - 1].passcode_needed = false;
+        g_extra_seats[seat - 1].passcode_rejected = false;
         pthread_mutex_unlock(&g_lock);
     }
     if (g_active && !g_headless_rest && pin) core_seat_pin(seat, pin);

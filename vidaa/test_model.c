@@ -373,7 +373,7 @@ size_t remote_list_consoles(SavedConsoleInfo *out, size_t max) { (void)out; (voi
 bool remote_save_console(const Pair *pair, bool ps4, const char *name) { (void)pair; (void)ps4; (void)name; return true; }
 bool remote_remove_console(const Pair *pair) { (void)pair; return true; }
 void remote_set_route(RouteMode mode) { (void)mode; }
-unsigned remote_seat_passcode_needed(void) { return 0; }
+unsigned remote_seat_passcode_needed(bool *rejected) { if (rejected) *rejected = false; return 0; }
 void remote_seat_login(unsigned seat, const char *pin) { (void)seat; (void)pin; }
 bool remote_save_home_user(const uint8_t account[8], const char *name) { (void)account; (void)name; return true; }
 size_t remote_user_count(void) { return 0; }
