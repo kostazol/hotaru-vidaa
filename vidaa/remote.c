@@ -39,8 +39,8 @@ static Pair g_new;
 static bool g_retry_software, g_ps4;
 static RouteMode g_route = ROUTE_LAN_ONLY;
 static VideoQuality g_requested_quality;
-static atomic_bool g_stopping, g_mismatch, g_blocked, g_auto_delay;
-static atomic_uint g_last_video, g_delay, g_av_delay;
+static atomic_bool g_stopping, g_mismatch, g_blocked;
+static atomic_uint g_last_video, g_delay_command, g_av_delay;
 
 /* Protect only small value copies. No I/O, waiting for workers or library
  * calls under this lock. The session owner samples the kernel once a second. */
@@ -354,6 +354,11 @@ static unsigned g_pace_start, g_pace_delay;
 static VidaaPacer g_pacer;
 static bool g_pace_auto;
 
+/* Publish Auto and its limit together, including during a live switch. */
+static unsigned delay_limit(unsigned command) {
+    return command == AUTO_DELAY_COMMAND ? quality_delay((VideoQuality){.smoothing=QUALITY_AUTO}) : command;
+}
+
 void remote_set_delay(unsigned ms) {
     if (!g_active || ms > AUTO_DELAY_COMMAND) return;
     /* A saved live change must not invalidate an otherwise identical
@@ -366,10 +371,10 @@ void remote_set_delay(unsigned ms) {
     g_requested_quality.smoothing = quality.smoothing;
     g_video.delay = quality_delay(quality);
     g_video.automatic = quality.smoothing == QUALITY_AUTO;
-    atomic_store(&g_auto_delay, g_video.automatic);
-    ms = g_video.delay;
-    atomic_store(&g_delay, ms);
-    atomic_store(&g_av_delay, g_video.automatic ? 150u : ms);
+    unsigned previous = delay_limit(atomic_exchange(&g_delay_command, ms));
+    /* Keep audio on the measured video lead while a larger buffer fills. */
+    if (!previous || g_video.delay < previous)
+        atomic_store(&g_av_delay, g_video.automatic ? 150u : g_video.delay);
 }
 
 /* Bound cancellation latency even if the user switches from 200 ms to off.
@@ -378,18 +383,24 @@ static bool playout_wait(uint32_t due, unsigned limit) {
     for (;;) {
         if (atomic_load(&g_stopping)) return false;
         int32_t ms = (int32_t)(due - vidaa_time());
-        if (ms <= 0 || ms > (int32_t)limit + 34 || atomic_load(&g_delay) != limit) return true;
+        if (ms <= 0 || ms > (int32_t)limit + 34 ||
+            delay_limit(atomic_load(&g_delay_command)) < limit) return true;
         struct timespec nap = {.tv_nsec = (long)(ms > 5 ? 5 : ms) * 1000000};
         nanosleep(&nap, NULL);
     }
 }
 
 static uint32_t pace(uint32_t arrival) {
-    unsigned delay = atomic_load(&g_delay);
-    bool automatic = atomic_load(&g_auto_delay);
+    unsigned command = atomic_load(&g_delay_command);
+    unsigned delay = delay_limit(command);
+    bool automatic = command == AUTO_DELAY_COMMAND;
     if (g_pace_delay != delay || g_pace_auto != automatic) {
-        g_pacer = (VidaaPacer){0};
-        g_pace_start = arrival;
+        if (g_pace_delay && delay >= g_pace_delay && g_pacer.started) {
+            vidaa_pacer_retarget(&g_pacer, delay, automatic);
+        } else {
+            g_pacer = (VidaaPacer){0};
+            g_pace_start = arrival;
+        }
         g_pace_delay = delay;
         g_pace_auto = automatic;
     }
@@ -407,7 +418,7 @@ static uint32_t pace(uint32_t arrival) {
     atomic_store(&g_av_delay, estimate > delay ? delay : estimate);
     uint32_t due = g_pace_start + (uint32_t)(target - 1.0);
     playout_wait(due, delay);
-    return atomic_load(&g_delay) == delay ? due : vidaa_time();
+    return delay_limit(atomic_load(&g_delay_command)) >= delay ? due : vidaa_time();
 }
 
 static void pcm(const int16_t *samples, size_t frames) {
@@ -439,7 +450,7 @@ static void play_audio(VidaaAudioType type, uint8_t *bytes, size_t len, uint32_t
         }
         return;
     }
-    unsigned limit = atomic_load(&g_delay);
+    unsigned limit = delay_limit(atomic_load(&g_delay_command));
     unsigned delay = atomic_load(&g_av_delay);
     if (delay > limit) delay = limit;
     int buffered = media_pcm_delay();
@@ -782,9 +793,8 @@ static Result connect_impl(const Pair *p, VideoQuality quality, bool force_wan) 
     g_rejection_count = 0;
     g_reported_shown = shown_count();
     g_idr_epoch = g_idr_tries = 0;
-    g_delay = g_video.delay;
+    g_delay_command = quality_delay_command(g_requested_quality);
     g_av_delay = g_video.automatic ? 150u : g_video.delay;
-    g_auto_delay = g_video.automatic;
     g_pace_auto = false;
     memset(&g_rumble, 0, sizeof g_rumble);
     g_previous_units = 0;

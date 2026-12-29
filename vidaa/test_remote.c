@@ -358,6 +358,13 @@ static void check_audio_clock(void) {
     clock = (AudioClock){.frames=120, .rate=48000};
     for (unsigned i = 0; i < 4; ++i) audio_due(&clock, 100 + 3*i, 100 + 3*i, 60, 60, 0);
     assert(clock.next == 170);
+    /* A higher cap must not move an already scheduled block, even if the
+     * next packet in a batch has the very same arrival timestamp. */
+    clock = (AudioClock){.frames=480, .rate=48000};
+    assert(audio_due(&clock, 100, 100, 100, 100, 0) == 200);
+    assert(audio_due(&clock, 100, 100, 100, 150, 10) == 200);
+    assert(audio_due(&clock, 100, 100, 104, 200, 10) == 211);
+    assert(audio_due(&clock, 110, 110, 60, 60, 10) == 160);
 }
 
 static void connected(Pair *p) {
@@ -425,8 +432,17 @@ static void check_cancel_and_media(Pair *p) {
     connected(p);
     remote_set_delay(AUTO_DELAY_COMMAND);
     assert(remote_video_status().automatic && remote_video_status().delay_ms==150);
+    remote_set_delay(100);
+    uint32_t first_rx = vidaa_time() - 500;
+    assert(pace(first_rx) == first_rx + 100);
+    remote_set_delay(150);
+    assert(!remote_video_status().automatic && remote_video_status().delay_ms==100);
+    assert(pace(first_rx + 17) == first_rx + 116);
+    remote_set_delay(AUTO_DELAY_COMMAND);
+    assert(remote_video_status().automatic && remote_video_status().delay_ms==100);
+    assert(pace(first_rx + 33) == first_rx + 133);
     remote_set_delay(0);
-    assert(!remote_video_status().automatic);
+    assert(!remote_video_status().automatic && remote_video_status().delay_ms==0);
     stats.video_units=128;
     assert(send_avc(0x65));
     for (unsigned i=0;i<2000 && remote_video_status().samples<1;++i) usleep(1000);

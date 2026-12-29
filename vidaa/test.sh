@@ -16,7 +16,7 @@ compile_queue_test() {
 compile_queue_test cc ""
 cc -std=c11 "${common[@]}" -I"$out" vidaa/test_model.c vidaa/model.c vidaa/diagnostics.c vidaa/settings.c -o "$tests/model"
 cc -std=c11 "${common[@]}" -I"$out" -DHOTARU_LAYOUT_TEST vidaa/test_draw.c vidaa/draw.c vidaa/diagnostics.c src/vendor/qrcodegen.c -o "$tests/draw"
-for unit in media annexb display pad phone storage; do
+for unit in media annexb display pad phone storage pacer; do
     cc -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit"
 done
 cc -std=c11 "${common[@]}" -pthread vidaa/test_dualsense.c -ldl -o "$tests/dualsense"
@@ -25,7 +25,7 @@ for unit in lookup psn lanlog; do
     cc -std=c11 "${common[@]}" -I"$out" -isystem "$deps/include" "vidaa/test_$unit.c" -o "$tests/$unit" \
         -l:libcurl.so.4 -l:libjson-c.so.5 -lcrypto
 done
-for unit in queue model storage display media annexb pad dualsense lifecycle lookup phone psn lanlog; do "$tests/$unit"; done
+for unit in queue model storage display media annexb pacer pad dualsense lifecycle lookup phone psn lanlog; do "$tests/$unit"; done
 "$tests/draw" dump
 python3 -B - <<'PY'
 from pathlib import Path
@@ -52,7 +52,7 @@ compile_queue_test "$CC" -arm
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" vidaa/test_software.c vidaa/software.c \
     -o "$tests/software-arm" "${libs[@]//@STAGING@/$deps}"
 "$CXX" -std=c++14 "${common[@]}" -isystem "$work/boost/usr/include" vidaa/test_lifecycle.cpp -ldl -o "$tests/lifecycle-arm"
-for unit in media annexb display pad phone storage; do
+for unit in media annexb display pad phone storage pacer; do
     "$CC" -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit-arm"
 done
 "$CC" -std=c11 "${common[@]}" -pthread vidaa/test_dualsense.c -ldl -o "$tests/dualsense-arm"
@@ -66,7 +66,7 @@ lib="$SYSROOT/usr/arm-linux-gnueabihf/lib"
 for unit in model storage; do
     "${QEMU_ARM:-qemu-arm}" -L / "$lib/ld-linux-armhf.so.3" --library-path "$lib" "$tests/$unit-arm"
 done
-for unit in queue display media annexb software pad dualsense lifecycle session lookup phone psn lanlog; do "${qemu[@]}" "$tests/$unit-arm"; done
+for unit in queue display media annexb pacer software pad dualsense lifecycle session lookup phone psn lanlog; do "${qemu[@]}" "$tests/$unit-arm"; done
 "${qemu[@]}" "$out/hotaru" --version
 rc=0
 "${qemu[@]}" "$out/hotaru" || rc=$?

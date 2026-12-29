@@ -7,9 +7,9 @@
       "tests": ["test_hotaru_queue.c"], "tv": "pending"
     },
     {
-      "id": "pacing", "status": "adapted", "behavior": "Live smoothing, automatic reserve, 59.94 Hz drift compensation, bursts and restart after gaps",
+      "id": "pacing", "status": "adapted", "behavior": "Live buffer increases, automatic reserve, 30/60 and fractional rate drift, burst pacing and recovery after missed deadlines",
       "source": ["src/media/pacer.c","src/media/pacer.h"], "adapters": ["remote.c","vidaa_pacer.h","quality.h"],
-      "tests": ["test_remote.c","test_model.c","test_storage.c"], "tv": "pending"
+      "tests": ["test_pacer.c","test_remote.c","test_model.c","test_storage.c"], "tv": "pending"
     },
     {
       "id": "socket", "status": "deferred", "behavior": "Core-managed receive buffer; per-socket drops and receive intervals unavailable",
@@ -23,7 +23,7 @@
       "tests": ["test_remote.c","test_core_bridge.c"], "tv": "pending"
     },
     {
-      "id": "audio", "status": "adapted", "behavior": "Audio queue target and measured PCM delay",
+      "id": "audio", "status": "adapted", "behavior": "Audio queue target, measured PCM delay and continuous sample clock when video reserve increases",
       "source": ["src/chiaki/session_real.c","src/media/ndl.c"], "adapters": ["remote.c","media.c","audio_clock.h","core_bridge.cpp"],
       "tests": ["test_remote.c","test_media.c"], "tv": "pending"
     },

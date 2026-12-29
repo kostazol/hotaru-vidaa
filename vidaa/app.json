@@ -2,6 +2,6 @@
   "name": "PS Remote Play Beta",
   "package": "tv.kraster.hotaru.beta",
   "id": "99010405",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "register": "KrasterHotaruBeta"
 }
