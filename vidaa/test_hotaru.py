@@ -17,11 +17,14 @@ class AdapterTests(unittest.TestCase):
 
     def test_coverage_cannot_drop_core_scenarios(self):
         rows = hotaru.behaviors(hotaru.ROOT, hotaru.manifest(hotaru.ROOT)["reviewed"])
-        expected = set("socket session timing pacing audio storage wake recovery reconnect hdr "
+        expected = set("session timing pacing audio storage wake recovery reconnect hdr "
                        "discovery controller menu telemetry touch haptics psn focus quality cpu qr queue "
                        "rumble cancel prohibited loss redundancy verify-address evdev-resync short-tap "
                        "pad-options pad-selection live-save remote-digits".split())
         self.assertLessEqual(expected, {row["id"] for row in rows if row["status"] in {"direct", "adapted"}})
+        socket = next(row for row in rows if row["id"] == "socket")
+        self.assertEqual(socket["status"], "deferred")
+        self.assertIn("core", socket["reason"])
 
     def test_upstream_headers_stay_in_their_adapters(self):
         root = hotaru.ROOT / "vidaa"
@@ -43,6 +46,8 @@ class AdapterTests(unittest.TestCase):
         revision = hotaru.manifest(hotaru.ROOT)["inputs"]["chiaki-ng"]
         notices = (hotaru.ROOT / "vidaa/THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
         self.assertIn("chiaki-ng " + revision[:7], notices)
+        core = hotaru.git(hotaru.ROOT, "rev-parse", ":chiaki-ng-core").strip().decode()
+        self.assertIn(core, notices)
 
 
 def commit(root, subject, *parents):

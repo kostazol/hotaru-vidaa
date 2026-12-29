@@ -1,4 +1,4 @@
-/* Saved selections use zero for the default (720p60, 10 Mbps, 60 ms smoothing). */
+/* Keep the saved indices stable, including explicit H.264 and 60 ms selections. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,6 +9,10 @@ typedef struct { uint8_t resolution, fps, bitrate, smoothing, codec, stock_buffe
 static const uint8_t quality_rates[] = {10,15,20,2,4,6,8,12,25,30,40,50};
 enum { QUALITY_AUTO = 6, AUTO_DELAY_COMMAND = 201 };
 static const uint8_t quality_delays[] = {60,120,0,150,200,100,200};
+static inline VideoQuality quality_default(void) {
+    VideoQuality quality = {0, 0, 0, QUALITY_AUTO, STREAM_HEVC, 0};
+    return quality;
+}
 static inline bool quality_valid(VideoQuality q) {
     return q.resolution < 4 && q.fps < 2 && q.bitrate < sizeof quality_rates &&
            q.smoothing < sizeof quality_delays && q.codec < STREAM_CODEC_COUNT && q.stock_buffer < 2;

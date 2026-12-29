@@ -1,67 +1,131 @@
-/* Bounded adaptive playout for the VIDAA adapter. The clock uses arrival
- * time, a nominal frame interval and a conservative late-arrival margin.
- * The upstream pacer remains available as a reference in its own tests. */
+/* Schedule VIDAA pictures on a local clock. The upstream pacer remains
+ * available as a reference in its own tests. All times are milliseconds. */
 #pragma once
 #include <stdbool.h>
 
 typedef struct {
-    double next, reserve, min_lead, adjustment, elapsed, delay;
-    unsigned restarts, forced;
+    double next, reserve, delay, adjustment;
+    double elapsed, earliest, latest, reference, drift;
+    double envelope, peak, observation, last_rx, batch_step;
+    unsigned restarts, forced, outages;
     bool started;
 } VidaaPacer;
 
+enum {
+    VIDAA_PACER_FLOOR = 60, VIDAA_PACER_DECAY = 5,
+    VIDAA_TRACK_MS = 500, VIDAA_OBSERVE_MS = 20000
+};
+
+/* Raising the limit while playing changes the target, not the next deadline.
+ * The video worker owns the clock and the audio worker follows actual lead. */
+static inline void vidaa_pacer_retarget(VidaaPacer *p, unsigned cap, bool automatic) {
+    if (p->envelope > cap) p->envelope = cap;
+    p->reserve = automatic && cap > 150 ? 150 : cap;
+    if (p->envelope > p->reserve) p->reserve = p->envelope;
+    p->observation = p->peak = 0;
+}
+
+/* Measure arrival phase against the source cadence, never against our own
+ * variable playout rate. An early frame in a batch can be very late, but
+ * the last one usually gives a good estimate of the source clock. */
+static inline void vidaa_pacer_track(VidaaPacer *p, double arrival, double period,
+                                      unsigned cap, bool automatic) {
+    double phase = arrival - (p->elapsed + period);
+    if (!p->elapsed || phase < p->earliest) p->earliest = phase;
+    if (!p->elapsed || phase > p->latest) p->latest = phase;
+    p->elapsed += period;
+    if (p->elapsed + 0.01 < VIDAA_TRACK_MS) return;
+
+    /* Learn bursts immediately, but only shrink the margin on quiet links.
+     * Keep the initial reserve through the first observation interval. */
+    double needed = p->latest - p->earliest + 30.0;
+    if (needed > cap) needed = cap;
+    if (needed > p->peak) p->peak = needed;
+    if (needed > p->envelope) p->envelope = needed;
+    if (p->envelope > p->reserve) p->reserve = p->envelope;
+    p->observation += p->elapsed;
+    if (p->observation + 0.01 >= VIDAA_OBSERVE_MS) {
+        p->envelope -= VIDAA_PACER_DECAY;
+        if (p->envelope < p->peak) p->envelope = p->peak;
+        double floor_ms = automatic ? VIDAA_PACER_FLOOR : cap * 0.85;
+        p->reserve = p->envelope > floor_ms ? p->envelope : floor_ms;
+        if (p->reserve > cap) p->reserve = cap;
+        p->peak = p->observation = 0;
+    }
+
+    /* Correct phase twice a second. Filter the change in successive low
+     * watermarks to follow a 59.94 Hz source requested at 60 Hz. Neither
+     * a single late frame nor a change of target may step the clock. */
+    double delta = p->earliest - p->reference;
+    double limit = p->elapsed * 0.005;
+    if (delta > limit) delta = limit;
+    if (delta < -limit) delta = -limit;
+    p->drift += (delta - p->drift) * 0.25;
+    p->reference = p->earliest + p->elapsed;
+    double actual = p->next - p->reference;
+    double correction = (p->reserve - actual + p->drift) / p->elapsed;
+    if (correction > 0.02) correction = 0.02;
+    if (correction < -0.005) correction = -0.005;
+    p->adjustment = correction * period;
+    p->elapsed = 0;
+}
+
 static inline double vidaa_pacer_schedule(VidaaPacer *p, double arrival,
                                            double period, unsigned cap, bool automatic) {
-    const double margin = 30.0;
     if (!cap) return arrival;
     if (!p->started) {
         p->started = true;
-        p->reserve = automatic && cap > 150 ? 150 : cap;
-        p->next = arrival + p->reserve;
-        p->min_lead = p->reserve;
+        p->reference = p->last_rx = arrival;
+        vidaa_pacer_retarget(p, cap, automatic);
         p->delay = p->reserve;
+        p->next = arrival + p->reserve;
         return p->next;
     }
-    double next = p->next + period + p->adjustment;
-    if (next < arrival) {
-        ++p->restarts;
-        if (automatic && p->reserve < cap) {
-            p->reserve += margin;
-            if (p->reserve > cap) p->reserve = cap;
-        } else p->reserve = cap;
-        p->adjustment = p->elapsed = 0;
-        next = arrival + p->reserve;
-        p->min_lead = p->reserve;
-    } else if (next > arrival + cap) {
-        /* Bound latency without collapsing a burst into identical timestamps.
-         * A frame may exceed the cap by at most one nominal interval. */
-        double earliest = p->next + period;
-        double limited = arrival + cap;
-        if (limited < earliest) limited = earliest;
-        if (limited > arrival + cap + period) {
-            limited = arrival + cap + period;
-            ++p->forced;
+    double step = period + p->adjustment;
+    if (arrival - p->last_rx >= period * 0.75) {
+        p->batch_step = 0;
+        if (p->next == p->last_rx && arrival - p->last_rx <= period * 1.5) {
+            /* A miss followed by normal intervals instead of a catch-up
+             * batch means the source timeline moved. Drop stale A/V lead
+             * and rebuild reserve without waiting for the next window.
+             * A second long hold still belongs to the original backlog. */
+            p->reference = arrival - period;
+            p->elapsed = p->delay = p->drift = 0;
+            p->adjustment = period * 0.02;
+            step = period + p->adjustment;
         }
-        next = limited;
+    } else if (p->batch_step > 0) {
+        step = p->batch_step;
+    }
+    p->last_rx = arrival;
+    double next = p->next + step;
+    if (next < arrival) {
+        /* The missing time has already elapsed. Submit the first available
+         * picture now, then rebuild lead gradually instead of charging the
+         * full reserve a second time. Count the miss even on soft recovery. */
+        ++p->restarts;
+        if (arrival - next >= VIDAA_TRACK_MS) {
+            /* An entire tracking interval is missing. Re-prime once like a
+             * fresh stream so the next normal batch does not stall again. */
+            ++p->outages;
+            p->reference = arrival;
+            p->elapsed = p->drift = p->adjustment = 0;
+            p->delay = p->reserve;
+            p->next = arrival + p->reserve;
+            return p->next;
+        }
+        /* Spread a catch-up batch over the available lead. Waiting the
+         * full period on each picture would pin its tail to one deadline. */
+        double depth = arrival - (p->reference + p->elapsed + period);
+        if (depth > cap) p->batch_step = period * cap / depth;
+        next = arrival;
+    } else if (next > arrival + cap + period) {
+        /* Hard latency bound for a batch larger than the selected buffer. */
+        next = arrival + cap + period;
+        ++p->forced;
     }
     p->next = next;
-    double lead = next - arrival;
-    p->delay += (lead - p->delay) * 0.05;
-    if (!p->elapsed || lead < p->min_lead) p->min_lead = lead;
-    p->elapsed += period;
-    /* A delayed burst is more expensive than a few milliseconds of
-     * buffering. Grow quickly, shrink only after a stable 20s window. */
-    if (p->elapsed >= 20000.0) {
-        double change = margin - p->min_lead;
-        double minimum = automatic ? 60.0 : cap * 0.85;
-        if (change < 0 && p->reserve + change < minimum) change = minimum - p->reserve;
-        double max_slow = period * 0.02, max_fast = period * 0.005;
-        double adjustment = change * period / p->elapsed;
-        p->adjustment = adjustment < -max_fast ? -max_fast : adjustment > max_slow ? max_slow : adjustment;
-        p->reserve += p->adjustment * p->elapsed / period;
-        if (p->reserve > cap) p->reserve = cap;
-        if (p->reserve < minimum) p->reserve = minimum;
-        p->elapsed = 0;
-    }
+    p->delay += (next - arrival - p->delay) * 0.05;
+    vidaa_pacer_track(p, arrival, period, cap, automatic);
     return next;
 }

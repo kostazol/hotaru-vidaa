@@ -5,10 +5,11 @@ static char external[160], local[160];
 #define VIDAA_DATA_LOCAL local
 #include "settings.c"
 #include <assert.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 
 static const Profile fixture = {
-    .english = true, .paired = true,
+    .english = true, .paired = true, .stats_corner = STATS_BOTTOM_RIGHT,
     .pair = {.ip = "10.1.2.3", .mac = {1,2,3,4,5,6}, .registration = {17}, .key = {42}, .account = {9}}
 };
 
@@ -21,7 +22,10 @@ static void launch(bool paired, const Profile *change) {
         assert(current.paired == paired);
         Pair empty = {0};
         assert(!memcmp(&current.pair, paired ? &fixture.pair : &empty, sizeof empty));
-        if (paired) assert(current.english);
+        if (paired) {
+            assert(current.english && current.stats_corner == STATS_BOTTOM_RIGHT);
+            assert(current.quality.codec == STREAM_AVC && quality_delay(current.quality) == 60);
+        } else assert(current.stats_corner == STATS_OFF);
         if (change) assert(vidaa_save(change) && !vidaa_storage_error());
         _exit(0);
     }
@@ -36,8 +40,8 @@ static void check_file(const char *path, bool paired) {
     int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
     assert(fd >= 0 && !fstat(fd, &s) && (s.st_mode & 0777) == 0600 && s.st_uid == geteuid());
     Record r;
-    assert(s.st_size == sizeof r && read(fd, &r, sizeof r) == sizeof r);
-    assert(!memcmp(r.magic, "HT01", 4) && r.paired == paired && r.english);
+    assert(s.st_size == 92 && read(fd, &r, sizeof r) == sizeof r);
+    assert(!memcmp(r.magic, "HT07", 4) && r.paired == paired && r.english);
     Pair zero = {0};
     assert(!memcmp(&r.pair, paired ? &fixture.pair : &zero, sizeof zero));
     assert(!close(fd) && !close(d));
@@ -53,18 +57,67 @@ static void put_bytes(int d, const unsigned char *data, size_t size) {
     assert(fd >= 0 && write(fd, data, size) == (ssize_t)size && !close(fd));
 }
 
+static void check_bytes(int d, const unsigned char *data, size_t size) {
+    unsigned char saved[93];
+    int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
+    assert(fd >= 0 && read(fd, saved, sizeof saved) == (ssize_t)size && !close(fd));
+    assert(!memcmp(saved, data, size));
+}
+
+static void check_short_write(const Profile *p) {
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid) {
+        /* Permit only the old 68-byte prefix of the temporary HT07 file. */
+        struct rlimit limit = {68, 68};
+        assert(!setrlimit(RLIMIT_FSIZE, &limit));
+        assert(!vidaa_save(p) && vidaa_storage_error() == EIO);
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
+static void check_saved(int d, const Profile *p) {
+    unsigned char expected[92] = "HT07\1\1";
+    memcpy(expected + 6, &fixture.pair, 62);
+    memcpy(expected + 68, &p->quality, 6);
+    expected[74] = p->rumble_off | (p->touch_off << 1);
+    expected[75] = p->stats_corner;
+    memcpy(expected + 76, p->log_ip, strlen(p->log_ip));
+    assert(vidaa_save(p));
+    check_bytes(d, expected, sizeof expected);
+    Profile next;
+    assert(vidaa_load(&next) && next.english && next.paired && !memcmp(&next.pair, &fixture.pair, 62));
+    assert(!memcmp(&next.quality, &p->quality, 6) && !strcmp(next.log_ip, p->log_ip));
+    assert(next.stats_corner == p->stats_corner && next.touch_off == p->touch_off &&
+           next.rumble_off == p->rumble_off);
+}
+
 static void formats(const char *path) {
     /* Literal wire offsets ensure that changes to C structs cannot move old fields. */
     assert(!mkdir(path, 0700));
     int d = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     assert(d >= 0);
-    unsigned char data[91] = "HT01\1\1";
+    unsigned char data[93] = "HT01\1\1";
     memcpy(data + 6, &fixture.pair, 62);
     Profile p;
+    assert(vidaa_load(&p) && !p.paired && p.stats_corner == STATS_OFF && p.quality.smoothing == QUALITY_AUTO &&
+           p.quality.codec == STREAM_HEVC);
+    assert(quality_height(p.quality) == 720 && quality_fps(p.quality) == 60 && quality_mbps(p.quality) == 10);
+    assert(faccessat(d, RECORD, F_OK, 0) < 0 && errno == ENOENT);
     put_bytes(d, data, 68);
     assert(vidaa_load(&p) && p.english && p.paired && !memcmp(&p.pair, &fixture.pair, 62));
+    p.pair.ip[0] = 0;
+    assert(!vidaa_save(&p) && vidaa_storage_error() == EINVAL);
+    check_bytes(d, data, 68);
+    assert(vidaa_load(&p) && !memcmp(&p.pair, &fixture.pair, 62));
     assert(!p.touch_off && !p.rumble_off);
-    assert(!p.log_ip[0] && p.quality.codec == STREAM_AVC && quality_mbps(p.quality) == 10);
+    assert(!p.log_ip[0] && p.quality.codec == STREAM_HEVC && quality_mbps(p.quality) == 10);
+    assert(p.quality.smoothing == QUALITY_AUTO && p.stats_corner == STATS_OFF);
+    check_short_write(&p);
+    check_bytes(d, data, 68);
+    check_saved(d, &p);
     const unsigned rates[] = {10,15,20,2,4,6,8,12,25,30,40,50};
     const char address[16] = "192.168.123.123";
     memcpy(data, "HT02", 4);
@@ -78,13 +131,9 @@ static void formats(const char *path) {
         assert(vidaa_load(&p) && p.english && p.paired && !memcmp(&p.pair, &fixture.pair, 62));
         assert(quality_height(p.quality) == 1080 && quality_fps(p.quality) == 30);
         assert(quality_delay(p.quality) == 0 && quality_mbps(p.quality) == rates[i]);
-        assert(p.quality.codec == STREAM_AVC && !strcmp(p.log_ip, address));
+        assert(p.quality.codec == STREAM_HEVC && !strcmp(p.log_ip, address));
         assert(!p.touch_off && !p.rumble_off);
-        assert(vidaa_save(&p));
-        int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
-        unsigned char encoded[91];
-        assert(fd >= 0 && read(fd, encoded, sizeof encoded) == 88 && !close(fd));
-        assert(!memcmp(encoded, data, 88));
+        check_saved(d, &p);
     }
     data[70] = 7; /* An index added in HT03 must not validate a corrupt HT02. */
     put_bytes(d, data, 88);
@@ -101,10 +150,14 @@ static void formats(const char *path) {
     assert(vidaa_load(&p) && p.quality.codec == STREAM_HEVC && quality_mbps(p.quality) == 12);
     assert(!p.quality.stock_buffer && !strcmp(p.log_ip, address));
     assert(!p.touch_off && !p.rumble_off);
-    assert(vidaa_save(&p));
-    unsigned char saved[91];
-    int fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
-    assert(fd >= 0 && read(fd, saved, sizeof saved) == 89 && !close(fd) && !memcmp(saved, data, 89));
+    check_saved(d, &p);
+    data[71] = 0;
+    data[72] = STREAM_AVC;
+    put_bytes(d, data, 89);
+    assert(vidaa_load(&p) && p.quality.smoothing == QUALITY_AUTO && p.quality.codec == STREAM_HEVC);
+    check_bytes(d, data, 89); /* Loading alone must leave the previous version intact. */
+    check_saved(d, &p);
+    data[72] = STREAM_HEVC;
     data[71] = 3;
     put_bytes(d, data, 89);
     assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
@@ -115,31 +168,43 @@ static void formats(const char *path) {
     assert(vidaa_load(&p) && p.quality.stock_buffer && quality_delay(p.quality) == 150);
     assert(!p.touch_off && !p.rumble_off);
     assert(p.quality.codec == STREAM_HEVC && !strcmp(p.log_ip, address));
-    assert(vidaa_save(&p));
-    fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
-    assert(fd >= 0 && read(fd, saved, sizeof saved) == 90 && !close(fd) && !memcmp(saved, data, 90));
+    check_saved(d, &p);
     unsigned char options[91];
     memcpy(options, data, 74);
     memcpy(options, "HT05", 4);
     memcpy(options + 75, address, sizeof address);
     for (unsigned flags = 1; flags <= 3; ++flags) {
         options[74] = flags;
-        p.rumble_off = flags & 1;
-        p.touch_off = flags & 2;
-        assert(vidaa_save(&p));
-        fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
-        assert(fd >= 0 && read(fd, saved, sizeof saved) == 91 && !close(fd) && !memcmp(saved, options, 91));
+        put_bytes(d, options, 91);
         assert(vidaa_load(&p) && p.rumble_off == !!(flags & 1) && p.touch_off == !!(flags & 2));
         assert(p.quality.stock_buffer && quality_delay(p.quality) == 150 && p.quality.codec == STREAM_HEVC);
         assert(!strcmp(p.log_ip, address) && p.english && p.paired && !memcmp(&p.pair, &fixture.pair, 62));
+        assert(p.stats_corner == STATS_OFF);
+        check_saved(d, &p);
     }
-    p.touch_off = p.rumble_off = false;
-    assert(vidaa_save(&p));
-    fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
-    assert(fd >= 0 && read(fd, saved, sizeof saved) == 90 && !close(fd) && !memcmp(saved, data, 90));
     put_bytes(d, options, 90);
     assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
     options[74] = 4;
+    put_bytes(d, options, 91);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    options[74] = 3;
+    options[72] = STREAM_HDR;
+    for (unsigned smoothing = 0; smoothing < QUALITY_AUTO; ++smoothing) {
+        options[71] = smoothing;
+        put_bytes(d, options, 91);
+        assert(vidaa_load(&p) && p.quality.smoothing == (smoothing ? smoothing : QUALITY_AUTO));
+        assert(p.quality.codec == STREAM_HDR && p.stats_corner == STATS_OFF);
+        check_saved(d, &p);
+    }
+    options[71] = QUALITY_AUTO;
+    put_bytes(d, options, 91);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    memcpy(options, "HT06", 4);
+    put_bytes(d, options, 91);
+    assert(vidaa_load(&p) && p.quality.smoothing == QUALITY_AUTO && p.quality.codec == STREAM_HDR);
+    assert(p.rumble_off && p.touch_off && p.stats_corner == STATS_OFF && !strcmp(p.log_ip, address));
+    check_saved(d, &p);
+    options[71] = 0;
     put_bytes(d, options, 91);
     assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
     data[73] = 2;
@@ -174,14 +239,39 @@ static void formats(const char *path) {
     p.quality = (VideoQuality){.stock_buffer=1};
     assert(vidaa_save(&p) && vidaa_load(&p) && p.quality.stock_buffer && !p.log_ip[0]);
     p.quality.stock_buffer = 0;
-    p.quality.bitrate = 7;
-    assert(vidaa_save(&p));
-    fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
-    assert(fd >= 0 && read(fd, saved, sizeof saved) == 89 && !close(fd) && !memcmp(saved, "HT03", 4));
-    p.quality.bitrate = 6;
-    assert(vidaa_save(&p));
-    fd = openat(d, RECORD, O_RDONLY | O_NOFOLLOW);
-    assert(fd >= 0 && read(fd, saved, sizeof saved) == 88 && !close(fd) && !memcmp(saved, "HT02", 4));
+    memcpy(p.log_ip, address, sizeof address);
+    for (unsigned corner = STATS_OFF; corner < STATS_COUNT; ++corner) {
+        p.stats_corner = corner;
+        for (unsigned smoothing = 0; smoothing <= QUALITY_AUTO; ++smoothing) {
+            p.quality.smoothing = smoothing;
+            check_saved(d, &p);
+        }
+    }
+    p.stats_corner = STATS_COUNT;
+    assert(!vidaa_save(&p) && vidaa_storage_error() == EINVAL);
+    assert(vidaa_load(&p) && p.stats_corner == STATS_BOTTOM_RIGHT && p.paired &&
+           !memcmp(&p.pair, &fixture.pair, 62));
+    memcpy(data, "HT07", 4);
+    data[74] = 3;
+    data[75] = STATS_TOP_LEFT;
+    memcpy(data + 76, address, sizeof address);
+    put_bytes(d, data, 92);
+    assert(vidaa_load(&p) && p.stats_corner == STATS_TOP_LEFT && p.touch_off && p.rumble_off);
+    put_bytes(d, data, 91);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    put_bytes(d, data, 93);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    data[75] = STATS_COUNT;
+    put_bytes(d, data, 92);
+    assert(!vidaa_load(&p) && !p.paired && vidaa_storage_error() == EBADMSG);
+    data[75] = STATS_OFF;
+    data[74] = 4;
+    put_bytes(d, data, 92);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
+    data[74] = 0;
+    data[91] = '1';
+    put_bytes(d, data, 92);
+    assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
     assert(!close(d));
     remove_profile(path);
 }
@@ -262,6 +352,6 @@ int main(void) {
     assert(!unlink(checkpoint));
     remove_profile(custom);
     assert(!rmdir(tmp));
-    puts("PASS: HT01-06 profiles, rollback, controllers, codecs, pairing, fallback, forget and private diagnostic checkpoint");
+    puts("PASS: HT01-07 profiles, defaults, overlay corners, rollback, controllers, codecs, pairing, fallback, forget and private diagnostic checkpoint");
     return 0;
 }

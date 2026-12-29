@@ -109,14 +109,15 @@ typedef struct {
 } Record;
 /* HT01 ends after the pairing. HT02..04 append the first 4, 5 or 6
  * quality bytes. HT05 adds the controller options after all six bytes.
- * HT06 is HT05 with automatic smoothing. All extensions end with the
- * same 16-byte diagnostic address. */
+ * HT06 is HT05 with automatic smoothing. HT07 adds the stats corner,
+ * accepts all smoothing modes and treats all selections as explicit.
+ * All extensions end with the same 16-byte diagnostic address. */
 enum { RUMBLE_OFF = 1, TOUCH_OFF = 2 };
 typedef struct {
     Record base;
-    uint8_t extra[6 + 1 + 16];
+    uint8_t extra[6 + 1 + 1 + 16];
 } Stored;
-_Static_assert(sizeof(Record) == 68 && sizeof(Stored) == 91, "settings layout");
+_Static_assert(sizeof(Record) == 68 && sizeof(Stored) == 92, "settings layout");
 _Static_assert(sizeof(VideoQuality) == 6 && offsetof(VideoQuality, codec) == 4 &&
                offsetof(VideoQuality, stock_buffer) == 5, "quality layout");
 
@@ -127,21 +128,36 @@ static bool decode_record(const Stored *full, size_t size, Profile *p) {
     else if (!memcmp(full->base.magic, "HT03", 4)) width = 5;
     else if (!memcmp(full->base.magic, "HT04", 4)) width = 6;
     else if (!memcmp(full->base.magic, "HT05", 4) || !memcmp(full->base.magic, "HT06", 4)) width = 7;
+    else if (!memcmp(full->base.magic, "HT07", 4)) width = 8;
     else return false;
     if (size != sizeof(Record) + width + sizeof p->log_ip) return false;
     VideoQuality quality = {0};
-    uint8_t options = width == 7 ? full->extra[6] : 0;
-    if (options & ~(RUMBLE_OFF | TOUCH_OFF)) return false;
-    memcpy(&quality, full->extra, width == 7 ? sizeof quality : width);
+    uint8_t options = width >= 7 ? full->extra[6] : 0;
+    uint8_t corner = width == 8 ? full->extra[7] : STATS_OFF;
+    if ((options & ~(RUMBLE_OFF | TOUCH_OFF)) || corner >= STATS_COUNT) return false;
+    memcpy(&quality, full->extra, width < sizeof quality ? width : sizeof quality);
     const char *ip = (const char *)full->extra + width;
     if (!quality_valid(quality) || (width == 4 && quality.bitrate >= 7) ||
-        ((quality.smoothing == QUALITY_AUTO) != (full->base.magic[3] == '6')) ||
+        (width < 8 && (quality.smoothing == QUALITY_AUTO) != (full->base.magic[3] == '6')) ||
         (width < 6 && quality.smoothing >= 3) || ip[15] || (*ip && !vidaa_private(ip))) return false;
+    /* Earlier formats cannot distinguish the former defaults from manual choices. */
+    if (width < 8) {
+        VideoQuality defaults = quality_default();
+        if (!quality.smoothing) quality.smoothing = defaults.smoothing;
+        if (quality.codec == STREAM_AVC) quality.codec = defaults.codec;
+    }
     p->quality = quality;
+    p->stats_corner = corner;
     p->rumble_off = options & RUMBLE_OFF;
     p->touch_off = options & TOUCH_OFF;
     memcpy(p->log_ip, ip, sizeof p->log_ip);
     return true;
+}
+
+/* A core entry without a LAN address can still be selected for Internet
+ * play, but must never replace a readable local pairing with an invalid one. */
+static bool storable_pair(const Pair *p) {
+    return !p->ip[15] && vidaa_private(p->ip) && memcmp(p->mac, (uint8_t[6]){0}, 6);
 }
 
 static bool read_record(int d, Profile *p) {
@@ -168,8 +184,7 @@ static bool read_record(int d, Profile *p) {
     if (!ok) return false;
     Record r = full.base;
     if (r.english > 1 || r.paired > 1 ||
-        (r.paired && (r.pair.ip[15] || !vidaa_private(r.pair.ip) ||
-                      !memcmp(r.pair.mac, (uint8_t[6]){0}, 6))) ||
+        (r.paired && !storable_pair(&r.pair)) ||
         !decode_record(&full, (size_t)s.st_size, p)) {
         errno = EBADMSG;
         return false;
@@ -181,27 +196,18 @@ static bool read_record(int d, Profile *p) {
 }
 
 static bool write_record(int d, const Profile *p) {
-    if (!quality_valid(p->quality) || p->log_ip[15] || (p->log_ip[0] && !vidaa_private(p->log_ip))) {
+    if ((p->paired && !storable_pair(&p->pair)) || p->stats_corner >= STATS_COUNT ||
+        !quality_valid(p->quality) || p->log_ip[15] || (p->log_ip[0] && !vidaa_private(p->log_ip))) {
         errno = EINVAL;
         return false;
     }
-    Stored r = {.base = {.magic = "HT01", .english = p->english, .paired = p->paired}};
+    Stored r = {.base = {.magic = "HT07", .english = p->english, .paired = p->paired}};
     if (p->paired) r.base.pair = p->pair;
-    VideoQuality q = p->quality;
-    /* Choose the oldest lossless representation, including after reverting a setting. */
-    uint8_t options = (p->rumble_off ? RUMBLE_OFF : 0) | (p->touch_off ? TOUCH_OFF : 0);
-    size_t width = options || q.smoothing == QUALITY_AUTO ? 7 : q.stock_buffer || q.smoothing >= 3 ? 6 :
-                   q.codec || q.bitrate >= 7 ? 5 :
-                   q.resolution || q.fps || q.bitrate || q.smoothing || p->log_ip[0] ? 4 : 0;
-    size_t size = sizeof r.base;
-    if (width) {
-        r.base.magic[3] = (char)('2' + width - 4);
-        if (q.smoothing == QUALITY_AUTO) r.base.magic[3] = '6';
-        memcpy(r.extra, &q, width == 7 ? sizeof q : width);
-        if (width == 7) r.extra[6] = options;
-        memcpy(r.extra + width, p->log_ip, strlen(p->log_ip));
-        size += width + sizeof p->log_ip;
-    }
+    memcpy(r.extra, &p->quality, sizeof p->quality);
+    r.extra[6] = (p->rumble_off ? RUMBLE_OFF : 0) | (p->touch_off ? TOUCH_OFF : 0);
+    r.extra[7] = p->stats_corner;
+    memcpy(r.extra + 8, p->log_ip, strlen(p->log_ip));
+    size_t size = sizeof r;
     char tmp[64];
     snprintf(tmp, sizeof tmp, ".hotaru-%ld-%u", (long)getpid(), vidaa_time());
     int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -279,7 +285,7 @@ static bool access_record(Profile *load, const Profile *save) {
 }
 
 bool vidaa_load(Profile *p) {
-    *p = (Profile){0};
+    *p = (Profile){.quality = quality_default()};
     active_path = NULL;
     bool ok = access_record(p, NULL);
     storage_error = ok ? 0 : errno;
@@ -289,6 +295,54 @@ bool vidaa_load(Profile *p) {
 bool vidaa_save(const Profile *p) {
     bool ok = access_record(NULL, p);
     storage_error = ok ? 0 : errno;
+    return ok;
+}
+
+const char *vidaa_data_dir(void) {
+    const char *override = getenv("HOTARU_DATA_DIR");
+    if (override && *override) return override;
+    if (!active_path) {
+        const char *paths[] = {VIDAA_DATA_EXTERNAL, VIDAA_DATA_LOCAL};
+        (void)find_existing(paths);
+        if (!active_path) {
+            int d = open_dir(VIDAA_DATA_EXTERNAL, false);
+            if (d >= 0) { close(d); return VIDAA_DATA_EXTERNAL; }
+        }
+    }
+    return active_path ? active_path : VIDAA_DATA_LOCAL;
+}
+
+#define ROUTE_RECORD "hotaru.route"
+
+RouteMode vidaa_load_route(void) {
+    const char *dir = vidaa_data_dir();
+    int d = open_dir(dir, false);
+    if (d < 0) return ROUTE_LAN_ONLY;
+    int fd = openat(d, ROUTE_RECORD, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    close_preserving_errno(d);
+    if (fd < 0) return ROUTE_LAN_ONLY;
+    struct stat s;
+    uint8_t v = 0;
+    bool ok = !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_uid == geteuid() &&
+              (s.st_mode & 0777) == 0600 && s.st_size == 1 && read(fd, &v, 1) == 1 && v <= ROUTE_INTERNET;
+    close_preserving_errno(fd);
+    return ok ? (RouteMode)v : ROUTE_LAN_ONLY;
+}
+
+bool vidaa_save_route(RouteMode mode) {
+    if (mode < ROUTE_LAN_ONLY || mode > ROUTE_INTERNET) return false;
+    int d = private_dir(vidaa_data_dir(), true);
+    if (d < 0) return false;
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, ".route-%ld-%u", (long)getpid(), vidaa_time());
+    int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) { close_preserving_errno(d); return false; }
+    uint8_t v = (uint8_t)mode;
+    bool ok = write(fd, &v, 1) == 1 && !fsync(fd);
+    if (ok) ok = !close(fd); else close_preserving_errno(fd);
+    if (ok) ok = !renameat(d, tmp, d, ROUTE_RECORD);
+    if (!ok) unlinkat(d, tmp, 0); else (void)fsync(d);
+    close_preserving_errno(d);
     return ok;
 }
 

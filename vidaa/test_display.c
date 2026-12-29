@@ -34,6 +34,8 @@ static bool bad_pitch;
 static int w, h, opacity, releases, raised, flips, unlocked, destroyed;
 static uint32_t data[1080][1936];
 static bool pending;
+static unsigned software_presented;
+void remote_software_presented(void) { ++software_presented; }
 bool software_pending(void) { return pending; }
 bool software_draw(void *argb, int pitch, int width, int height) {
     assert(argb == data && pitch == sizeof data[0] && width == w && height == h);
@@ -307,13 +309,14 @@ static void *fake_sym(void *lib, const char *name) {
 }
 void vidaa_draw(const Model *m, uint32_t *pixels, int x, int y) {
     assert((m->page == HOME || (m->page == PLAYING &&
-            (m->stream_menu || m->display_blocked || m->low_battery))) && x == w && y == h);
+            (m->stream_menu || m->display_blocked || m->low_battery || m->settings.stats_corner))) && x == w && y == h);
     for (int i = 0; i < x*y; ++i) pixels[i] = (uint32_t)(i+1);
 }
-void vidaa_draw_battery(const Model *m, uint32_t *pixels, int x, int y, int stride) {
-    assert(m->page == PLAYING && !m->display_blocked && m->low_battery && !m->stream_menu);
+void vidaa_draw_overlay(const Model *m, uint32_t *pixels, int x, int y, int stride) {
+    assert(m->page == PLAYING && !m->display_blocked && (m->low_battery || m->settings.stats_corner) && !m->stream_menu);
     assert(pixels == &data[0][0] && x == w && y == h && stride == 1936);
-    pixels[stride + 2] = 0xffcdef00;
+    if (m->low_battery) pixels[stride + 2] = 0xffcdef00;
+    if (m->settings.stats_corner) pixels[stride + 3] = 0xff00cdef;
 }
 
 int main(void) {
@@ -361,8 +364,10 @@ int main(void) {
     m.video.software = true;
     int before = flips;
     assert(display_present(&m) && flips == before);
+    assert(!software_presented);
     pending = true;
     assert(display_present(&m) && flips == before+1 && opacity == 255);
+    assert(software_presented == 1);
     assert(!pending && data[h-1][w-1] == 0xff789abc);
     m.stream_menu = true;
     assert(display_present(&m) && flips == before+2 && opacity == 255);
@@ -380,10 +385,31 @@ int main(void) {
     pending = true;
     m.display_blocked = true;
     assert(display_present(&m) && flips == before+5 && opacity == 255 && pending);
+    assert(software_presented == 1);
     m.display_blocked = false;
     m.low_battery = true;
     assert(display_present(&m) && flips == before+6 && opacity == 255 && !pending);
+    assert(software_presented == 2);
     assert(data[1][2] == 0xffcdef00 && data[h-1][w-1] == 0xff789abc);
+    m.low_battery = m.video.software = false;
+    m.settings.stats_corner = STATS_TOP_LEFT;
+    assert(display_present(&m) && opacity == 255 && flips == before+7);
+    m.settings.stats_corner = STATS_OFF;
+    assert(display_present(&m) && !opacity && flips == before+7);
+    m.video.software = true;
+    m.settings.stats_corner = STATS_BOTTOM_RIGHT;
+    assert(display_present(&m) && flips == before+7 && software_presented == 2);
+    m.display_blocked = pending = true;
+    assert(display_present(&m) && opacity == 255 && pending && software_presented == 2);
+    m.display_blocked = false;
+    m.stream_menu = true;
+    assert(display_present(&m) && pending && software_presented == 2);
+    m.stream_menu = false;
+    assert(display_present(&m) && !pending && software_presented == 3);
+    assert(data[1][3] == 0xff00cdef && data[h-1][w-1] == 0xff789abc);
+    pending = m.low_battery = true;
+    assert(display_present(&m) && !pending && software_presented == 4);
+    assert(data[1][2] == 0xffcdef00 && data[1][3] == 0xff00cdef);
     m.page = ADDRESS;
     count = 0;
     display_input(&m, VIDAA_0);

@@ -16,7 +16,7 @@ compile_queue_test() {
 compile_queue_test cc ""
 cc -std=c11 "${common[@]}" -I"$out" vidaa/test_model.c vidaa/model.c vidaa/diagnostics.c vidaa/settings.c -o "$tests/model"
 cc -std=c11 "${common[@]}" -I"$out" -DHOTARU_LAYOUT_TEST vidaa/test_draw.c vidaa/draw.c vidaa/diagnostics.c src/vendor/qrcodegen.c -o "$tests/draw"
-for unit in media annexb display pad phone storage; do
+for unit in panel panel_edid media annexb display pad phone storage pacer; do
     cc -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit"
 done
 cc -std=c11 "${common[@]}" -pthread vidaa/test_dualsense.c -ldl -o "$tests/dualsense"
@@ -25,7 +25,7 @@ for unit in lookup psn lanlog; do
     cc -std=c11 "${common[@]}" -I"$out" -isystem "$deps/include" "vidaa/test_$unit.c" -o "$tests/$unit" \
         -l:libcurl.so.4 -l:libjson-c.so.5 -lcrypto
 done
-for unit in queue model storage display media annexb pad dualsense lifecycle lookup phone psn lanlog; do "$tests/$unit"; done
+for unit in queue model storage display panel panel_edid media annexb pacer pad dualsense lifecycle lookup phone psn lanlog; do "$tests/$unit"; done
 "$tests/draw" dump
 python3 -B - <<'PY'
 from pathlib import Path
@@ -39,18 +39,18 @@ python3 -B -m unittest discover -s vidaa -p 'test_*.py'
 source "$work/env.sh"
 qemu=("${QEMU_ARM:-qemu-arm}" -L "$SYSROOT/usr/arm-linux-gnueabihf")
 read -r -a libs < "$deps/link.txt"
-bash vidaa/patches/tests/build.sh "$work/src/chiaki-$(git rev-parse :chiaki-ng)" "$tests/chiaki-arm" \
-    "$CC" -isystem "$deps/include" "${libs[@]//@STAGING@/$deps}"
-"${qemu[@]}" "$tests/chiaki-arm"
+# Run the 0.1.10 profile upgrade against the real settings reader and Core.
+"$CC" -std=gnu11 "${common[@]}" vidaa/test_core_bridge.c vidaa/settings.c -L"$out" -lhotaru-core \
+    -Wl,-rpath,"$PWD/$out" -o "$tests/core-arm"
 compile_queue_test "$CC" -arm
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" \
     vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c vidaa/dualsense.c src/media/pacer.c src/input/haptic.c "$tests/feeder-arm.o" \
-    -o "$tests/session-arm" "${libs[@]//@STAGING@/$deps}"
+    -o "$tests/session-arm" "$deps/lib/libopus.a" -lpthread -ldl -lm
 "$CC" -std=c11 "${common[@]}" -I"$out" vidaa/test_model.c vidaa/model.c vidaa/diagnostics.c vidaa/settings.c -o "$tests/model-arm"
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" vidaa/test_software.c vidaa/software.c \
     -o "$tests/software-arm" "${libs[@]//@STAGING@/$deps}"
 "$CXX" -std=c++14 "${common[@]}" -isystem "$work/boost/usr/include" vidaa/test_lifecycle.cpp -ldl -o "$tests/lifecycle-arm"
-for unit in media annexb display pad phone storage; do
+for unit in panel panel_edid media annexb display pad phone storage pacer; do
     "$CC" -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit-arm"
 done
 "$CC" -std=c11 "${common[@]}" -pthread vidaa/test_dualsense.c -ldl -o "$tests/dualsense-arm"
@@ -61,10 +61,10 @@ done
 # qemu -L redirects open("/") into its sysroot but creates /tmp fixtures on
 # the host. Invoke the target loader explicitly so openat walks the same tree.
 lib="$SYSROOT/usr/arm-linux-gnueabihf/lib"
-for unit in model storage; do
+for unit in model storage core; do
     "${QEMU_ARM:-qemu-arm}" -L / "$lib/ld-linux-armhf.so.3" --library-path "$lib" "$tests/$unit-arm"
 done
-for unit in queue display media annexb software pad dualsense lifecycle session lookup phone psn lanlog; do "${qemu[@]}" "$tests/$unit-arm"; done
+for unit in queue display panel panel_edid media annexb pacer software pad dualsense lifecycle session lookup phone psn lanlog; do "${qemu[@]}" "$tests/$unit-arm"; done
 "${qemu[@]}" "$out/hotaru" --version
 rc=0
 "${qemu[@]}" "$out/hotaru" || rc=$?

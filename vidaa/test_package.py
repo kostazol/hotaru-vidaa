@@ -66,11 +66,14 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(package.START, "start_hotaru.sh")
         self.assertEqual(package.launcher(app["package"]).splitlines()[-1],
                          b"exec /APPS/pkgs/tv.kraster.hotaru/hotaru")
+        self.assertIn(b"unset HOTARU_DATA_DIR\n", package.launcher(app["package"]))
 
     def test_hotaru_access_control_in_both_installed_configs(self):
         app = package.read_app(package.ROOT)
-        binary = self.elf.replace(b"1.2.3", app["version"].encode()).replace(b"ExampleHotaru", app["register"].encode())
+        binary = self.elf.replace(b"PS Remote Play", app["name"].encode()).replace(b"1.2.3", app["version"].encode()).replace(b"ExampleHotaru", app["register"].encode())
         (self.inputs / "hotaru").write_bytes(binary)
+        (self.inputs / "libhotaru-core.so").write_bytes(b"\x7fELF\x01\x01\x01core_init")
+        (self.inputs / "core-notices.txt").write_text("Core licenses")
         control, files = package.package_entries(self.root, app)
         local = files["APPS/pkgs/tv.kraster.hotaru/appconfig.json"]
         central = files["APPS/pkgs/appconfigs/99010404_config.json"]
@@ -78,6 +81,10 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(central, package.Entry(local.data, 0o751, 314))
         self.assertEqual(json.loads(local.data).get("Permissions"),
                          {"AccessControl": {"Required": [], "AppLevel": "system_core"}})
+        self.assertIn("APPS/pkgs/tv.kraster.hotaru/libhotaru-core.so", files)
+        self.assertIn("APPS/pkgs/tv.kraster.hotaru/licenses/chiaki-ng-core.txt", files)
+        self.assertNotIn("APPS/pkgs/tv.kraster.hotaru.beta/appconfig.json", files)
+        self.assertNotIn("APPS/pkgs/appconfigs/99010405_config.json", files)
         package.verify(package.build(control, files), control, files)
 
     def test_profile_does_not_follow_a_different_identity(self):

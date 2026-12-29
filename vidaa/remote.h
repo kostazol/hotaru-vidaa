@@ -43,31 +43,83 @@ typedef struct {
     uint32_t socket_drops, queue_ms, delay_ms, audio_drops, audio_peak, audio_skips, audio_errors, idr_requests;
     VideoWindow window;
     MediaStats media;
+    struct {
+        unsigned joined, pin, missing, refused;
+        unsigned inputs[VIDAA_MAX_PADS];
+    } seats;
     AnnexBInfo info;
+    struct {
+        bool available, rtt_present, rx_present, vm_present, socket_present;
+        uint32_t assembled_video, fec_repaired, dropped_posts, reorder_skipped, reorder_dropped;
+        uint32_t loop_errors, audio_failures, controller_pending;
+        uint32_t rtt_us, rtt_var_us, rtt_recent_max_us;
+        uint32_t rx_jitter_us, rx_received, rx_lost;
+        uint32_t vm_throughput_bps, vm_send_interval_us, vm_recv_interval_us, vm_transfer_time_us;
+        uint32_t socket_buffer, late_reads, longest_read_gap_us;
+        uint32_t audio_lane_mask, speaker_lane_units;
+        bool audio_lanes_present;
+        uint32_t main_lane_units, speaker_tag_units, speaker_callback_units;
+    } core;
     int quit;
     char hardware[27], failure[20];
 } VideoStatus;
 
 bool search_begin(const char *ip);
+void search_set_ps4(bool ps4);
+void search_set_dual(bool dual);
+bool search_last_ps4(void);
 Result search_poll(char out[16]);
 /* Number of individual SRCH datagrams accepted by the local socket during auto-discovery. */
 unsigned search_direct_count(void);
 bool search_matches(const uint8_t mac[6]);
 void search_end(void);
 
+typedef enum {
+    ROUTE_LAN_ONLY = 0,
+    ROUTE_AUTO = 1,
+    ROUTE_INTERNET = 2
+} RouteMode;
+
 bool remote_init(void);
+bool remote_storage_dir(const char *dir, const Pair *legacy_pair);
+void remote_set_ps4(bool ps4);
+void remote_set_route(RouteMode mode);
+RouteMode remote_route(void);
+bool remote_wan_ready(const Pair *pair);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
 Result remote_connect(const Pair *pair, VideoQuality quality);
+Result remote_connect_wan(const Pair *pair, VideoQuality quality);
+/* Control-only session for putting a ready console into rest mode without opening MI/ALSA. */
+Result remote_rest_console(const Pair *pair);
 /* UI-thread snapshot. The last session's diagnostics survive remote_stop. */
 VideoStatus remote_video_status(void);
 /* UI thread, zero until the first window has closed in this attempt. */
 uint32_t remote_window_number(void);
 Result remote_poll(Pair *target);
 bool remote_display_blocked(void);
+/* UI thread, after a software picture reached the DirectFB front buffer. */
+void remote_software_presented(void);
 void remote_login(const char *pin);
-void remote_pad(const VidaaPad *state);
+/* NULL pauses gameplay input on every seat, including before releasing evdev. */
+void remote_pad(const VidaaPad *state, bool touch_off);
 bool remote_rumble(uint8_t *left, uint8_t *right);
+bool remote_seat_rumble(unsigned seat, uint8_t *left, uint8_t *right);
+void remote_set_rumble(bool enabled);
+unsigned remote_seat_count(void);
+bool remote_seat_needs_account(void);
+unsigned remote_seat_passcode_needed(bool *rejected);
+void remote_seat_login(unsigned seat, const char *pin);
+void remote_seat_cancel(unsigned seat);
+int remote_nat_type(void);
+bool remote_save_home_user(const uint8_t account[8], const char *name);
+bool remote_sign_out_all(void);
+bool remote_has_psn_session(void);
+bool remote_update_console_address(const Pair *pair, bool ps4);
+size_t remote_user_count(void);
+bool remote_psn_qr_start(void);
+int remote_psn_qr_poll(char url[768], char user_code[16], uint8_t account[8]);
+void remote_psn_qr_cancel(void);
 bool remote_rest(void);
 void remote_set_delay(unsigned ms);
 void remote_stop(void);

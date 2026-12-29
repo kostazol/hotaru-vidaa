@@ -70,13 +70,15 @@ def check_elf(elf, app):
 
 
 def launcher(package):
-    # settings.c selects and verifies the private directory unless the runtime supplies one.
+    # Only a direct diagnostic launch may override the application's private directory.
+    isolated = "unset HOTARU_DATA_DIR\n" if package == "tv.kraster.hotaru" else ""
     return (
         "#!/bin/sh\n"
         "umask 077\n"
         "export LD_LIBRARY_PATH=/basic/lib/directfb:/basic/lib:/basic:/usr/local/lib:/lib:"
         "/vendor/lib:/vendor/lib/appipc:/vendor/lib/utopia:/vendor/lib/utopia/mi_ipc_client:"
         "/vendor/lib/aipq:/opt/mmlib:/opt/hisenseUI/lib\n"
+        f"{isolated}"
         f"exec /APPS/pkgs/{package}/hotaru\n"
     ).encode()
 
@@ -117,7 +119,8 @@ def package_entries(root, app):
         "Portals": [{"Id": "main", "Runtime": "Native", "StartCfg": start}],
     }
     # The operator assigned this native profile to this package and AppId together.
-    if (pkg, app["id"]) == ("tv.kraster.hotaru", "99010404"):
+    main_app = (pkg, app["id"]) == ("tv.kraster.hotaru", "99010404")
+    if main_app:
         manifest["Permissions"] = {"AccessControl": {"Required": [], "AppLevel": "system_core"}}
     config = json_bytes(manifest)
     base = f"APPS/pkgs/{pkg}"
@@ -144,6 +147,12 @@ def package_entries(root, app):
         if b"\x00" in data or b"PRIVATE KEY" in data:
             raise ValueError(f"Invalid license text: {path.name}")
         files[f"{base}/licenses/{path.name}"] = Entry(data)
+    if main_app:
+        core = read_file(build / "libhotaru-core.so")
+        if not core.startswith(b"\x7fELF\x01\x01\x01") or b"core_init" not in core:
+            raise ValueError("Missing ARM32 Chiaki-ng Core bridge")
+        files[f"{base}/libhotaru-core.so"] = Entry(core, 0o755)
+        files[f"{base}/licenses/chiaki-ng-core.txt"] = Entry(read_file(build / "core-notices.txt"))
     return {"control": Entry(control)}, files
 
 

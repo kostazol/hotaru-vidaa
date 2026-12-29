@@ -1,15 +1,9 @@
 # PS Remote Play for VIDAA
 
-This client uses the threaded media queues, adaptive pacing reference and haptics converter from [Hotaru](https://github.com/renjfk/hotaru-webos)
-and the [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) Remote Play library.
-Their AGPLv3 terms with additional OpenSSL permissions are in LICENSE and licenses/chiaki-ng.txt.
+This client uses the threaded media queues, pacing and haptics converter from [Hotaru](https://github.com/renjfk/hotaru-webos) and the [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core) library at cc0652a6f605d095f405eece65459bdadead5482.
+The new C++23 library ships as libhotaru-core.so with its source and runtime notices collected in core-notices.txt and packaged as licenses/chiaki-ng-core.txt. Its source is pinned by the chiaki-ng-core gitlink. Rebuild with vidaa/core-build.sh and vidaa/core-link.sh using the ARM32 compatibility patch under vidaa/patches/core.
+The older chiaki-ng gitlink remains for Hotaru provenance and the C dependency build. The application links the new core for Remote Play.
 The VIDAA frontend, controller drawing, launcher and packaging are specific to this port.
-The build adapts chiaki-ng's timed thread join for Linux systems with glibc 2.28.
-Local changes under vidaa/patches/chiaki cover optional display notifications,
-CTRL errors, shutdown, PIN handling, packet and video loss accounting, audio
-redundancy and cancellation of the connection probe. Apply them only to the
-listed revision before compiling both the library and the client.
-An optional AV observer measures arrival intervals before frame assembly.
 DualSense reports follow the Linux hid-playstation and SDL HIDAPI PS5
 layouts and the public Bluetooth 0x32 haptic layout described by
 [DualPlay](https://github.com/maicolloaiza10150/DualPlay) and SAxense.
@@ -18,7 +12,8 @@ The licenses directory contains the notices for the linked code and the embedded
 
 | Component | Notice |
 | --- | --- |
-| chiaki-ng 43728af | chiaki-ng.txt |
+| Chiaki-ng Core cc0652a | chiaki-ng-core.txt |
+| Hotaru and historical chiaki-ng 43728af | LICENSE, chiaki-ng.txt |
 | OpenSSL 3.5.10 | openssl.txt |
 | libcurl 8.24.0 | curl.txt |
 | FFmpeg 8.1.4, libavcodec and libavutil (LGPL 2.1 or later) | ffmpeg.txt |

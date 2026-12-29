@@ -304,7 +304,7 @@ static inline AnnexBInfo ab_scan(const uint8_t *data, size_t size, bool hevc, bo
     AnnexBInfo a = {0};
     if (!data || size < 4) return a;
     const uint8_t *end = data + size, *start = NULL, *p = data + 2;
-    while (p < end && (p = memchr(p, 1, (size_t)(end - p)))) {
+    while (p < end && (p = (const uint8_t *)memchr(p, 1, (size_t)(end - p)))) {
         if (!p[-1] && !p[-2]) {
             const uint8_t *stop = p - 2;
             if (!probe && start && start < stop) {

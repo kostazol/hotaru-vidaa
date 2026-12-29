@@ -150,7 +150,7 @@ static struct {
     atomic_bool measuring;
     atomic_uint first_push, first_ready, resumed;
     atomic_uint clock_samples, clock_advances, lag_ms, clock_valid;
-    atomic_uint pcm_ms, pcm_samples, pcm_peak_ms;
+    atomic_uint pcm_ms, pcm_samples, pcm_peak_ms, pcm_underruns;
 } metrics;
 
 static void reset_metrics(void) {
@@ -166,6 +166,7 @@ static void reset_metrics(void) {
     atomic_store(&metrics.pcm_ms, 0);
     atomic_store(&metrics.pcm_samples, 0);
     atomic_store(&metrics.pcm_peak_ms, 0);
+    atomic_store(&metrics.pcm_underruns, 0);
 }
 
 int media_pcm_delay(void) {
@@ -182,7 +183,8 @@ MediaStats media_stats(void) {
         .clock_samples = atomic_load(&metrics.clock_samples), .clock_advances = atomic_load(&metrics.clock_advances),
         .lag_ms = atomic_load(&metrics.lag_ms), .clock_valid = atomic_load(&metrics.clock_valid),
         .pcm_ms = atomic_load(&metrics.pcm_ms),
-        .pcm_samples = atomic_load(&metrics.pcm_samples), .pcm_peak_ms = atomic_load(&metrics.pcm_peak_ms)
+        .pcm_samples = atomic_load(&metrics.pcm_samples), .pcm_peak_ms = atomic_load(&metrics.pcm_peak_ms),
+        .pcm_underruns = atomic_load(&metrics.pcm_underruns)
     };
 }
 
@@ -503,8 +505,9 @@ bool media_audio(const int16_t *samples, size_t frames) {
         if (n > 0 && (size_t)n <= frames) {
             frames -= (size_t)n;
             samples += (size_t)n * PCM_CHANNELS;
-        } else if (n == -EPIPE && !prepared) {
-            if (g_alsa.prepare(pcm) < 0) return false;
+        } else if (n == -EPIPE) {
+            atomic_fetch_add(&metrics.pcm_underruns, 1);
+            if (prepared || g_alsa.prepare(pcm) < 0) return false;
             prepared = true;
         } else if (n == -EAGAIN || n == -EINTR || n == 0) {
             if (++waits > 3 || g_alsa.wait(pcm, 5) < 0) return false;

@@ -1,74 +1,149 @@
-/* vidaa/test_remote.c - run the production session setup and both Hotaru feeders with libchiaki.
- * Replace the outbound operations before starting the network thread. No device or network access. */
+/* Exercise the real VIDAA media adapter with a fake C boundary. The separate
+ * test_core_bridge runs the actual Chiaki-ng Core library. No console access. */
 #include <assert.h>
 #include <stdio.h>
 #include <unistd.h>
-#include <chiaki/session.h>
-#include <chiaki/regist.h>
-#include <chiaki/discovery.h>
-#include <opus/opus.h>
 #include <stdatomic.h>
+#include <string.h>
+#include <opus/opus.h>
+#include "core_bridge.h"
 
+static CoreCallbacks net;
+static void *net_token;
+static CoreStats stats;
+static VidaaPad input;
+static char last_pin[5];
 static unsigned requests, rests;
-static ChiakiErrorCode fake_idr(ChiakiSession *s) {
-    assert(s->stream_connection.feedback_sender_active);
-    ++requests;
-    return CHIAKI_ERR_SUCCESS;
-}
-static ChiakiErrorCode fake_rest(ChiakiSession *s) {
-    assert(!s->should_stop);
-    ++rests;
-    return CHIAKI_ERR_SUCCESS;
-}
-
 static bool fail_start, expect_cpu, low_profile;
-static ChiakiCodec expected_codec = CHIAKI_CODEC_H264;
-static ChiakiErrorCode fake_start(ChiakiSession *s) {
-    bool hevc = expected_codec != CHIAKI_CODEC_H264;
-    assert(s->connect_info.ps5 && s->connect_info.video_profile.codec == expected_codec);
-    assert(s->connect_info.video_profile.width == (hevc ? 1920 : low_profile ? 640 : expect_cpu ? 960 : 1280));
-    assert(s->connect_info.video_profile.height == (hevc ? 1080 : low_profile ? 360 : expect_cpu ? 540 : 720));
-    assert(s->connect_info.video_profile.max_fps == (low_profile || expect_cpu ? 30 : 60));
-    assert(s->connect_info.video_profile.bitrate == (hevc ? 12000 : low_profile ? 2000 : expect_cpu ? 5000 : 10000));
-    assert(s->video_sample_cb && s->audio_sink.frame_cb && s->event_cb && s->display_sink.cantdisplay_cb);
-    assert(s->connect_info.enable_dualsense && s->haptics_sink.frame_cb && s->av_observer);
-    s->stream_connection.takion.sock = -1;
-    return fail_start ? CHIAKI_ERR_UNKNOWN : CHIAKI_ERR_SUCCESS;
-}
-
+static unsigned expected_codec = STREAM_AVC;
 static atomic_bool block_join, joining;
-static ChiakiErrorCode fake_join(ChiakiSession *s) {
-    assert(s->should_stop);
+
+bool core_init(void) { return true; }
+void core_set_data_dir(const char *dir) { (void)dir; }
+void core_set_ps4(bool ps4) { (void)ps4; }
+CoreStoreInfo core_store_info(const char *dir) { (void)dir; return (CoreStoreInfo){0}; }
+static unsigned imports;
+static bool import_failed;
+bool core_migrate_pair(const char *dir, const Pair *p) {
+    assert(dir && *dir && p);
+    ++imports;
+    return !import_failed;
+}
+size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max) { (void)dir; (void)out; (void)max; return 0; }
+bool core_save_console(const char *dir, const CoreConsoleEntry *e) { (void)dir; (void)e; return true; }
+bool core_update_console_address(const Pair *p, bool ps4) { (void)p; (void)ps4; return true; }
+bool core_sign_out_all(const char *dir) { (void)dir; return true; }
+bool core_has_psn_session(const char *dir) { (void)dir; return false; }
+bool core_remove_console(const char *dir, const uint8_t a[8], const uint8_t m[6]) { (void)dir; (void)a; (void)m; return true; }
+static unsigned mock_user_count;
+static CoreUserEntry mock_users[4];
+size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max) {
+    (void)dir;
+    size_t n = mock_user_count < max ? mock_user_count : max;
+    for (size_t i = 0; i < n; ++i) out[i] = mock_users[i];
+    return n;
+}
+bool core_save_home_user(const char *dir, const uint8_t a[8], const char *name) {
+    (void)dir; (void)a; (void)name; return true;
+}
+static unsigned seat_pins;
+void core_seat_pin(unsigned seat, const char *pin) {
+    assert(seat == 1 && !strcmp(pin, "0429"));
+    ++seat_pins;
+}
+bool core_psn_qr_start(void) { return false; }
+CoreQrStep core_psn_qr_poll(CoreQrStatus *out) { if (out) memset(out, 0, sizeof *out); return CORE_QR_IDLE; }
+void core_psn_qr_cancel(void) {}
+bool core_pair_start(const Pair *p, uint32_t pin, const CoreCallbacks *cb, void *token) {
+    assert(pin == 12345 && p->account[0] == 2 && p->account[1] == 1);
+    Pair result = *p;
+    memcpy(result.registration, "1234", 5);
+    result.key[0] = 5;
+    memcpy(result.mac, (uint8_t[]){1,2,3,4,5,6}, 6);
+    cb->paired(&result, token);
+    return true;
+}
+bool core_wake(const Pair *p) { return !memcmp(p->registration, "1234", 4); }
+Result core_start(const Pair *p, unsigned h, unsigned fps, unsigned mbps,
+                  unsigned codec, const CoreCallbacks *cb, void *token) {
+    assert(p && codec == expected_codec);
+    assert(h == (codec ? 1080 : low_profile ? 360 : expect_cpu ? 540 : 720));
+    assert(fps == (low_profile || expect_cpu ? 30 : 60));
+    assert(mbps == (codec ? 12 : low_profile ? 2 : expect_cpu ? 5 : 10));
+    net = *cb; net_token = token;
+    stats = (CoreStats){.available=true,.connecting=true};
+    return fail_start ? IO_ERROR : WAIT;
+}
+static unsigned wan_starts;
+Result core_start_wan(const Pair *p, unsigned height, unsigned fps, unsigned mbps,
+                      unsigned codec, const CoreCallbacks *cb, void *token) {
+    ++wan_starts;
+    return core_start(p, height, fps, mbps, codec, cb, token);
+}
+bool core_wan_ready(const char *dir, const uint8_t a[8], const uint8_t m[6]) {
+    (void)dir; (void)a; (void)m; return true;
+}
+int core_nat_type(void) { return 2; }
+Result core_rest_start(const Pair *p, const CoreCallbacks *cb, void *token) {
+    assert(p && cb);
+    net = *cb; net_token = token;
+    stats = (CoreStats){.available=true,.connecting=true};
+    return fail_start ? IO_ERROR : WAIT;
+}
+void core_input(const VidaaPad *p) { input = *p; }
+static unsigned seat_adds, seat_removes;
+static bool refuse_during_add, busy_during_remove;
+static uint8_t seat_account[VIDAA_MAX_PADS];
+static VidaaPad seat_inputs[VIDAA_MAX_PADS];
+void core_input_seat(unsigned seat, const VidaaPad *p) {
+    if (seat == 0) input = *p;
+    if (seat < VIDAA_MAX_PADS) seat_inputs[seat] = *p;
+}
+bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account) {
+    (void)dualsense;
+    if (seat == 0 || seat >= VIDAA_MAX_PADS) return false;
+    ++seat_adds;
+    seat_account[seat] = account ? account[0] : 0;
+    if (refuse_during_add) net.seat_event(seat, false, 1, net_token);
+    return true;
+}
+bool core_seat_remove(unsigned seat) {
+    if (seat == 0 || seat >= VIDAA_MAX_PADS) return false;
+    ++seat_removes;
+    return !busy_during_remove;
+}
+unsigned core_seat_count(void) { return 1 + (seat_adds > seat_removes ? seat_adds - seat_removes : 0); }
+static bool mock_extra_connected[VIDAA_MAX_PADS];
+static VidaaPad mock_extra_pad[VIDAA_MAX_PADS];
+bool pad_slot_poll(unsigned slot, VidaaPad *out) {
+    if (slot >= VIDAA_MAX_PADS || !mock_extra_connected[slot]) return false;
+    if (out) *out = mock_extra_pad[slot];
+    return true;
+}
+bool pad_slot_is_dualsense(unsigned slot) { return slot < VIDAA_MAX_PADS && mock_extra_connected[slot]; }
+void pad_slot_rumble(unsigned slot, uint8_t l, uint8_t r) { (void)slot; (void)l; (void)r; }
+void core_pin(const char *p) { memcpy(last_pin,p,4); last_pin[4] = 0; }
+static unsigned presented_calls, rejected_calls;
+static int video_events[32];
+static unsigned event_count;
+bool core_request_idr(void) { ++requests; ++stats.keyframes; return true; }
+void core_video_presented(void) {
+    if (event_count < 32) video_events[event_count++] = -1;
+    ++presented_calls;
+}
+void core_video_rejected(uint16_t frame, int cause) {
+    assert(cause == -1);
+    if (event_count < 32) video_events[event_count++] = frame;
+    ++rejected_calls;
+}
+bool core_rest(void) { ++rests; return true; }
+bool core_connecting(void) { return stats.connecting; }
+CoreStats core_stats(void) { return stats; }
+void core_stop(void) {
     joining = true;
     while (block_join) usleep(1000);
-    s->quit_reason = CHIAKI_QUIT_REASON_STOPPED;
     joining = false;
-    return CHIAKI_ERR_SUCCESS;
 }
-
-static ChiakiErrorCode fake_wake(ChiakiLog *l, ChiakiDiscovery *d, const char *address, uint64_t value, bool ps5) {
-    assert(l && !d && address && value == 0x1234 && ps5);
-    return CHIAKI_ERR_SUCCESS;
-}
-
-static ChiakiErrorCode fake_registration(ChiakiRegist *r, ChiakiLog *l, const ChiakiRegistInfo *i,
-                                         ChiakiRegistCb callback, void *u) {
-    assert(r && l && !i->broadcast && i->pin == 12345 && i->target == CHIAKI_TARGET_PS5_1);
-    assert(i->psn_account_id[0] == 2 && i->psn_account_id[1] == 1);
-    ChiakiRegisteredHost host = {.target = CHIAKI_TARGET_PS5_1, .rp_regist_key = "1234", .rp_key = {5}, .server_mac = {1,2,3,4,5,6}};
-    ChiakiRegistEvent e = {.type = CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS, .registered_host = &host};
-    callback(&e, u);
-    return CHIAKI_ERR_SUCCESS;
-}
-
-#define chiaki_session_request_idr fake_idr
-#define chiaki_session_goto_bed fake_rest
-#define chiaki_session_start fake_start
-#define chiaki_session_join fake_join
-#define chiaki_discovery_wakeup fake_wake
-#define chiaki_regist_start fake_registration
-#define chiaki_regist_stop(r) ((void)(r))
-#define chiaki_regist_fini(r) ((void)(r))
 #include "remote.c"
 
 static void stop_and_drain(void) {
@@ -103,9 +178,10 @@ int software_decode(const uint8_t *buf, size_t n) {
 bool media_busy(void) { return !allow_media; }
 const char *media_error(void) { return output_error ? "MM_Event 2" : allow_media ? "" : "MM_Open 9"; }
 bool media_open_audio(void) { assert(cpu_open && !opened); return opened = true; }
-unsigned media_shown(void) { return (unsigned)video_frames; }
+static atomic_uint mock_shown;
+unsigned media_shown(void) { return atomic_load(&mock_shown); }
 bool media_open(unsigned w, unsigned h, unsigned fps, bool hevc) {
-    assert(hevc == (expected_codec != CHIAKI_CODEC_H264));
+    assert(hevc == (expected_codec != STREAM_AVC));
     assert(w == (hevc ? 1920u : low_profile ? 640u : 1280u));
     assert(h == (hevc ? 1080u : low_profile ? 360u : 720u) && fps == (low_profile ? 30u : 60u));
     assert(!opened);
@@ -125,11 +201,11 @@ bool media_video(const uint8_t *buf, size_t n, uint32_t arrival, bool picture) {
     }
     if (failed_output()) return false;
     if (!picture) ++header_count;
-    if (expected_codec == CHIAKI_CODEC_H264) {
+    if (expected_codec == STREAM_AVC) {
         if (picture) assert(n == 5 && buf[4] == 0x65);
         else assert(buf[4] == 0x67 && (n == 5 || (n == 10 && buf[9] == 0x68)));
     }
-    else if (n == 14) assert(buf[3] == 0x40 && buf[10] == 0x42 && buf[13] == (expected_codec == CHIAKI_CODEC_H265_HDR ? 2 : 1));
+    else if (n == 14) assert(buf[3] == 0x40 && buf[10] == 0x42 && buf[13] == (expected_codec == STREAM_HDR ? 2 : 1));
     else assert(n == 1010 && buf[4] == 0x26 && buf[5] == 1);
     atomic_fetch_add(&video_frames, 1);
     return true;
@@ -149,179 +225,18 @@ static void send_media(void) {
     uint8_t data[2048];
     int n = opus_encode(encoder, pcm_samples, 480, data, sizeof data);
     assert(n > 0);
-    ChiakiAudioHeader header = {.channels = 2, .bits = 16, .rate = 48000, .frame_size = 480};
-    g_session.audio_sink.header_cb(&header, g_session.audio_sink.user);
-    g_session.audio_sink.frame_cb(data, n, g_session.audio_sink.user);
+    CoreAudioFormat header = {.channels = 2, .rate = 48000, .frames = 480};
+    net.format(header, net_token);
+    assert(net.audio(data, n, net_token));
     memset(data, 0, sizeof data);
     opus_encoder_destroy(encoder);
     uint8_t unit[] = {0,0,0,1,0x65};
-    assert(g_session.video_sample_cb(unit, sizeof unit, 0, false, g_session.video_sample_cb_user));
+    assert(net.video(unit, sizeof unit, 0, false, 1, net_token));
     unit[4] = 0;
     for (int i = 0; i < 500 && (!audio_frames || !video_frames); ++i) usleep(10000);
     assert(audio_frames == 1 && video_frames == 1);
 }
 
-static void check_hevc(Pair *p, bool hdr) {
-    VideoQuality quality = {.resolution=1, .bitrate=7, .codec=hdr ? STREAM_HDR : STREAM_HEVC};
-    expected_codec = hdr ? CHIAKI_CODEC_H265_HDR : CHIAKI_CODEC_H265;
-    allow_media = false;
-    allow_cpu = true;
-    assert(remote_connect(p, quality) == VIDEO_FAIL && !cpu_open && !opened);
-    assert(!remote_video_status().software && !strcmp(remote_video_status().failure, "HEVC needs MI"));
-    allow_media = true;
-    video_frames = 0;
-    assert(remote_connect(p, quality) == WAIT && opened);
-    uint8_t header[] = {0,0,1,0x40,1,0x0c,0,0,0,1,0x42,1,1,hdr ? 2 : 1};
-    uint8_t picture[1010] = {0,0,0,1,0x26,1,0x80};
-    assert(!annexb_probe(picture, 5, true).picture);
-    assert(annexb_probe((uint8_t[]){0,0,1,2,1}, 5, true).picture);
-    assert(!annexb_probe((uint8_t[]){0,0,1,0x44,1}, 5, true).picture);
-    assert(g_session.video_sample_cb(header, sizeof header, 0, false, g_session.video_sample_cb_user));
-    assert(!remote_video_status().received);
-    assert(g_session.video_sample_cb(picture, sizeof picture, 2, true, g_session.video_sample_cb_user));
-    ChiakiEvent e = {.type=CHIAKI_EVENT_VIDEO_FEC_FAILURE, .video_fec_failure.idr_request_sent=true};
-    g_session.event_cb(&e, g_session.event_cb_user);
-    for (int i = 0; i < 500 && video_frames < 2; ++i) usleep(10000);
-    VideoStatus status = remote_video_status();
-    assert(video_frames == 2 && status.received == 1 && status.lost == 2 && status.repaired == 1);
-    assert(status.kib == 1 && status.fec_failures == 1 && status.idr_pending == 1);
-    assert(status.codec == quality.codec && status.stream == (hdr ? VIDEO_MAIN10 : VIDEO_HEVC));
-    uint8_t avc[] = {0,0,1,0x67,0x64};
-    assert(!g_session.video_sample_cb(avc, sizeof avc, 0, false, g_session.video_sample_cb_user));
-    assert(remote_poll(p) == VIDEO_FAIL && !strcmp(remote_video_status().failure, "codec mismatch"));
-    stop_and_drain();
-    assert(!opened && !cpu_open && !g_queue && remote_video_status().stream == VIDEO_AVC);
-}
-
-static void connected(Pair *pair) {
-    ChiakiEvent event = {.type=CHIAKI_EVENT_CONNECTED};
-    g_session.event_cb(&event, g_session.event_cb_user);
-    assert(remote_poll(pair) == LIVE);
-}
-
-static void check_socket(void) {
-    StreamSocket stream = {.family=AF_INET, .port=0x1abc, .inode=98374};
-    char row[] = "  93: 0100007F:1ABC 00000000:0000 07 0:0 00:0 0 42 0 98374 2 0000 34\n";
-    char wrong[] = "  93: 0100007F:1ABC 00000000:0000 07 0:0 00:0 0 42 0 98375 2 0000 55\n";
-    char missing[] = "  93: 0100007F:1ABC 00000000:0000 07 0:0 00:0 0 42 0 98374 2 0000\n";
-    char invalid[] = "  93: 0100007F:1ABC 00000000:0000 07 0:0 00:0 0 42 0 98374 2 0000 -1\n";
-    char reused[] = "  93: 0100007F:1ABD 00000000:0000 07 0:0 00:0 0 42 0 98374 2 0000 0\n";
-    char ipv6[] = "  93: 00000000000000000000000000000000:1ABC 00000000:0000 07 0:0 00:0 0 42 0 98374 2 0000 0\n";
-    uint32_t drops;
-    assert(socket_row(row, &stream, &drops) && drops == 34);
-    assert(!socket_row(wrong, &stream, &drops) && !socket_row(missing, &stream, &drops));
-    assert(!socket_row(invalid, &stream, &drops) && !socket_row(reused, &stream, &drops));
-    assert(socket_row(ipv6, &stream, &drops) && drops == 0);
-    /* No bind, connect or datagram. Exercise the kernel's own SO_RCVBUF
-     * bookkeeping without assuming any particular rmem_max. */
-    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    assert(fd >= 0);
-    StreamSocket stock = stream_socket(fd, true);
-    assert(stock.before && stock.after && stock.applied && stock.target == 102400);
-    StreamSocket big = stream_socket(fd, false);
-    assert(big.before == stock.after && big.applied && big.target == 4194304 && big.after);
-    assert(!socket_drops(&big, &drops));
-    close(fd);
-    assert(!stream_socket(fd, true).applied && !socket_current(&big));
-}
-
-static void check_events(Pair *p) {
-    assert(!remote_rest());
-    assert(remote_connect(p, (VideoQuality){.stock_buffer=1}) == WAIT);
-    void *first = g_session.event_cb_user;
-    ChiakiEvent e = {.type=CHIAKI_EVENT_LOGIN_PIN_REQUEST};
-    g_session.event_cb(&e, first);
-    e.type = CHIAKI_EVENT_CONNECTED;
-    g_session.event_cb(&e, first);
-    assert(remote_poll(p) == LOGIN_PIN && remote_poll(p) == LIVE);
-    assert(remote_video_status().rcvbuf_target == 102400);
-    assert(remote_rest() && rests == 1);
-    for (unsigned i = 0; i < EVENT_CAPACITY + 2; ++i) publish(first, LOGIN_PIN);
-    publish(first, VIDEO_FAIL);
-    e = (ChiakiEvent){.type=CHIAKI_EVENT_QUIT, .quit.reason=CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE};
-    g_session.event_cb(&e, first);
-    publish(first, VIDEO_FAIL);
-    publish(first, LIVE);
-    assert(remote_poll(p) == RP_IN_USE);
-    stop_and_drain();
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    g_session.event_cb(&e, first);
-    assert(remote_poll(p) == WAIT);
-    g_connect_at -= 30001;
-    assert(remote_poll(p) == RP_TIMEOUT);
-    stop_and_drain();
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    e.quit.reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH;
-    g_session.event_cb(&e, g_session.event_cb_user);
-    assert(remote_poll(p) == RP_VERSION);
-    stop_and_drain();
-}
-
-static void check_fallback(Pair *p) {
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    connected(p);
-    remote_set_delay(120);
-    output_error = true;
-    stop_and_drain();
-    output_error = false;
-    expect_cpu = true;
-    assert(remote_connect(p, (VideoQuality){.smoothing=1}) == WAIT && remote_video_status().software);
-    ChiakiEvent busy = {.type=CHIAKI_EVENT_QUIT, .quit.reason=CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE};
-    g_session.event_cb(&busy, g_session.event_cb_user);
-    assert(remote_poll(p) == RP_IN_USE);
-    stop_and_drain();
-    assert(remote_connect(p, (VideoQuality){.smoothing=1}) == WAIT && remote_video_status().software);
-    connected(p);
-    stop_and_drain();
-    expect_cpu = false;
-    assert(remote_connect(p, (VideoQuality){.smoothing=1}) == WAIT && !remote_video_status().software);
-    stop_and_drain();
-}
-
-static void check_feedback(Pair *p) {
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    connected(p);
-    remote_pad(&(VidaaPad){.touch_down=true, .touch_x=654, .touch_y=321, .motion=true,
-                           .motion_seq=2, .motion_ts=24000, .accel_y=1});
-    ChiakiControllerState state = g_session.controller_state;
-    assert(state.touches[0].id == 0 && state.touches[0].x == 654 && state.touches[0].y == 321);
-    remote_pad(&(VidaaPad){0});
-    assert(g_session.controller_state.touches[0].id < 0 && !g_motion);
-    uint8_t left, right;
-    assert(!remote_rumble(&left, &right));
-    int16_t samples[60];
-    for (unsigned i = 0; i < 60; ++i) samples[i] = 8192;
-    ChiakiAudioSink *sink = &g_session.haptics_sink;
-    for (int i = 0; i < 3; ++i) sink->frame_cb((uint8_t *)samples, sizeof samples, sink->user);
-    assert(remote_rumble(&left, &right) && left == 64 && right == left);
-    g_rumble.sent -= 101;
-    assert(remote_rumble(&left, &right) && left == 64 && right == left);
-    g_rumble.last -= 121;
-    assert(remote_rumble(&left, &right) && !left && !right);
-    ChiakiEvent e = {.type=CHIAKI_EVENT_RUMBLE, .rumble={.left=15, .right=23}};
-    g_session.event_cb(&e, g_session.event_cb_user);
-    assert(remote_rumble(&left, &right) && left == 15 && right == 23);
-    g_rumble.last = g_rumble.sent = 1001;
-    assert(!rumble_locked(1000, &left, &right) && g_rumble.active);
-    g_rumble.last = g_rumble.sent = UINT32_MAX - 100;
-    assert(rumble_locked(18, &left, &right) && left == 15 && right == 23);
-    assert(rumble_locked(19, &left, &right) && !left && !right);
-    sink->frame_cb((uint8_t *)samples, sizeof samples, sink->user);
-    stop_and_drain();
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    sink = &g_session.haptics_sink;
-    for (int i = 0; i < 2; ++i) sink->frame_cb((uint8_t *)samples, sizeof samples, sink->user);
-    assert(!remote_rumble(&left, &right));
-    stop_and_drain();
-}
-
-static bool send_avc(uint8_t kind) {
-    uint8_t bytes[] = {0,0,0,1,kind};
-    return g_session.video_sample_cb(bytes, sizeof bytes, 0, false, g_session.video_sample_cb_user);
-}
-
-/* Adapt the upstream 60 fps stall test to this app's integer millisecond
- * clock and selectable delays. No sleeps, actual network or display. */
 static void check_pacing(unsigned stall, unsigned delay, unsigned expected_resets) {
     pacer_t pacer;
     pacer_reset(&pacer);
@@ -343,50 +258,26 @@ static void check_pacing(unsigned stall, unsigned delay, unsigned expected_reset
     assert(resets == expected_resets);
 }
 
-static void check_intervals(Pair *p) {
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    connected(p);
-    assert(!remote_window_number());
-    assert(remote_video_status().rcvbuf_target == 4194304 && !remote_video_status().drops_known);
-    remote_set_delay(200);
-    assert(remote_video_status().delay == 200);
-    remote_set_delay(AUTO_DELAY_COMMAND);
-    assert(remote_video_status().automatic && remote_video_status().delay == 200 &&
-           remote_video_status().delay_ms == 150);
-    remote_set_delay(0);
-    assert(!remote_video_status().delay && !remote_video_status().delay_ms && !remote_video_status().automatic);
-    g_video.kib = 1024;
-    g_had_rx = true;
-    g_last_rx = vidaa_time() - 150;
-    g_session.av_observer(g_session.av_observer_user, false);
-    assert(!g_peaks.packets);
-    g_had_packet = true;
-    g_last_packet = vidaa_time() - 100;
-    g_session.av_observer(g_session.av_observer_user, true);
-    assert(send_avc(0x65));
-    g_last_rx = vidaa_time() - 50;
-    assert(send_avc(0x65));
-    while (remote_video_status().samples < 2) usleep(1000);
-    close_window(g_window_start + 1000, false);
-    VideoWindow w = remote_video_status().window;
-    assert(w.number == 1 && remote_window_number() == 1);
-    assert(w.ms == 1000 && w.frames == 2 && w.kbps == 8389 && w.fps10 == 20);
-    assert(w.gap_ms >= 150 && w.gap50 == 2 && w.gap100 >= 1 && !w.drops_known);
-    assert(w.packets == 1 && w.packet_gap_ms >= 100 && w.packet_gap100 == 1);
-    assert(w.submitted == 2);
-    close_window(g_window_start + 500, false);
-    assert(remote_video_status().window.frames == 2);
-    close_window(g_window_start + 1000, false);
-    w = remote_video_status().window;
-    assert(w.number == 2 && remote_window_number() == 2);
-    assert(w.ms == 1000 && !w.kbps && !w.frames && !w.gap_ms && !w.gap50 && !w.gap100);
-    remote_set_delay(150);
-    assert(send_avc(0x65));
-    stop_and_drain();
-    assert(!g_queue && remote_video_status().window.ms == 1000);
-}
-
 static void check_vidaa_pacer(void) {
+    /* A 60 Hz session may carry 60000/1001 video. Use the same millisecond
+     * quantisation as feeder_push and verify the actual scheduling lead. */
+    for (unsigned automatic = 0; automatic <= 1; ++automatic) {
+        unsigned cap = automatic ? 200 : 120;
+        VidaaPacer smooth = {0}, bunched = {0};
+        for (unsigned i = 0; i < 36000; ++i) {
+            double arrival = (i * 1001u / 60u) + 1.0;
+            double due = vidaa_pacer_schedule(&smooth, arrival, 1000.0/60, cap, automatic);
+            if (i >= 7200) {
+                double floor_ms = automatic ? VIDAA_PACER_FLOOR : 0.85 * cap;
+                assert(due - arrival >= floor_ms - 1.5 && due - arrival <= floor_ms + 1.5);
+            }
+            unsigned phase = i % 1800;
+            unsigned f = phase >= 900 && phase < 906 ? i + 906 - phase : i;
+            double delayed = (f * 1001u / 60u) + 1.0;
+            vidaa_pacer_schedule(&bunched, delayed, 1000.0/60, cap, automatic);
+        }
+        assert(!smooth.restarts && !bunched.restarts);
+    }
     VidaaPacer short_delay = {0}, auto_delay = {0};
     double previous = 0;
     for (unsigned i = 0; i < 1800; ++i) {
@@ -403,51 +294,60 @@ static void check_vidaa_pacer(void) {
     unsigned restarts = auto_delay.restarts;
     assert(vidaa_pacer_schedule(&auto_delay, later, 1000.0 / 60, 200, true) >= later);
     assert(auto_delay.restarts == restarts + 1 && auto_delay.reserve <= 200);
-}
 
-static void check_recovery(Pair *p) {
-    assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
-    connected(p);
-    atomic_store(&block_output, true);
-    atomic_store(&inside_output, false);
-    atomic_store(&header_count, 0);
-    assert(send_avc(0x65));
-    while (!inside_output) usleep(1000);
-    for (unsigned i = 1; i < 24; ++i) assert(send_avc(0x65));
-    assert(!send_avc(0x67) && g_rx_header.size == 5);
-    assert(!send_avc(0x68) && g_rx_header.size == 10);
-    assert(!send_avc(0x65));
-    atomic_store(&block_output, false);
-    while (remote_video_status().samples < 24) usleep(1000);
-    /* The old IDRs in the FIFO must not dismiss a new request. */
-    assert(atomic_load(&g_requested_epoch) != atomic_load(&g_accepted_epoch));
-    g_session.stream_connection.feedback_sender_active = true;
-    retry_keyframe(1000);
-    retry_keyframe(1499);
-    assert(requests == 1 && remote_video_status().idr_requests == 1);
-    retry_keyframe(1500);
-    assert(requests == 2);
-    retry_keyframe(2000);
-    retry_keyframe(2500);
-    retry_keyframe(3000);
-    assert(requests == 4);
-    assert(send_avc(0x65) && !g_rx_header.size);
-    while (atomic_load(&g_requested_epoch) != atomic_load(&g_accepted_epoch)) usleep(1000);
-    retry_keyframe(3500);
-    assert(requests == 4 && header_count == 1);
-    atomic_store(&output_failures, 2);
-    assert(send_avc(0x67));
-    assert(send_avc(0x68));
-    while (remote_video_status().errors < 2) usleep(1000);
-    while (atomic_load(&g_requested_epoch) == atomic_load(&g_accepted_epoch)) usleep(1000);
-    assert(send_avc(0x65));
-    while (atomic_load(&g_requested_epoch) != atomic_load(&g_accepted_epoch)) usleep(1000);
-    assert(header_count == 2 && remote_video_status().errors == 2);
-    g_session.stream_connection.feedback_sender_active = false;
-    recover();
-    retry_keyframe(4000);
-    assert(requests == 4);
-    stop_and_drain();
+    /* Recorded TV pattern: 60 fps, a 100 ms delivery burst every 30 s for
+     * 6 minutes. After learning the burst, Auto must not decay back below
+     * it and stall on every later burst. */
+    VidaaPacer burst = {0};
+    double period = 1000.0 / 60;
+    unsigned late_restarts = 0;
+    for (unsigned i = 0; i < 60 * 360; ++i) {
+        double arrival = i * period + 1;
+        unsigned phase = i % 1800;
+        if (phase >= 900 && phase < 906) arrival = (i - phase + 906) * period + 1;
+        unsigned before = burst.restarts;
+        double due = vidaa_pacer_schedule(&burst, arrival, period, 200, true);
+        assert(due >= arrival && due <= arrival + 200 + period + 0.01);
+        if (i >= 60 * 90) late_restarts += burst.restarts - before;
+    }
+    assert(late_restarts == 0 && burst.envelope >= 90 && burst.reserve >= 90);
+
+    /* Sparse 100 ms bursts every 90 s: Auto must still measure the real
+     * burst depth (max_lead - min_lead) even after a post-burst clamp and
+     * must not decay back to 60 ms. */
+    VidaaPacer sparse = {0};
+    unsigned sparse_late = 0;
+    for (unsigned i = 0; i < 60 * 600; ++i) {
+        double a = i * period + 1;
+        unsigned phase = i % 5400;
+        if (phase >= 2700 && phase < 2706) a = (i - phase + 2706) * period + 1;
+        unsigned before = sparse.restarts;
+        double due = vidaa_pacer_schedule(&sparse, a, period, 200, true);
+        assert(due >= a && due <= a + 200 + period + 0.01);
+        if (i >= 60 * 90) sparse_late += sparse.restarts - before;
+    }
+    assert(sparse_late == 0 && sparse.envelope >= 90 && sparse.reserve >= 90 &&
+           sparse.next - (60 * 600 - 1) * period - 1 <= 150);
+
+    /* A smooth zero-jitter line must glide down to the 60 ms floor and stay
+     * there without mistaking its own clock slew for a network burst. */
+    VidaaPacer clean = {0};
+    for (unsigned i = 0; i < 60 * 120; ++i) {
+        double a = i * period + 1;
+        double due = vidaa_pacer_schedule(&clean, a, period, 200, true);
+        if (i >= 60 * 45) assert(due - a >= 59.5 && due - a <= 62.5);
+    }
+    assert(clean.restarts == 0 && clean.reserve <= 62.0 && clean.envelope <= 30.5);
+
+    /* An isolated 1.8 s dropout cannot be buffered: it restarts the clock
+     * once without inflating the reserve to the cap. */
+    VidaaPacer drop = {0};
+    double arrival = 1, reserve = 0;
+    for (unsigned i = 0; i < 600; ++i, arrival += period) vidaa_pacer_schedule(&drop, arrival, period, 200, true);
+    reserve = drop.reserve;
+    arrival += 1800;
+    vidaa_pacer_schedule(&drop, arrival, period, 200, true);
+    assert(drop.outages == 1 && drop.restarts == 1 && drop.reserve == reserve);
 }
 
 static void check_audio_clock(void) {
@@ -464,140 +364,391 @@ static void check_audio_clock(void) {
     clock = (AudioClock){.frames=120, .rate=48000};
     for (unsigned i = 0; i < 4; ++i) audio_due(&clock, 100 + 3*i, 100 + 3*i, 60, 60, 0);
     assert(clock.next == 170);
+    /* A higher cap must not move an already scheduled block, even if the
+     * next packet in a batch has the very same arrival timestamp. */
+    clock = (AudioClock){.frames=480, .rate=48000};
+    assert(audio_due(&clock, 100, 100, 100, 100, 0) == 200);
+    assert(audio_due(&clock, 100, 100, 100, 150, 10) == 200);
+    assert(audio_due(&clock, 100, 100, 104, 200, 10) == 211);
+    assert(audio_due(&clock, 110, 110, 60, 60, 10) == 160);
 }
 
-static void check_prohibited_and_cancel(Pair *p) {
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    ChiakiCtrlDisplaySink old = g_session.display_sink;
-    old.cantdisplay_cb(old.user, true);
+static void connected(Pair *p) {
+    stats.connecting = false;
+    net.event(LIVE, 0, net_token);
+    assert(remote_poll(p) == LIVE);
+}
+static bool send_avc(uint8_t kind) {
+    uint8_t bytes[] = {0,0,0,1,kind};
+    ++stats.video_units;
+    return net.video(bytes, sizeof bytes, 0, false, (uint16_t)stats.video_units, net_token);
+}
+static void check_codec(Pair *p, unsigned codec) {
+    expected_codec = codec;
+    VideoQuality quality = {.resolution=1,.bitrate=7,.codec=(uint8_t)codec,.smoothing=2};
+    allow_media = false;
+    assert(remote_connect(p, quality) == VIDEO_FAIL && !opened && !cpu_open);
+    allow_media = true;
+    assert(remote_connect(p, quality) == WAIT && opened);
     connected(p);
-    atomic_store(&g_last_video, vidaa_time() - 6000);
-    assert(remote_display_blocked() && remote_poll(p) == WAIT);
-    old.cantdisplay_cb(old.user, false);
-    assert(!remote_display_blocked() && remote_poll(p) == WAIT && g_requested_epoch == 1);
-    old.cantdisplay_cb(old.user, false);
-    assert(g_requested_epoch == 1);
-    block_join = true;
-    remote_stop();
-    while (!joining) usleep(1000);
-    assert(remote_closing() && !remote_cleanup() && opened && g_queue);
-    assert(remote_connect(p, (VideoQuality){0}) == OUTPUT_BUSY);
-    assert(!remote_link(p, 12345) && !remote_wake(p));
-    remote_stop();
-    assert(!remote_cleanup() && joining);
-    block_join = false;
-    stop_and_drain();
-    assert(!opened && !g_queue && !joining && !remote_cleanup());
-    assert(remote_video_status().quit == CHIAKI_QUIT_REASON_STOPPED);
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
-    old.cantdisplay_cb(old.user, true);
-    assert(!remote_display_blocked() && !g_requested_epoch);
+    uint8_t header[] = {0,0,1,0x40,1,0x0c,0,0,0,1,0x42,1,1,codec == STREAM_HDR ? 2 : 1};
+    uint8_t picture[1010] = {0,0,0,1,0x26,1,0x80};
+    assert(net.video(header, sizeof header, 0, false, 17, net_token));
+    assert(net.video(picture, sizeof picture, 2, true, 17, net_token));
+    net.gap(net_token);
+    for (unsigned i=0; i<2000 && remote_video_status().samples<2; ++i) usleep(1000);
+    assert(remote_video_status().samples == 2 && remote_video_status().lost == 2 && remote_video_status().repaired == 1);
+    assert(remote_video_status().fec_failures == 1);
     stop_and_drain();
 }
-
-static void check_blocked_output(Pair *p) {
+static void check_cancel_and_media(Pair *p) {
     assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
     connected(p);
-    atomic_store(&block_output, true);
-    atomic_store(&inside_output, false);
+    void *first = net_token;
+    net.blocked(true, first);
+    atomic_store(&g_last_video, vidaa_time()-6000);
+    assert(remote_display_blocked() && remote_poll(p)==WAIT);
+    net.blocked(false, first);
+    assert(!remote_display_blocked());
+    net.event(LOGIN_PIN,0,first);
+    assert(remote_poll(p)==LOGIN_PIN);
+    remote_login("0429");
+    assert(!strcmp(last_pin,"0429"));
+    net.event(LIVE,0,first);
+    assert(remote_poll(p)==LIVE);
+    remote_pad(&(VidaaPad){.buttons=1,.rx=53,.l2=16}, false);
+    assert(input.buttons==1 && input.rx==53 && input.l2==16);
+    audio_frames=video_frames=0;
+    send_media();
+    stats.connecting=true;
+    atomic_store(&g_last_video, vidaa_time()-6000);
+    assert(remote_poll(p)==WAIT);
+    stats.connecting=false;
+    assert(remote_poll(p)==VIDEO_FAIL);
+    block_join=true;
+    remote_stop();
+    while(!joining) usleep(1000);
+    assert(remote_closing() && remote_connect(p,(VideoQuality){0})==OUTPUT_BUSY && opened);
+    block_join=false;
+    stop_and_drain();
+    assert(!opened && !g_queue);
+    assert(remote_connect(p,(VideoQuality){.smoothing=2})==WAIT);
+    net.blocked(true,first);
+    assert(!remote_display_blocked());
+    connected(p);
+    remote_set_delay(AUTO_DELAY_COMMAND);
+    assert(remote_video_status().automatic && remote_video_status().delay_ms==150);
+    remote_set_delay(100);
+    uint32_t first_rx = vidaa_time() - 500;
+    assert(pace(first_rx) == first_rx + 100);
+    remote_set_delay(150);
+    assert(!remote_video_status().automatic && remote_video_status().delay_ms==100);
+    assert(pace(first_rx + 17) == first_rx + 116);
+    remote_set_delay(AUTO_DELAY_COMMAND);
+    assert(remote_video_status().automatic && remote_video_status().delay_ms==100);
+    assert(pace(first_rx + 33) == first_rx + 133);
+    remote_set_delay(0);
+    assert(!remote_video_status().automatic && remote_video_status().delay_ms==0);
+    stats.video_units=128;
     assert(send_avc(0x65));
-    while (!inside_output) usleep(1000);
-    remote_stop();
-    assert(g_releasing && g_queue && opened && !g_active);
-    assert(remote_connect(p, (VideoQuality){0}) == OUTPUT_BUSY);
-    assert(!strcmp(remote_video_status().failure, "Decoder closing"));
-    remote_stop();
-    assert(opened && g_queue);
-    atomic_store(&block_output, false);
-    unsigned ticks = 0;
-    while (!remote_cleanup() && ++ticks < 3000) usleep(1000);
-    assert(!g_releasing && !opened && !g_queue && !remote_cleanup());
-    assert(remote_connect(p, (VideoQuality){0}) == WAIT);
+    for (unsigned i=0;i<2000 && remote_video_status().samples<1;++i) usleep(1000);
+    close_window(g_window_start+1000,false);
+    assert(remote_video_status().window.frames==1 && remote_video_status().window.packets==129);
+    assert(!remote_video_status().core.audio_lanes_present);
+    stats.audio_lanes_present=true;
+    stats.audio_lane_mask=65;
+    stats.main_lane_units=345;
+    stats.speaker_tag_units=stats.speaker_lane_units=22;
+    stats.speaker_callback_units=9;
+    close_window(g_window_start+1000,false);
+    VideoStatus measured=remote_video_status();
+    assert(measured.core.audio_lanes_present && measured.core.audio_lane_mask==65);
+    assert(measured.core.main_lane_units==345 && measured.core.speaker_tag_units==22);
+    assert(measured.core.speaker_callback_units==9 && measured.core.speaker_lane_units==22);
+    assert(remote_rest() && rests==1);
+    stop_and_drain();
+}
+static void check_audio_reserve(Pair *p) {
+    assert(remote_connect(p, (VideoQuality){.smoothing=QUALITY_AUTO}) == WAIT);
+    connected(p);
+    VideoStatus fresh=remote_video_status();
+    assert(!fresh.core.audio_lanes_present && !fresh.core.main_lane_units &&
+           !fresh.core.speaker_tag_units && !fresh.core.speaker_callback_units);
+    /* No queued media in this fixture. Exercise the PCM path directly. */
+    CoreAudioFormat header = {.channels=2, .rate=48000, .frames=480, .raw_pcm=true};
+    int16_t block[480 * 2] = {0};
+    uint32_t now = vidaa_time();
+    play_audio(VIDAA_AUDIO_HEADER, (uint8_t *)&header, sizeof header, now);
+    g_audio_clock = (AudioClock){.rate=48000,.frames=480,.started=true,.limit=200,.delay=180,.next=now+10};
+    atomic_store(&g_av_delay, 60);
+    /* The video reserve fell abruptly, but this block is still on the
+     * running audio timeline. Do not cut it and restart the clock. */
+    play_audio(VIDAA_AUDIO_FRAME, (uint8_t *)block, sizeof block, now-140);
+    assert(g_video.audio == 1 && g_video.audio_skips == 0 && g_audio_clock.delay == 179);
+    play_audio(VIDAA_AUDIO_FRAME, (uint8_t *)block, sizeof block, vidaa_time()-270);
+    assert(g_video.audio == 1 && g_video.audio_skips == 1 && !g_audio_clock.started);
+    g_audio_clock = (AudioClock){.rate=48000,.frames=480,.started=true,.limit=200,.delay=180,.next=vidaa_time()+10};
+    remote_set_delay(60);
+    play_audio(VIDAA_AUDIO_FRAME, (uint8_t *)block, sizeof block, vidaa_time()-140);
+    assert(g_video.audio == 1 && g_video.audio_skips == 2);
     stop_and_drain();
 }
 
+static void check_extra_seats(Pair *p) {
+    assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
+    connected(p);
+    VidaaPad held = {.buttons=VIDAA_PAD_TOUCH | 1, .touch_down=true, .touch_x=53, .r2=220};
+    mock_extra_connected[1] = true;
+    mock_extra_pad[1] = held;
+    remote_pad(NULL, false);
+    assert(!seat_adds && !remote_seat_needs_account());
+    remote_pad(&held, false);
+    assert(!seat_adds && remote_seat_needs_account());
+    assert(remote_video_status().seats.missing == 2);
+    mock_extra_connected[1] = false;
+    remote_pad(&held, false);
+    assert(!remote_seat_needs_account());
+    assert(!remote_video_status().seats.missing);
+    mock_user_count = 3;
+    memcpy(mock_users[0].account, p->account, 8);
+    mock_users[1].account[0] = 3;
+    mock_users[2].account[0] = 4;
+    mock_extra_connected[1] = true;
+    refuse_during_add = true;
+    remote_pad(&held, false);
+    assert(seat_adds == 1 && !g_extra_seats[0].active && g_extra_seats[0].retry_at);
+    assert(remote_video_status().seats.refused == 1);
+    refuse_during_add = false;
+    mock_extra_connected[1] = false;
+    remote_pad(&held, false);
+    mock_extra_connected[1] = mock_extra_connected[2] = true;
+    mock_extra_pad[2] = held;
+    remote_pad(&held, false);
+    assert(seat_adds == 3 && seat_account[1] == 3 && seat_account[2] == 4);
+    net.seat_event(1, false, -1, net_token);
+    net.seat_event(2, true, 0, net_token);
+    bool rejected;
+    assert(remote_seat_passcode_needed(&rejected) == 1 && !rejected);
+    remote_seat_login(1, "0429");
+    assert(seat_pins == 1 && !remote_seat_passcode_needed(NULL));
+    net.seat_event(1, false, -2, net_token);
+    assert(remote_seat_passcode_needed(&rejected) == 1 && rejected);
+    remote_pad(&held, false);
+    assert(!seat_inputs[1].buttons && seat_inputs[2].buttons == held.buttons);
+    VideoStatus snapshot = remote_video_status();
+    assert(snapshot.seats.joined == 5 && snapshot.seats.pin == 2 && snapshot.seats.refused == 1);
+    assert(snapshot.seats.inputs[0] == 1 && !snapshot.seats.inputs[1] && snapshot.seats.inputs[2] == 1);
+    remote_pad(&held, false);
+    assert(remote_video_status().seats.inputs[2] == 1);
+    busy_during_remove = true;
+    remote_seat_cancel(1);
+    busy_during_remove = false;
+    net.seat_event(1, false, 0, net_token);
+    net.seat_event(1, false, -1, net_token);
+    remote_pad(&held, true);
+    assert(seat_removes == 2 && !remote_seat_passcode_needed(NULL));
+    assert(!remote_video_status().seats.pin && remote_video_status().seats.refused == 1);
+    assert(input.buttons == 1 && !input.touch_down && !input.touch_x && input.r2 == 220);
+    assert(seat_inputs[2].buttons == 1 && !seat_inputs[2].touch_down && !seat_inputs[2].touch_x);
+    remote_pad(NULL, false);
+    assert(!input.buttons && !input.r2 && !seat_inputs[2].buttons && !seat_inputs[2].r2);
+    remote_pad(&held, false);
+    assert(seat_inputs[2].touch_down && seat_inputs[2].r2 == 220);
+    assert(seat_adds == 3 && g_extra_seats[0].cancelled && !g_extra_seats[0].retry_at);
+    mock_extra_connected[1] = false;
+    remote_pad(&held, false);
+    mock_extra_connected[1] = true;
+    remote_pad(&held, false);
+    assert(seat_adds == 4 && seat_account[1] == 3);
+    mock_extra_connected[1] = mock_extra_connected[2] = false;
+    remote_pad(&held, false);
+    assert(seat_removes == 4);
+    assert(remote_video_status().seats.joined == 1);
+    mock_user_count = 0;
+    stop_and_drain();
+    /* PS4 joins by controller number and never borrows a saved PSN account. */
+    remote_set_ps4(true);
+    assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
+    connected(p);
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
+        mock_extra_connected[i] = true;
+        mock_extra_pad[i] = (VidaaPad){.r2 = i};
+    }
+    remote_pad(&held, false);
+    assert(seat_adds == 7 && !remote_seat_needs_account());
+    assert(!remote_video_status().seats.refused && !remote_video_status().seats.inputs[2]);
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
+        assert(!seat_account[i]);
+        net.seat_event(i, true, 0, net_token);
+    }
+    remote_pad(&held, false);
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) assert(seat_inputs[i].r2 == i);
+    assert(remote_video_status().seats.joined == 15);
+    remote_pad(NULL, true);
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
+        assert(!seat_inputs[i].r2);
+        mock_extra_connected[i] = false;
+    }
+    stop_and_drain();
+    remote_set_ps4(false);
+}
+
+static void check_feedback_order(Pair *p) {
+    assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
+    connected(p);
+    event_count = 0;
+    stats.video_units = 65533;
+    assert(send_avc(0x65));
+    for (unsigned i=0; i<2000 && !remote_video_status().samples; ++i) usleep(1000);
+    assert(remote_video_status().samples == 1 && remote_poll(p) == WAIT && !event_count);
+    /* A successful MI push is not a displayed picture. Hold frame 65535
+     * in the decoder and let the next two indices arrive before it fails. */
+    output_failures = 2;
+    inside_output = false;
+    block_output = true;
+    assert(send_avc(0x65));
+    while (!inside_output) usleep(1000);
+    assert(send_avc(0x65) && send_avc(0x65));
+    ++mock_shown;
+    block_output = false;
+    for (unsigned i=0; i<2000 && remote_video_status().samples < 2; ++i) usleep(1000);
+    assert(remote_video_status().samples == 2 && remote_video_status().errors == 2);
+    ++mock_shown;
+    assert(send_avc(0x65));
+    for (unsigned i=0; i<2000 && remote_video_status().samples < 3; ++i) usleep(1000);
+    ++mock_shown;
+    assert(remote_poll(p) == WAIT && event_count == 5);
+    assert(video_events[0] == -1 && video_events[1] == 65535 && video_events[2] == 0);
+    assert(video_events[3] == -1 && video_events[4] == -1);
+    assert(remote_poll(p) == WAIT && event_count == 5);
+    stop_and_drain();
+}
+static void check_output_recovery(Pair *p) {
+    assert(remote_connect(p,(VideoQuality){.smoothing=2})==WAIT);
+    connected(p);
+    atomic_store(&output_failures,1);
+    assert(send_avc(0x67));
+    /* The worker publishes the error before marking the recovery epoch.
+     * Wait for the latter before driving the retry clock. */
+    for (unsigned i=0;i<2000 && g_requested_epoch==g_accepted_epoch;++i) usleep(1000);
+    assert(g_requested_epoch!=g_accepted_epoch);
+    assert(remote_video_status().errors==1);
+    unsigned before=requests;
+    retry_keyframe(1000);
+    retry_keyframe(1499);
+    assert(requests==before+1);
+    assert(send_avc(0x65));
+    for (unsigned i=0;i<2000 && g_requested_epoch!=g_accepted_epoch;++i) usleep(1000);
+    assert(g_requested_epoch==g_accepted_epoch);
+    atomic_store(&block_output,true);
+    atomic_store(&inside_output,false);
+    assert(send_avc(0x65));
+    while(!inside_output) usleep(1000);
+    remote_stop();
+    assert(remote_closing() && opened && g_queue);
+    atomic_store(&block_output,false);
+    stop_and_drain();
+    assert(!opened && !g_queue);
+}
 int main(void) {
     alarm(30);
     assert(remote_init());
-    Pair p = {.ip = "10.23.42.7", .account = {2,1}};
+    Pair p={.ip="10.23.42.7",.account={2,1}};
+    assert(remote_storage_dir("/tmp", NULL) && !imports);
+    assert(!remote_storage_dir(NULL, &p) && !imports);
+    import_failed = true;
+    assert(!remote_storage_dir("/tmp", &p) && imports == 1);
+    import_failed = false;
+    assert(remote_storage_dir("/tmp", &p) && imports == 2);
     assert(!remote_wake(&p));
-    assert(remote_link(&p, 12345) && remote_poll(&p) == PAIRED);
-    assert(p.key[0] == 5 && p.registration[0] == '1' && p.mac[5] == 6);
+    assert(remote_link(&p,12345) && remote_poll(&p)==PAIRED);
+    assert(p.key[0]==5 && p.registration[0]=='1' && p.mac[5]==6);
     stop_and_drain();
     assert(remote_wake(&p));
-    assert(remote_connect(&p, (VideoQuality){0}) == VIDEO_FAIL);
-    assert(remote_video_status().busy && !strcmp(remote_video_status().failure, "H.264 init"));
-    allow_cpu = expect_cpu = true;
-    assert(remote_connect(&p, (VideoQuality){0}) == WAIT && cpu_open && remote_video_status().software);
+    assert(remote_connect(&p,(VideoQuality){0})==VIDEO_FAIL);
+    allow_cpu=expect_cpu=true;
+    assert(remote_connect(&p,(VideoQuality){0})==WAIT && cpu_open);
     connected(&p);
     send_media();
+    assert(remote_poll(&p) == WAIT && !presented_calls);
+    remote_software_presented();
+    assert(remote_poll(&p) == WAIT);
     stop_and_drain();
-    VideoStatus snapshot = remote_video_status();
-    assert(snapshot.samples == 1 && snapshot.audio == 1 && !strcmp(snapshot.hardware, "MM_Open 9"));
-    assert(!opened && !cpu_open && !g_queue);
-    audio_frames = video_frames = 0;
-    expect_cpu = false;
-    allow_media = true;
-    fail_start = true;
-    assert(remote_connect(&p, (VideoQuality){0}) == IO_ERROR && !opened && !g_queue);
-    fail_start = false;
-    assert(remote_connect(&p, (VideoQuality){0}) == WAIT && opened);
-    assert(!remote_link(&p, 12345) && !remote_wake(&p));
-    ChiakiEvent e = {.type = CHIAKI_EVENT_LOGIN_PIN_REQUEST};
-    g_session.event_cb(&e, g_session.event_cb_user);
-    assert(remote_poll(&p) == LOGIN_PIN);
-    e.login_pin_request.pin_incorrect = true;
-    g_session.event_cb(&e, g_session.event_cb_user);
-    assert(remote_poll(&p) == BAD_LOGIN_PIN);
-    remote_login("0429");
-    assert(g_session.login_pin_size == 4 && !memcmp(g_session.login_pin, "0429", 4));
-    e.type = CHIAKI_EVENT_CONNECTED;
-    g_session.event_cb(&e, g_session.event_cb_user);
-    assert(remote_poll(&p) == LIVE);
-    remote_pad(&(VidaaPad){.buttons=1, .rx=53, .l2=16});
-    assert(g_session.controller_state.buttons == CHIAKI_CONTROLLER_BUTTON_CROSS);
-    assert(g_session.controller_state.right_x == 53 && g_session.controller_state.l2_state == 16);
-    send_media();
-    atomic_store(&g_last_video, vidaa_time() - 6000);
-    assert(remote_poll(&p) == VIDEO_FAIL);
+    assert(!opened && !cpu_open && remote_video_status().audio==1);
+    assert(presented_calls > 0);
+    expect_cpu=false; allow_media=true;
+    fail_start=true;
+    assert(remote_connect(&p,(VideoQuality){0})==IO_ERROR && !opened && !g_queue);
+    fail_start=false;
+    check_cancel_and_media(&p);
+    check_audio_reserve(&p);
+    check_extra_seats(&p);
+    check_output_recovery(&p);
+    check_feedback_order(&p);
+    check_codec(&p,STREAM_HEVC);
+    check_codec(&p,STREAM_HDR);
+    expected_codec=STREAM_AVC;
+    low_profile=true;
+    assert(remote_connect(&p,(VideoQuality){.resolution=2,.fps=1,.bitrate=3,.smoothing=2})==WAIT);
+    assert(remote_video_status().height==360 && remote_video_status().fps==30);
     stop_and_drain();
-    assert(!opened && !g_queue);
-    assert(remote_connect(&p, (VideoQuality){0}) == WAIT);
-    e = (ChiakiEvent){.type = CHIAKI_EVENT_QUIT, .quit.reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN};
-    g_session.event_cb(&e, g_session.event_cb_user);
-    assert(remote_poll(&p) == REQUEST_FAILED);
-    stop_and_drain();
-    assert(remote_connect(&p, (VideoQuality){0}) == WAIT);
-    e.quit.reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED;
-    g_session.event_cb(&e, g_session.event_cb_user);
-    assert(remote_poll(&p) == RP_REFUSED);
-    stop_and_drain();
-    low_profile = true;
-    assert(remote_connect(&p, (VideoQuality){.resolution=2, .fps=1, .bitrate=3, .smoothing=2}) == WAIT);
-    VideoStatus low = remote_video_status();
-    assert(low.height == 360 && low.fps == 30 && low.mbps == 2 && low.delay == 0 && !low.software);
-    stop_and_drain();
+    /* PS4 forces H.264 even if the saved quality requests HEVC. */
     low_profile = false;
-    check_hevc(&p, false);
-    check_hevc(&p, true);
-    assert(remote_connect(&p, (VideoQuality){.codec=STREAM_CODEC_COUNT}) == IO_ERROR);
-    expected_codec = CHIAKI_CODEC_H264;
-    check_socket();
-    check_events(&p);
-    check_fallback(&p);
-    check_feedback(&p);
-    check_pacing(115, 60, 40);
-    check_pacing(115, 100, 40);
-    check_pacing(115, 120, 0);
-    check_pacing(142, 120, 40);
-    check_pacing(142, 150, 0);
-    check_pacing(142, 200, 0);
-    check_intervals(&p);
+    remote_set_ps4(true);
+    assert(remote_connect(&p,(VideoQuality){.codec=STREAM_HEVC})==WAIT);
+    assert(remote_video_status().codec==STREAM_AVC);
+    remote_set_ps4(false);
+    stop_and_drain();
+    /* WAN route delegates to core_start_wan without opening a LAN probe. */
+    assert(remote_wan_ready(&p));
+    remote_set_route(ROUTE_AUTO);
+    assert(remote_connect(&p, (VideoQuality){0}) == WAIT && opened);
+    fail_start = true;
+    net.event(RP_TIMEOUT, 0, net_token);
+    assert(remote_poll(&p) == IO_ERROR && remote_closing());
+    stop_and_drain();
+    assert(!opened && !g_queue && !g_active);
+    fail_start = false;
+    remote_set_route(ROUTE_INTERNET);
+    assert(remote_route() == ROUTE_INTERNET);
+    unsigned wan_before = wan_starts;
+    assert(remote_connect(&p,(VideoQuality){0})==WAIT && wan_starts == wan_before + 1);
+    remote_set_route(ROUTE_LAN_ONLY);
+    remote_set_rumble(false);
+    assert(!g_rumble_enabled);
+    remote_set_rumble(true);
+    assert(g_rumble_enabled);
+
+    /* Regression: 59.94 Hz (16.68335 ms) smooth stream must glide to 60 ms in Auto
+     * without accumulating fake arrival jitter or inflating the burst envelope. */
+    VidaaPacer ntsc = {0};
+    double t = 1.0, last_out = 0.0;
+    for (int f = 0; f < 10800; ++f) {
+        last_out = vidaa_pacer_schedule(&ntsc, t, 1000.0 / 60.0, 200, true);
+        t += 1000.0 / 59.94;
+    }
+    double lead = last_out - (t - 1000.0 / 59.94);
+    assert(ntsc.restarts == 0 && ntsc.envelope <= 60.0 && lead >= 59.5 && lead <= 61.0);
+    stop_and_drain();
+    unsigned rests_before = rests;
+    int prior_quit = remote_video_status().quit;
+    unsigned presented_before = presented_calls, rejected_before = rejected_calls;
+    assert(remote_rest_console(&p) == WAIT && !opened && !cpu_open);
+    remote_pad(&(VidaaPad){.buttons=1}, false);
+    net.event(LIVE, 0, net_token);
+    assert(remote_poll(&p) == WAIT && rests == rests_before + 1);
+    net.event(STANDBY, 7, net_token);
+    assert(remote_poll(&p) == STANDBY && remote_video_status().quit == prior_quit);
+    assert(presented_calls == presented_before && rejected_calls == rejected_before);
+    stop_and_drain();
+    check_pacing(115,60,40);
+    check_pacing(115,100,40);
+    check_pacing(115,120,0);
+    check_pacing(142,120,40);
+    check_pacing(142,150,0);
+    check_pacing(142,200,0);
     check_vidaa_pacer();
-    check_recovery(&p);
     check_audio_clock();
-    check_prohibited_and_cancel(&p);
-    check_blocked_output(&p);
-    puts("PASS: real libchiaki session init, Opus round-trip and threaded queues with synthetic console and output");
+    puts("PASS: new core C boundary, real Opus, media queues, cancellation and playback recovery");
     return 0;
 }

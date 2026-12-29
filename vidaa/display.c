@@ -150,7 +150,9 @@ bool display_open(void) {
 bool display_present(const Model *m) {
     bool playing = m->page == PLAYING && !m->stream_menu && !m->display_blocked;
     bool cpu = playing && m->video.software;
-    if (playing && !cpu && !m->low_battery) {
+    bool overlay = m->low_battery ||
+                   (m->settings.stats_corner > STATS_OFF && m->settings.stats_corner < STATS_COUNT);
+    if (playing && !cpu && !overlay) {
         g_requested = false;
         return !g_window->opacity(g_window, 0);
     }
@@ -162,8 +164,8 @@ bool display_present(const Model *m) {
     bool valid = frame && pitch >= 4*g_w && pitch <= 65536;
     if (valid && cpu) {
         valid = software_draw(frame, pitch, g_w, g_h);
-        if (valid && m->low_battery && !(pitch % 4))
-            vidaa_draw_battery(m, frame, g_w, g_h, pitch / 4);
+        if (valid && overlay && !(pitch % 4))
+            vidaa_draw_overlay(m, frame, g_w, g_h, pitch / 4);
     }
     else if (valid) {
         for (int y = 0; y < g_h; ++y)
@@ -171,6 +173,7 @@ bool display_present(const Model *m) {
     }
     if (g_surface->unlock(g_surface) || !valid || g_surface->flip(g_surface, NULL, 0)) return false;
     if ((!cpu || !g_requested) && g_window->opacity(g_window, 255)) return false;
+    if (cpu) remote_software_presented();
     if (g_events && !g_requested && g_window->request_focus) {
         g_requested = !g_window->request_focus(g_window);
     }

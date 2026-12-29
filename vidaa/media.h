@@ -18,7 +18,7 @@ typedef struct {
      * These are driver observations, not end-to-end delay or displayed FPS. */
     uint32_t clock_samples, clock_advances, lag_ms, clock_valid;
     /* ALSA-reported queue delay. Zero samples means no usable measurement. */
-    uint32_t pcm_ms, pcm_samples, pcm_peak_ms;
+    uint32_t pcm_ms, pcm_samples, pcm_peak_ms, pcm_underruns;
 } MediaStats;
 
 /* UI-safe snapshot. No driver calls, counter resets or worker synchronization. */

@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 enum { VIDEO_LIMIT = 2 * 1024 * 1024, AUDIO_LIMIT = 65536 };
+enum { AUDIO_LEAD = 20, AUDIO_BURST = 20, AUDIO_TOTAL = AUDIO_LEAD + AUDIO_BURST };
 static uint8_t g_packet[VIDEO_LIMIT + 1];
 static atomic_uint g_time;
 static pthread_t g_producer;
@@ -28,14 +29,17 @@ uint32_t vidaa_time(void) { return atomic_load(&g_time); }
 
 static void consume(Track *track, const uint8_t *data, size_t size, VidaaAudioType type, uint32_t arrival) {
     pthread_mutex_lock(&g_lock);
-    if (!track->entered) {
+    if (!track->received) {
         track->worker = pthread_self();
         assert(!pthread_equal(g_producer, track->worker));
+    }
+    /* Finish the format header so the first stalled callback holds a real audio block. */
+    if (!track->entered && (track == &g_video || track->received)) {
         track->entered = true;
         pthread_cond_broadcast(&g_changed);
     }
     assert(pthread_equal(track->worker, pthread_self()));
-    while (!track->released) pthread_cond_wait(&g_changed, &g_lock);
+    while (track->entered && !track->released) pthread_cond_wait(&g_changed, &g_lock);
     unsigned index = track->received++;
     bool video = track == &g_video;
     assert(size == (index == 1 ? (video ? VIDEO_LIMIT : AUDIO_LIMIT) : 2));
@@ -46,8 +50,9 @@ static void consume(Track *track, const uint8_t *data, size_t size, VidaaAudioTy
     pthread_mutex_unlock(&g_lock);
 }
 
-static void video(const uint8_t *data, size_t size, uint32_t arrival, unsigned epoch) {
-    assert(epoch == (unsigned)data[0] + 1);
+static void video(const uint8_t *data, size_t size, uint32_t arrival, unsigned epoch, uint16_t frame) {
+    assert(epoch == (unsigned)data[0] + 65537);
+    assert(frame == (uint16_t)(65530u + data[0]));
     consume(&g_video, data, size, VIDAA_AUDIO_FRAME, arrival);
 }
 
@@ -55,17 +60,23 @@ static void audio(VidaaAudioType type, uint8_t *data, size_t size, uint32_t arri
     consume(&g_audio, data, size, type, arrival);
 }
 
-static void submit(VidaaMediaQueue *queue, Track *track, unsigned index) {
+static bool try_submit(VidaaMediaQueue *queue, Track *track, unsigned index) {
     bool is_video = track == &g_video;
     size_t size = index == 1 ? (is_video ? VIDEO_LIMIT : AUDIO_LIMIT) : 2;
     g_packet[0] = (uint8_t)index;
     g_packet[size - 1] = is_video ? 0x65 : 0x55;
     atomic_store(&g_time, UINT32_MAX - 2u + index);
-    if (is_video) assert(hotaru_queue_video(queue, g_packet, size, index + 1));
-    else assert(hotaru_queue_audio(queue, index ? VIDAA_AUDIO_FRAME : VIDAA_AUDIO_HEADER, g_packet, size));
+    bool accepted = is_video ?
+        hotaru_queue_video(queue, g_packet, size, index + 65537, (uint16_t)(65530u + index)) :
+        hotaru_queue_audio(queue, index ? VIDAA_AUDIO_FRAME : VIDAA_AUDIO_HEADER, g_packet, size);
     /* A successful submission must own a copy even if the worker has not read it yet. */
     g_packet[0] = g_packet[size - 1] = 0xff;
     atomic_store(&g_time, 42);
+    return accepted;
+}
+
+static void submit(VidaaMediaQueue *queue, Track *track, unsigned index) {
+    assert(try_submit(queue, track, index));
 }
 
 static void release_and_wait(Track *track, unsigned count) {
@@ -81,15 +92,16 @@ static void check_session(void) {
     g_video = g_audio = (Track){ 0 };
     VidaaMediaQueue *queue = hotaru_queue_start(video, audio);
     assert(queue);
-    assert(!hotaru_queue_video(queue, NULL, 0, 0));
-    assert(!hotaru_queue_video(queue, g_packet, 0, 0));
-    assert(!hotaru_queue_video(queue, NULL, 1, 0));
+    assert(!hotaru_queue_video(queue, NULL, 0, 0, 0));
+    assert(!hotaru_queue_video(queue, g_packet, 0, 0, 0));
+    assert(!hotaru_queue_video(queue, NULL, 1, 0, 0));
     assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_HEADER, NULL, 1));
-    assert(!hotaru_queue_video(queue, g_packet, VIDEO_LIMIT + 1, 0));
+    assert(!hotaru_queue_video(queue, g_packet, VIDEO_LIMIT + 1, 0, 0));
     assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_FRAME, g_packet, AUDIO_LIMIT + 1));
 
     submit(queue, &g_video, 0);
     submit(queue, &g_audio, 0);
+    submit(queue, &g_audio, 1);
     pthread_mutex_lock(&g_lock);
     while (!g_video.entered || !g_audio.entered) pthread_cond_wait(&g_changed, &g_lock);
     assert(!pthread_equal(g_video.worker, g_audio.worker));
@@ -97,25 +109,35 @@ static void check_session(void) {
 
     /* An executing callback still occupies one slot. Backpressure must never block the producer. */
     for (unsigned i = 1; i < 24; i++) submit(queue, &g_video, i);
-    assert(!hotaru_queue_video(queue, g_packet, 2, 0));
-    for (unsigned i = 1; i < 32; i++) submit(queue, &g_audio, i);
-    assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_FRAME, g_packet, 2));
-    release_and_wait(&g_audio, 32);
-    assert(!hotaru_queue_video(queue, g_packet, 2, 0));
+    assert(!hotaru_queue_video(queue, g_packet, 2, 0, 0));
+    /* A 200 ms lead of 10 ms blocks followed by an equally large arrival burst. */
+    for (unsigned i = 2; i <= AUDIO_LEAD; ++i) submit(queue, &g_audio, i);
+    unsigned accepted = 0;
+    for (unsigned i = AUDIO_LEAD + 1; i <= AUDIO_TOTAL; ++i)
+        accepted += try_submit(queue, &g_audio, i);
     unsigned drops, peak;
+    hotaru_queue_audio_stats(queue, &drops, &peak);
+    if (drops) fprintf(stderr, "Audio burst accepted %u/%u, dropped %u, peak %u\n",
+                       accepted, AUDIO_BURST, drops, peak);
+    assert(accepted == AUDIO_BURST && drops == 0 && peak == AUDIO_TOTAL);
+    assert(!try_submit(queue, &g_audio, AUDIO_TOTAL + 1));
+    release_and_wait(&g_audio, AUDIO_TOTAL + 1); /* header plus all 40 blocks */
+    assert(!hotaru_queue_video(queue, g_packet, 2, 0, 0));
     hotaru_queue_stats(queue, &drops, &peak);
     assert(drops == 2 && peak == 24);
     hotaru_queue_audio_stats(queue, &drops, &peak);
-    assert(drops == 1 && peak == 32);
+    assert(drops == 1 && peak == AUDIO_TOTAL);
     release_and_wait(&g_video, 24);
 
     /* Both rings wrap and accept new input after a full queue refused a packet. */
     submit(queue, &g_video, 24);
-    submit(queue, &g_audio, 32);
-    release_and_wait(&g_audio, 33);
+    submit(queue, &g_audio, AUDIO_TOTAL + 1);
+    release_and_wait(&g_audio, AUDIO_TOTAL + 2);
     release_and_wait(&g_video, 25);
+    submit(queue, &g_video, 25);
+    release_and_wait(&g_video, 26);
     hotaru_queue_stop(queue);
-    assert(g_audio.received == 33 && g_video.received == 25);
+    assert(g_audio.received == AUDIO_TOTAL + 2 && g_video.received == 26);
 }
 
 int main(void) {

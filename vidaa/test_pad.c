@@ -52,6 +52,9 @@ static FILE *fake_fopen(const char *, const char *);
 void dualsense_attach(const DualSenseIdentity *identity) { (void)identity; }
 void dualsense_detach(void) {}
 DualSenseStatus dualsense_status(void) { return (DualSenseStatus){0}; }
+void dualsense_attach_slot(unsigned slot, const DualSenseIdentity *identity) { (void)slot; (void)identity; }
+void dualsense_detach_slot(unsigned slot) { (void)slot; }
+DualSenseStatus dualsense_status_slot(unsigned slot) { (void)slot; return (DualSenseStatus){0}; }
 
 #include <chiaki/controller.h>
 #define SAME(bit, name) _Static_assert((unsigned)(bit) == CHIAKI_CONTROLLER_BUTTON_##name, "wrong " #name)
@@ -86,6 +89,7 @@ static struct {
 static time_t seconds;
 static long ms;
 static long scan_time_ms;
+static unsigned replaced_node;
 static bool ff_open, fail_upload, ff_wrong, no_sysfs;
 static unsigned ff_uploads, ff_stops, ff_plays, ff_removed;
 static char battery[16];
@@ -116,6 +120,7 @@ static struct dirent *fake_readdir(DIR *d) {
     } else {
         while (cursor < NODE_LIMIT && !nodes[cursor].present) ++cursor;
         if (cursor >= NODE_LIMIT) return NULL;
+        entry.d_ino = 10u + cursor + (replaced_node == (unsigned)cursor ? NODE_LIMIT : 0u);
         snprintf(entry.d_name, sizeof entry.d_name, "event%d", cursor++);
     }
     return &entry;
@@ -428,6 +433,65 @@ static void reset_nodes(void) {
     battery[0] = 0;
 }
 
+static void extra_input_test(void) {
+    reset_nodes();
+    connect_node(GAME, false);
+    connect_node(OTHER, true);
+    for (int i = 0; i < NODE_LIMIT; ++i) {
+        if (i != GAME && i != OTHER && i != SENSORS && i != TOUCHPAD) continue;
+        nodes[i].id = (struct input_id){.bustype=BUS_BLUETOOTH,.vendor=0x054c,.product=0x0ce6};
+        strcpy(nodes[i].unique, i == GAME ? "first" : "second");
+        nodes[i].present = true;
+    }
+    nodes[SENSORS].sensor = true;
+    for (unsigned i = 0; i <= ABS_RZ; ++i) SET(nodes[SENSORS].axes, i);
+    SET(nodes[TOUCHPAD].keys, BTN_LEFT);
+    SET(nodes[TOUCHPAD].axes, ABS_MT_POSITION_X);
+    SET(nodes[TOUCHPAD].axes, ABS_MT_POSITION_Y);
+    SET(nodes[TOUCHPAD].axes, ABS_MT_TRACKING_ID);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(pad_slot_count() == 2 && nodes[OTHER].grabbed);
+    assert(pad_slot_mask() == 3);
+    ++seconds; /* Sibling nodes have lower event numbers than the gamepad. */
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(nodes[SENSORS].grabbed && nodes[TOUCHPAD].grabbed);
+    assert(!pad_status().motion && !pad_status().touch);
+    assert(pad_slot_status(1).motion && pad_slot_status(1).touch);
+    emit(OTHER, EV_KEY, BTN_EAST, 1);
+    emit(OTHER, EV_ABS, ABS_RX, 245);
+    emit(OTHER, EV_ABS, ABS_RY, 55);
+    emit(OTHER, EV_ABS, ABS_Z, 255);
+    emit(OTHER, EV_ABS, ABS_RZ, 0);
+    emit(SENSORS, EV_ABS, ABS_Y, 8192);
+    emit(SENSORS, EV_ABS, ABS_RX, 90 * 1024);
+    emit(SENSORS, EV_MSC, MSC_TIMESTAMP, 55555);
+    emit(SENSORS, EV_SYN, SYN_REPORT, 0);
+    emit(TOUCHPAD, EV_ABS, ABS_MT_TRACKING_ID, 4);
+    emit(TOUCHPAD, EV_KEY, BTN_LEFT, 1);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    neutral();
+    assert(!state.motion && !state.touch_down);
+    VidaaPad other;
+    assert(pad_slot_poll(1, &other));
+    assert(other.buttons == (CROSS | TOUCH) && other.touch_down);
+    assert(other.l2 == 245 && other.r2 == 55 && other.rx == INT16_MAX && other.ry == INT16_MIN);
+    assert(other.motion && other.motion_ts == 55555 && other.accel_y == 1 &&
+           other.gyro_x > 1.57f && other.gyro_x < 1.58f);
+    emit(SENSORS, EV_SYN, SYN_DROPPED, 0);
+    nodes[TOUCHPAD].present = false;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(pad_slot_poll(1, &other) && !other.motion && !other.touch_down && other.buttons == CROSS);
+    emit(SENSORS, EV_SYN, SYN_REPORT, 0);
+    emit(SENSORS, EV_ABS, ABS_X, 8192);
+    emit(SENSORS, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(pad_slot_poll(1, &other) && other.motion && other.accel_x == 1);
+    nodes[GAME].present = false;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(nodes[SENSORS].grabbed && pad_slot_status(1).motion);
+    reset_nodes();
+}
+
 static void tap_test(void) {
     reset_nodes();
     attach(GAME, false);
@@ -535,11 +599,11 @@ static void priority_test(void) {
     SET(nodes[SENSORS].keys, BTN_LEFT);
     connect_node(GAME, false);
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
-    assert(nodes[OTHER].grabbed && nodes[SENSORS].grabbed && !nodes[GAME].attempts);
+    assert(nodes[OTHER].grabbed && nodes[SENSORS].grabbed);
     nodes[OTHER].present = false;
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && !nodes[SENSORS].opened);
     ++seconds;
-    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[GAME].grabbed);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && (nodes[GAME].grabbed || pad_slot_count() == 1));
     nodes[OTHER].present = nodes[OTHER].busy = true;
     ++seconds;
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[GAME].grabbed && !nodes[OTHER].opened);
@@ -550,7 +614,6 @@ static void priority_test(void) {
     nodes[GAME].down = false;
     ++seconds;
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[OTHER].grabbed && nodes[SENSORS].grabbed);
-    assert(!nodes[GAME].opened);
     neutral();
 }
 
@@ -652,10 +715,17 @@ static void capture_test(void) {
     SET(nodes[KEYBOARD].keys, KEY_A);
     seconds++;
     assert(pad_poll(true, &state) == VIDAA_NONE && nodes[KEYBOARD].opens == 1);
-    for (int i = 0; i < 8; ++i) {
+    /* A stable sysfs device that did not match a controller or the TV remote
+     * must not be opened every ten seconds in the input loop. */
+    for (int i = 0; i < 22; ++i) {
         ++seconds;
         assert(pad_poll(true, &state) == VIDAA_NONE && nodes[KEYBOARD].opens == 1);
     }
+    /* The kernel may reuse an event number between two directory polls. */
+    replaced_node = KEYBOARD;
+    ++seconds;
+    assert(pad_poll(true, &state) == VIDAA_NONE && nodes[KEYBOARD].opens == 2);
+    replaced_node = 0;
     /* A button used for Play/Resume is not a click on the console. */
     emit(GAME, EV_KEY, BTN_SOUTH, 1);
     assert(pad_poll(false,&state) == VIDAA_OK);
@@ -790,6 +860,7 @@ int main(void) {
     observed_layouts_test();
     reset_nodes();
     raw_test();
+    extra_input_test();
     capture_test();
     dualsense_test();
     reset_nodes();
@@ -807,6 +878,7 @@ int main(void) {
     assert(pad_status().gap_ms == 11);
     pad_close();
     pad_close();
+    assert(!pad_slot_mask());
     for (int i = 0; i < NODE_LIMIT; i++) assert(!nodes[i].opened);
     puts("PASS: evdev remote, digits, keyboard exclusion, gamepad capture, hotplug, menu, touch, motion and rumble");
     return 0;

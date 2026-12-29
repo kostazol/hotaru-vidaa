@@ -28,7 +28,7 @@ static struct {
     bool resume_failure, push_failure, show_failure, display_failure, invalid_decoder, error_at_start;
     bool no_helpers, hint_failure, route_failure, route_init_failure, format_failure;
     status_t sys_rc, mm_rc, open_rc;
-    bool no_audio, bad_pcm, starve, xrun;
+    bool no_audio, bad_pcm, starve, xrun, recover_xrun;
     unsigned init, deinit, closed, unsubscribed, stopped, display_closed, started, resumed, shown, pushed;
     unsigned system, caps, route_init, aspect, route_open, route_close, hints, fits;
     unsigned pcm_close, pcm_drop, waits, prepares, written;
@@ -263,6 +263,7 @@ static int pcm_wait(pcm_t *pcm, int ms) {
 static int pcm_prepare(pcm_t *pcm) {
     assert(pcm);
     ++g_test.prepares;
+    if (g_test.recover_xrun) g_test.xrun = false;
     return 0;
 }
 
@@ -450,8 +451,10 @@ static void playback(void) {
     g_test.starve = false;
     g_test.xrun = true;
     assert(!media_audio(g_samples, 4) && g_test.prepares == 1);
-    g_test.xrun = false;
+    assert(media_stats().pcm_underruns == 2);
+    g_test.recover_xrun = true;
     assert(media_audio(g_samples, 4) && g_test.written == 4);
+    assert(media_stats().pcm_underruns == 3 && g_test.prepares == 2);
     media_close();
     media_close();
     assert(g_test.pcm_drop == 1 && g_test.pcm_close == 1 && !g_test.display_closed);
@@ -545,6 +548,7 @@ static void playback_metrics(void) {
     assert(media_audio(g_samples, 1));
     for (unsigned i = 0; i < 16; ++i) assert(media_video(g_unit, sizeof g_unit, i * 16, true));
     assert(!media_stats().clock_samples && !media_stats().pcm_samples && !media_stats().pcm_peak_ms);
+    assert(!media_stats().pcm_underruns);
     assert(media_pcm_delay() == -1);
     media_close();
 }

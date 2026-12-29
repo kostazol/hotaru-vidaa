@@ -135,13 +135,17 @@ bool lanlog_begin(const char *ip, uint32_t now) {
  * reject URLs, key/value input, control characters and extra lines. */
 static bool metrics(const char *line) {
     static const struct { const char *tag; unsigned fields; } rows[] = {
-        {"T3", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
-        {"RX3", 4}, {"OUT3", 8}, {"DS3", 8}
+        {"T7", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
+        {"RX4", 4}, {"OUT3", 8}, {"DS3", 8}, {"CORE", 26}, {"PLAY", 10},
+        {"HDRCAP", 2}, {"LANES", 4}
     };
     for (unsigned i = 0; i < sizeof rows / sizeof *rows; ++i) {
         if (i && *line++ != '\n') return false;
         size_t n = strlen(rows[i].tag);
         if (strncmp(line, rows[i].tag, n)) return false;
+        bool play = !strcmp(rows[i].tag, "PLAY");
+        bool panel = !strcmp(rows[i].tag, "HDRCAP");
+        bool lanes = !strcmp(rows[i].tag, "LANES");
         line += n;
         for (unsigned j = 0; j < rows[i].fields; ++j) {
             if (*line++ != ' ' || *line < '0' || *line > '9') return false;
@@ -152,6 +156,9 @@ static bool metrics(const char *line) {
                 if (v > (UINT32_MAX - digit) / 10u) return false;
                 v = v * 10u + digit;
             }
+            if (play && j < 4 && v > 15) return false;
+            if (panel && v > (j == 0 ? 2u : 255u)) return false;
+            if (lanes && j == 0 && v > 1) return false;
         }
     }
     return !*line;

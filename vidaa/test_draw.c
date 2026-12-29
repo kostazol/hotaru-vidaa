@@ -56,6 +56,14 @@ static void account_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
         vidaa_draw(m, pixels, w, h);
         check_qr(m->qr_url, pixels, w);
         if (save) dump(phone ? (en ? "phone-en" : "phone-ru") : (en ? "sony-en" : "sony-ru"), pixels, w, h);
+        if (!phone) {
+            m->core_qr = true;
+            strcpy(m->code, "123456");
+            vidaa_draw(m, pixels, w, h);
+            check_qr(m->qr_url, pixels, w);
+            m->core_qr = false;
+            m->code[0] = 0;
+        }
         m->qr_url[0] = 0;
         return;
     }
@@ -145,8 +153,65 @@ static void quality_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     m->stream_menu = false;
 }
 
+static void stats_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
+    Model model = {.page=PLAYING, .settings.english=en};
+    Model *m = &model;
+    m->video = (VideoStatus){.automatic=true, .delay_ms=141,
+        .window={.ms=2002, .submitted=120, .fps10=299, .kbps=29435, .lost=4},
+        .core={.available=true, .rtt_present=true, .rtt_us=12400}};
+    size_t bytes = (size_t)w*h*sizeof *pixels;
+    uint32_t *reference = malloc(bytes);
+    assert(reference);
+    for (unsigned corner = STATS_TOP_LEFT; corner < STATS_COUNT; ++corner) {
+        m->settings.stats_corner = corner;
+        bool right = corner == STATS_TOP_RIGHT || corner == STATS_BOTTOM_RIGHT;
+        bool bottom = corner == STATS_BOTTOM_LEFT || corner == STATS_BOTTOM_RIGHT;
+        vidaa_draw(m, pixels, w, h);
+        assert(pixels[((bottom ? 640 : 65)*w/1280)*w + (right ? 837 : 85)*w/1280]);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                if (pixels[y*w+x]) assert((x >= w/2) == right && (y >= h/2) == bottom);
+        if (save && corner == STATS_TOP_LEFT) dump(en ? "stats-en" : "stats-ru", pixels, w, h);
+        m->stream_menu = true;
+        m->stream_focus = MENU_STATS;
+        vidaa_draw(m, pixels, w, h);
+        for (int y = 0; y < h; ++y)
+            for (int x = w/2; x < w; ++x) assert(!pixels[y*w+x]);
+        m->stream_menu = false;
+    }
+    vidaa_draw(m, reference, w, h);
+    m->video.window.fps10 = 600;
+    vidaa_draw(m, pixels, w, h);
+    assert(!memcmp(reference, pixels, bytes)); /* The receive rate must not substitute for submissions. */
+    m->video.window.submitted = 119;
+    vidaa_draw(m, pixels, w, h);
+    assert(memcmp(reference, pixels, bytes));
+    m->video.window.submitted = 120;
+    m->video.core.rtt_present = false;
+    vidaa_draw(m, pixels, w, h);
+    assert(memcmp(reference, pixels, bytes));
+    m->video.core.rtt_us = UINT32_MAX;
+    vidaa_draw(m, reference, w, h);
+    assert(!memcmp(reference, pixels, bytes));
+    m->video.core.rtt_present = true;
+    m->video.automatic = false;
+    m->video.delay_ms = UINT32_MAX;
+    m->video.window = (VideoWindow){.ms=1, .submitted=UINT32_MAX, .kbps=UINT32_MAX, .lost=UINT32_MAX};
+    vidaa_draw(m, pixels, w, h);
+    m->video.window.ms = 0;
+    vidaa_draw(m, reference, w, h);
+    assert(memcmp(reference, pixels, bytes));
+    m->display_blocked = true;
+    vidaa_draw(m, reference, w, h);
+    m->settings.stats_corner = STATS_OFF;
+    vidaa_draw(m, pixels, w, h);
+    assert(!memcmp(reference, pixels, bytes));
+    free(reference);
+}
+
 static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save) {
     bool en = m->settings.english;
+    stats_screens(en, pixels, w, h, save);
     m->page = PLAYING;
     m->notice = HINT;
     m->stream_menu = true;
@@ -162,7 +227,7 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
         m->settings.rumble_off = i == MENU_RUMBLE;
         m->settings.touch_off = i == MENU_TOUCH;
         vidaa_draw(m, pixels, w, h);
-        assert(pixels[((111+40*i)*w/1280)*w + 112*w/1280] == 0xff81f5ce);
+        assert(pixels[((102+39*i)*w/1280)*w + 112*w/1280] == 0xff81f5ce);
         for (int y = 0; y < h; ++y)
             for (int x = w/2; x < w; ++x) assert(!pixels[y*w+x]);
         if (save && i == 1) dump(en ? "stream-en" : "stream-ru", pixels, w, h);
@@ -191,11 +256,15 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     vidaa_draw(m, pixels, w, h);
     assert(!pixels[0] && pixels[(65*w/1280)*w+810*w/1280] && !pixels[w*h-1]);
     if (save) dump(en ? "battery-en" : "battery-ru", pixels, w, h);
+    m->settings.stats_corner = STATS_TOP_RIGHT;
+    vidaa_draw(m, pixels, w, h);
+    assert(pixels[(65*w/1280)*w+810*w/1280] && pixels[(146*w/1280)*w+810*w/1280]);
+    assert(!pixels[(104*w/1280)*w+810*w/1280]); /* Battery and stats never overlap. */
     int stride = w+9;
     uint32_t *surface = malloc((size_t)stride*h*sizeof *surface);
     assert(surface);
     for (int i = 0; i < stride*h; ++i) surface[i] = 0xff112233;
-    vidaa_draw_battery(m, surface, w, h, stride);
+    vidaa_draw_overlay(m, surface, w, h, stride);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < stride; ++x)
             assert(surface[y*stride+x] == (x < w && pixels[y*w+x] ? pixels[y*w+x] : 0xff112233));
@@ -208,6 +277,179 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
         if (save && !menu) dump(en ? "blocked-en" : "blocked-ru", pixels, w, h);
     }
     m->low_battery = m->display_blocked = m->stream_menu = false;
+    m->settings.stats_corner = STATS_OFF;
+}
+
+static void check_home_focus(const uint32_t *pixels, int w, int count, const Model *m) {
+    assert(count <= 6 && m->focus >= 0 && m->focus < count);
+    for (int i = 0; i < count; ++i) {
+        int y = (m->page == HOME && m->settings.paired ? 254 : 275) + i*60;
+        assert(pixels[(y*w/1280)*w + 101*w/1280] == (i == m->focus ? 0xff81f5ce : 0xff1b304a));
+    }
+    assert(pixels[(623*w/1280)*w + 101*w/1280] == 0xff0b172b);
+    assert(pixels[(629*w/1280)*w + 101*w/1280] == 0xff1b304a);
+}
+
+static void picker_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
+    Model m = {.settings.english=en, .settings.paired=true, .has_psn=true,
+               .console_state=CONSOLE_READY, .console_count=5, .active_console=2};
+    /* Two consoles share an address. The selected profile is the second
+     * of three on the first console, with a PS4 entry in between. */
+    const uint8_t consoles[] = {1, 2, 1, 1, 3};
+    const char *names[] = {"", en ? "Living room" : "Гостиная", en ? "Studio" : "Кабинет", ""};
+    const char *users[] = {"Sky", "Away", "Alex", "", "Guest"};
+    for (size_t i = 0; i < m.console_count; ++i) {
+        SavedConsoleInfo *entry = &m.consoles[i];
+        entry->pair.mac[5] = consoles[i];
+        entry->pair.account[0] = (uint8_t)(i+1);
+        entry->ps4 = consoles[i] == 2;
+        strcpy(entry->pair.ip, consoles[i] == 3 ? "192.0.2.14" : "192.0.2.10");
+        strcpy(entry->name, names[consoles[i]]);
+        strcpy(entry->user, users[i]);
+    }
+    m.settings.pair = m.consoles[m.active_console].pair;
+    /* Typical setup: two profiles on a single PS5. Only the profile
+     * switcher belongs on HOME and quality must stay above the fold. */
+    Model single = m;
+    single.consoles[1] = m.consoles[2];
+    single.console_count = 2;
+    single.active_console = 1;
+    single.focus = vidaa_home_index(&single, HOME_SWITCH_PROFILE);
+    assert(single.focus >= 0 && vidaa_home_index(&single, HOME_SWITCH_CONSOLE) < 0);
+    assert(vidaa_home_index(&single, HOME_QUALITY) >= 0 && vidaa_home_index(&single, HOME_QUALITY) < 9);
+    vidaa_draw(&single, pixels, w, h);
+    if (save) dump(en ? "one-console-en" : "one-console-ru", pixels, w, h);
+    single.page = PICK_PROFILE;
+    single.focus = 0;
+    vidaa_draw(&single, pixels, w, h);
+    if (save) dump(en ? "two-profiles-en" : "two-profiles-ru", pixels, w, h);
+    single.page = PICK_CONSOLE;
+    single.initial_picker = true;
+    single.console_count = 3;
+    single.consoles[2] = m.consoles[1];
+    vidaa_draw(&single, pixels, w, h);
+    if (save) dump(en ? "choose-console-en" : "choose-console-ru", pixels, w, h);
+    HomeAction actions[HOME_ACTION_COUNT];
+    int count = vidaa_home_actions(&m, actions);
+    assert(count == 6 && vidaa_home_index(&m, HOME_SWITCH_CONSOLE) >= 0 && actions[5] == HOME_SETTINGS);
+    assert(vidaa_home_index(&m, HOME_SWITCH_PROFILE) >= 0 && vidaa_home_index(&m, HOME_ADD_PROFILE) < 0);
+    for (int i = 0; i < count; ++i) {
+        m.focus = i;
+        vidaa_draw(&m, pixels, w, h);
+        check_home_focus(pixels, w, count, &m);
+        if (save && actions[i] == HOME_SWITCH_PROFILE)
+            dump(en ? "profiles-en" : "profiles-ru", pixels, w, h);
+    }
+    const Page menus[] = {SETTINGS, MANAGE, ADD_CONSOLE, HOME};
+    const int counts[] = {3, 6, 2, 6};
+    const char *names_ru[] = {"settings-ru", "manage-ru", "add-console-ru", "unpaired-psn-ru"};
+    const char *names_en[] = {"settings-en", "manage-en", "add-console-en", "unpaired-psn-en"};
+    for (int p = 0; p < 4; ++p) {
+        Model menu = m;
+        menu.page = menus[p];
+        menu.settings.paired = menu.page != HOME;
+        count = vidaa_home_actions(&menu, actions);
+        assert(count == counts[p]);
+        for (int i = 0; i < count; ++i) {
+            menu.focus = i;
+            vidaa_draw(&menu, pixels, w, h);
+            check_home_focus(pixels, w, count, &menu);
+            if (save && (menu.page == MANAGE ? actions[i] == HOME_ADD_CONSOLE : !i))
+                dump(en ? names_en[p] : names_ru[p], pixels, w, h);
+        }
+        if (menu.page == ADD_CONSOLE) {
+            menu.notice = NO_REPLY;
+            vidaa_draw(&menu, pixels, w, h);
+            check_home_focus(pixels, w, count, &menu);
+        }
+    }
+    size_t bytes = (size_t)w*h*sizeof *pixels;
+    uint32_t *before = malloc(bytes);
+    assert(before);
+    const Page pickers[] = {PICK_CONSOLE, PICK_PROFILE};
+    for (int p = 0; p < 2; ++p) {
+        m.page = pickers[p];
+        m.focus = p ? 0 : 1;
+        vidaa_draw(&m, before, w, h);
+        if (save) dump(p ? (en ? "pick-profile-en" : "pick-profile-ru") :
+                          (en ? "pick-console-en" : "pick-console-ru"), before, w, h);
+        /* Current and focused are independent. The fourth row stays empty. */
+        bool marked = false;
+        for (int y = (225+65*p)*w/1280; y < (278+65*p)*w/1280; ++y)
+            for (int x = 1040*w/1280; x < 1166*w/1280; ++x)
+                if (before[y*w+x] == 0xff81f5ce) marked = true;
+        assert(marked);
+        assert(before[((240+65*m.focus)*w/1280)*w+100*w/1280] == 0xff81f5ce);
+        assert(before[(370*w/1280)*w+100*w/1280] == 0xff1b304a);
+        assert(before[(435*w/1280)*w+100*w/1280] == 0xff0b172b);
+        /* No credentials or profiles from another console in either list. */
+        strcpy(m.consoles[1].user, "Hidden");
+        memset(m.consoles[2].pair.key, 0xa5, sizeof m.consoles[2].pair.key);
+        memset(m.consoles[2].pair.registration, 0x5a, sizeof m.consoles[2].pair.registration);
+        m.settings.pair = m.consoles[2].pair;
+        vidaa_draw(&m, pixels, w, h);
+        assert(!memcmp(before, pixels, bytes));
+        strcpy(m.consoles[1].user, users[1]);
+        m.initial_picker = true;
+        vidaa_draw(&m, pixels, w, h);
+        assert(memcmp(before, pixels, bytes));
+        m.initial_picker = false;
+    }
+    /* An unrelated profile must not change this profile's ordinal or total. */
+    m.page = HOME;
+    m.focus = 0;
+    vidaa_draw(&m, before, w, h);
+    m.consoles[5] = m.consoles[1];
+    ++m.consoles[5].pair.account[0];
+    m.console_count++;
+    vidaa_draw(&m, pixels, w, h);
+    assert(!memcmp(before, pixels, bytes));
+    /* Even identical names on this console remain distinguishable. */
+    strcpy(m.consoles[0].user, m.consoles[2].user);
+    m.active_console = 0;
+    m.settings.pair = m.consoles[0].pair;
+    vidaa_draw(&m, pixels, w, h);
+    int line = (155*w/1280)*w;
+    assert(memcmp(before+line, pixels+line, (size_t)(25*w/1280)*w*4));
+    free(before);
+    m.page = NICKNAME;
+    m.target = m.settings.pair;
+    m.adding_profile = true;
+    vidaa_draw(&m, pixels, w, h);
+    if (save) dump(en ? "add-profile-en" : "add-profile-ru", pixels, w, h);
+    m.adding_profile = false;
+    m.console_count = VIDAA_MAX_CONSOLES;
+    m.active_console = m.console_count-1;
+    for (int p = 0; p < 2; ++p) {
+        for (size_t i = 0; i < m.console_count; ++i) {
+            SavedConsoleInfo *entry = &m.consoles[i];
+            entry->pair.mac[5] = p ? 1 : (uint8_t)(i+1);
+            entry->pair.account[0] = (uint8_t)(i+1);
+            entry->ps4 = true;
+            strcpy(entry->pair.ip, "192.168.254.254");
+            memset(entry->name, 'W', sizeof entry->name-1);
+            memset(entry->user, 'W', sizeof entry->user-1);
+        }
+        m.pair_ps4 = true;
+        m.settings.pair = m.consoles[m.active_console].pair;
+        m.page = pickers[p];
+        for (int i = 0; i < VIDAA_MAX_CONSOLES; ++i) {
+            m.focus = i;
+            vidaa_draw(&m, pixels, w, h);
+            int row = i < 3 ? i : i < VIDAA_MAX_CONSOLES-3 ? 3 : i-(VIDAA_MAX_CONSOLES-6);
+            for (int j = 0; j < 6; ++j)
+                assert(pixels[((240+65*j)*w/1280)*w+100*w/1280] == (j == row ? 0xff81f5ce : 0xff1b304a));
+            assert(pixels[(629*w/1280)*w + 101*w/1280] == 0xff1b304a);
+        }
+        assert(pixels[(596*w/1280)*w+1197*w/1280] == 0xff81f5ce);
+        if (save) dump(p ? (en ? "profile-scroll-en" : "profile-scroll-ru") :
+                          (en ? "console-scroll-en" : "console-scroll-ru"), pixels, w, h);
+        m.focus = 0;
+        m.page = HOME;
+        vidaa_draw(&m, pixels, w, h);
+        m.page = FORGET;
+        vidaa_draw(&m, pixels, w, h);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -217,9 +459,9 @@ int main(int argc, char **argv) {
         uint32_t *pixels = malloc(4*w*h);
         assert(pixels);
         for (int en = 0; en < 2; ++en) {
-            Model m = {.settings.english = en};
+            Model m = {.settings.english = en, .settings.quality = quality_default()};
             m.searched = 506;
-            for (Page p = HOME; p <= FORGET; p++) {
+            for (Page p = HOME; p <= SIGN_OUT; p++) {
                 m.page = p;
                 m.focus = 0;
                 strcpy(m.digits, "18446744073709551615");
@@ -229,8 +471,10 @@ int main(int argc, char **argv) {
                     for (int i = 0; i < w*h; i++) assert(!pixels[i]);
                 }
                 if (p == PIN || p == RETRYING) {
+                    m.target_ps4 = p == PIN;
                     m.notice = WAIT_DECODER;
                     vidaa_draw(&m, pixels, w, h);
+                    m.target_ps4 = false;
                     m.notice = HINT;
                 }
                 if (argc > 1 && p == HOME) dump(en ? "home-en" : "home-ru", pixels, w, h);
@@ -258,13 +502,31 @@ int main(int argc, char **argv) {
             m.page = HOME;
             m.settings.paired = true;
             strcpy(m.settings.pair.ip, "192.168.254.254");
-            for (Notice n = HINT; n <= WAIT_DECODER; ++n) {
-                m.notice = n;
-                m.focus = (int)n % 8;
-                vidaa_draw(&m, pixels, w, h);
-                assert(pixels[((254+47*m.focus)*w/1280)*w + 101*w/1280] == 0xff81f5ce);
-                if (argc > 1 && n == HINT) dump(en ? "paired-en" : "paired-ru", pixels, w, h);
+            const ConsoleState states[] = {CONSOLE_UNKNOWN, CONSOLE_CHECKING, CONSOLE_READY,
+                                           CONSOLE_STANDBY, CONSOLE_OFFLINE, CONSOLE_WRONG_HOST};
+            for (size_t s = 0; s < sizeof states / sizeof states[0]; ++s) {
+                m.console_state = states[s];
+                HomeAction actions[HOME_ACTION_COUNT];
+                int count = vidaa_home_actions(&m, actions);
+                for (Notice n = HINT; n <= SIGNED_OUT; ++n) {
+                    m.notice = n;
+                    m.focus = (int)n % count;
+                    vidaa_draw(&m, pixels, w, h);
+                    check_home_focus(pixels, w, count, &m);
+                    if (argc > 1 && s == 2 && n == HINT) dump(en ? "paired-en" : "paired-ru", pixels, w, h);
+                }
             }
+            m.console_state = CONSOLE_READY;
+            m.notice = HINT;
+            picker_screens(en, pixels, w, h, argc > 1);
+            m.rest_confirm = true;
+            for (int i = 0; i < 2; ++i) {
+                m.focus = i;
+                vidaa_draw(&m, pixels, w, h);
+                assert(pixels[(406*w/1280)*w + (335+338*i)*w/1280] == 0xff81f5ce);
+                if (argc > 1 && i == 1) dump(en ? "home-rest-en" : "home-rest-ru", pixels, w, h);
+            }
+            m.rest_confirm = false;
             m.page = DIAGNOSTICS;
             m.video = (VideoStatus){.attempted=true, .software=true, .hardware="MM_Open 9", .samples=187,
                                    .height=540, .fps=30, .mbps=5, .delay=60, .received=190, .lost=3, .queue_peak=5};
@@ -305,5 +567,5 @@ int main(int argc, char **argv) {
         }
         free(pixels);
     }
-    puts("720p and 1080p layouts, EN/RU, keyboards, masked codes, QR modules, quiet zones, stream panel and transparency passed");
+    puts("720p and 1080p layouts, EN/RU, console and profile lists, keyboards, masked codes, QR modules, quiet zones, stream panel and transparency passed");
 }

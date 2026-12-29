@@ -7,6 +7,7 @@ out=out/vidaa
 source vidaa/check_inputs.sh
 mkdir -p "$out"
 python3 -B vidaa/resources.py
+bash vidaa/core-link.sh
 # shellcheck source=/dev/null
 source "$work/env.sh"
 boost="$work/boost"
@@ -29,15 +30,18 @@ flags=(-Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -fvisibilit
 "$CC" -std=c11 "${flags[@]}" -c src/media/pacer.c -o "$out/pacer.o"
 "$CC" -std=c11 "${flags[@]}" -c src/input/haptic.c -o "$out/haptic.o"
 objects=("$out/feeder.o" "$out/qrcodegen.o" "$out/pacer.o" "$out/haptic.o")
-for src in vidaa/{main,display,model,draw,diagnostics,lanlog,settings,pad,dualsense,search,remote,media,software,hotaru_queue,http,lookup,phone,psn}.c; do
+for src in vidaa/{main,panel,display,model,draw,diagnostics,lanlog,settings,pad,dualsense,search,remote,media,software,hotaru_queue,http,lookup,phone,psn}.c; do
     obj="$out/$(basename "$src" .c).o"
     "$CC" -std=gnu11 "$src" -c -o "$obj" "${flags[@]}" -I"$out" -include "$out/version.h" -isystem "$deps/include"
     objects+=("$obj")
 done
 "$CXX" -std=c++14 -fno-sized-deallocation -isystem "$boost/usr/include" "${flags[@]}" \
     -c vidaa/lifecycle.cpp -o "$out/lifecycle.o"
-read -r -a libs < "$deps/link.txt"
-"$CXX" "${objects[@]}" "$out/lifecycle.o" -Wl,--build-id=none,--gc-sections,-z,relro,-z,now -o "$out/hotaru" "${libs[@]//@STAGING@/$deps}"
+libs=(libcurl.a libjson-c.a libopus.a libssl.a libcrypto.a libavcodec.a libavutil.a)
+"$CXX" "${objects[@]}" "$out/lifecycle.o" -Wl,--build-id=none,--gc-sections,-z,relro,-z,now \
+    -Wl,-rpath,'$ORIGIN' -L"$out" -lhotaru-core -o "$out/hotaru" \
+    "${libs[@]/#/$deps/lib/}" -lpthread -ldl -lrt -lm
+"${CROSS_COMPILE}strip" "$out/libhotaru-core.so"
 "${CROSS_COMPILE}strip" "$out/hotaru"
 "$READELF" -h "$out/hotaru" | grep 'hard-float ABI'
 "$READELF" -l "$out/hotaru" | grep '/lib/ld-linux-armhf.so.3'
@@ -48,3 +52,4 @@ if [[ -n ${QEMU_ARM:-} ]]; then
     "$QEMU_ARM" -L "$SYSROOT/usr/arm-linux-gnueabihf" "$out/hotaru" --version
 fi
 sha256sum "$out/hotaru"
+sha256sum "$out/libhotaru-core.so"

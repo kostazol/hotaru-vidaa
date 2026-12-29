@@ -42,7 +42,18 @@ static void append_crc(uint8_t *report, size_t n) {
     crc ^= UINT32_MAX;
     for (unsigned i = 0; i < 4; ++i) report[n - 4 + i] = (uint8_t)(crc >> (8 * i));
 }
-size_t dualsense_trigger_report(uint8_t out[78], bool bluetooth, unsigned seq, const TriggerEffects *effects) {
+static uint8_t player_led_mask(uint8_t player) {
+    /* Linux hid-playstation DualSense 5-LED indicator masks. */
+    switch (player) {
+        case 1: return 0x04;
+        case 2: return 0x0a;
+        case 3: return 0x15;
+        case 4: return 0x1b;
+        default: return 0x00;
+    }
+}
+size_t dualsense_output_report(uint8_t out[78], bool bluetooth, unsigned seq,
+                               const TriggerEffects *effects, const DualSenseLed *led) {
     size_t n = bluetooth ? 78 : 63;
     memset(out, 0, n);
     out[0] = bluetooth ? 0x31 : 0x02;
@@ -51,8 +62,25 @@ size_t dualsense_trigger_report(uint8_t out[78], bool bluetooth, unsigned seq, c
     common[0] = 0x0c;
     memcpy(common + 10, effects->right, 11);
     memcpy(common + 21, effects->left, 11);
+    if (led) {
+        if (led->set_rgb) {
+            common[1] |= 0x04;
+            common[38] |= 0x02;
+            common[41] = 0x02;
+            common[44] = led->red;
+            common[45] = led->green;
+            common[46] = led->blue;
+        }
+        if (led->set_player) {
+            common[1] |= 0x10;
+            common[43] = player_led_mask(led->player);
+        }
+    }
     if (bluetooth) append_crc(out, n);
     return n;
+}
+size_t dualsense_trigger_report(uint8_t out[78], bool bluetooth, unsigned seq, const TriggerEffects *effects) {
+    return dualsense_output_report(out, bluetooth, seq, effects, NULL);
 }
 void dualsense_haptic_report(uint8_t out[142], unsigned seq, unsigned packet, const int16_t pcm[64]) {
     memset(out, 0, 142);
@@ -89,19 +117,26 @@ unsigned dualsense_output_bytes(const uint8_t *desc, size_t size, unsigned wante
     return total && !(total % 8) ? total / 8 + !!wanted : 0;
 }
 
-enum { RING = 192 };
+/* 3000 Hz stereo, 32 frames per 10.667 ms report. TV logs show Wi-Fi
+ * delivery bursts of 99-111 ms (~300 frames). Keep up to 128 ms queued so a
+ * whole burst plays out instead of being trimmed, and bound the ring at
+ * ~170 ms so haptics never drift far behind the 100-150 ms video buffer. */
+enum { RING = 512, HIGH_WATER = 384, PERIOD_US = 10667 };
 static const TriggerEffects clear_effects = {.left = {5}, .right = {5}};
-static struct {
+typedef struct {
     pthread_mutex_t lock;
     bool worker, attached, active, waveform;
     unsigned generation, revision;
     DualSenseIdentity identity;
     TriggerEffects effect;
+    DualSenseLed led;
     int16_t ring[RING * 2];
     unsigned head, count;
     DualSenseStatus status;
-} ds = {.lock = PTHREAD_MUTEX_INITIALIZER, .effect = {.left = {5}, .right = {5}}};
-static void clear_ring(void) { ds.head = ds.count = 0; }
+} DualSenseSlot;
+#define DS_INIT {.lock = PTHREAD_MUTEX_INITIALIZER, .effect = {.left = {5}, .right = {5}}}
+static DualSenseSlot g_ds[DUALSENSE_SLOTS] = {DS_INIT, DS_INIT, DS_INIT, DS_INIT};
+static void clear_ring(DualSenseSlot *s) { s->head = s->count = 0; }
 static uint64_t usec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -121,9 +156,9 @@ typedef struct {
     int (*drop)(pcm_t *);
     int (*close_pcm)(pcm_t *);
 } Output;
-static bool send_effect(Output *out, const TriggerEffects *effect) {
+static bool send_effect(Output *out, const TriggerEffects *effect, const DualSenseLed *led) {
     uint8_t report[78];
-    size_t n = dualsense_trigger_report(report, out->bt, out->seq++, effect);
+    size_t n = dualsense_output_report(report, out->bt, out->seq++, effect, led);
     return write(out->fd, report, n) == (ssize_t)n;
 }
 static bool prepare_wave(Output *out) {
@@ -194,7 +229,7 @@ static void usb_audio(Output *out) {
 }
 static void close_output(Output *out) {
     if (out->fd >= 0) {
-        (void)send_effect(out, &clear_effects);
+        (void)send_effect(out, &clear_effects, NULL);
         if (out->wave && out->bt) {
             const int16_t silence[64] = {0};
             (void)send_wave(out, silence);
@@ -244,20 +279,21 @@ static Output open_output(const DualSenseIdentity *wanted) {
     return out;
 }
 
-static void *output_worker(void *unused) {
-    (void)unused;
+static void *output_worker(void *arg) {
+    DualSenseSlot *s = arg;
     Output out = {.fd = -1};
     unsigned generation = 0, revision = 0, tail = 0;
     bool was_active = false, was_wave = false;
     uint64_t retry_at = 0, next = 0;
     for (;;) {
         uint64_t now = usec();
-        pthread_mutex_lock(&ds.lock);
-        bool attached = ds.attached, active = ds.active && attached, waveform = active && ds.waveform;
-        unsigned selected = ds.generation, effect_revision = ds.revision;
-        DualSenseIdentity id = ds.identity;
-        TriggerEffects effects = ds.effect;
-        pthread_mutex_unlock(&ds.lock);
+        pthread_mutex_lock(&s->lock);
+        bool attached = s->attached, active = s->active && attached, waveform = active && s->waveform;
+        unsigned selected = s->generation, effect_revision = s->revision;
+        DualSenseIdentity id = s->identity;
+        TriggerEffects effects = s->effect;
+        DualSenseLed led = s->led;
+        pthread_mutex_unlock(&s->lock);
         if (selected != generation) {
             close_output(&out);
             generation = selected;
@@ -268,18 +304,20 @@ static void *output_worker(void *unused) {
         if (attached && active && out.fd < 0 && now >= retry_at) {
             out = open_output(&id);
             retry_at = now + 5000000;
-            pthread_mutex_lock(&ds.lock);
-            bool still_selected = ds.generation == generation && ds.attached && ds.active;
-            pthread_mutex_unlock(&ds.lock);
+            pthread_mutex_lock(&s->lock);
+            bool still_selected = s->generation == generation && s->attached && s->active;
+            pthread_mutex_unlock(&s->lock);
             if (!still_selected) close_output(&out);
             if (out.fd >= 0) { was_active = false; revision = effect_revision - 1; }
         }
         bool failed = false;
         unsigned sent_effect = 0, sent_wave = 0, dropped = 0;
         if (out.fd >= 0) {
-            if (!active && was_active) failed = !send_effect(&out, &clear_effects);
-            else if (active && (!was_active || revision != effect_revision)) {
-                failed = !send_effect(&out, &effects);
+            if (!active && was_active) {
+                DualSenseLed clear_led = {.set_rgb = led.set_rgb, .set_player = led.set_player};
+                failed = !send_effect(&out, &clear_effects, clear_led.set_rgb || clear_led.set_player ? &clear_led : NULL);
+            } else if (active && (!was_active || revision != effect_revision)) {
+                failed = !send_effect(&out, &effects, led.set_rgb || led.set_player ? &led : NULL);
                 sent_effect = !failed;
                 revision = effect_revision;
             }
@@ -292,29 +330,29 @@ static void *output_worker(void *unused) {
             if (waveform && out.wave && !failed) {
                 int16_t samples[64] = {0};
                 bool start_wave = false;
-                pthread_mutex_lock(&ds.lock);
-                if (ds.generation == generation && ds.active && ds.waveform &&
-                    (ds.count || tail) && now >= next) {
-                    if (ds.count > 96) {
-                        dropped = ds.count - 96;
-                        ds.head = (ds.head + dropped) % RING;
-                        ds.count -= dropped;
+                pthread_mutex_lock(&s->lock);
+                if (s->generation == generation && s->active && s->waveform &&
+                    (s->count || tail) && now >= next) {
+                    if (s->count > HIGH_WATER) {
+                        dropped = s->count - HIGH_WATER;
+                        s->head = (s->head + dropped) % RING;
+                        s->count -= dropped;
                     }
-                    unsigned taken = ds.count < 32 ? ds.count : 32;
+                    unsigned taken = s->count < 32 ? s->count : 32;
                     for (unsigned i = 0; i < taken; ++i) {
-                        unsigned at = (ds.head + i) % RING;
-                        samples[i * 2] = ds.ring[at * 2];
-                        samples[i * 2 + 1] = ds.ring[at * 2 + 1];
+                        unsigned at = (s->head + i) % RING;
+                        samples[i * 2] = s->ring[at * 2];
+                        samples[i * 2 + 1] = s->ring[at * 2 + 1];
                     }
-                    ds.head = (ds.head + taken) % RING;
-                    ds.count -= taken;
+                    s->head = (s->head + taken) % RING;
+                    s->count -= taken;
                     start_wave = taken && !tail;
                     if (taken) tail = 2; else --tail;
-                    if (!next || now - next > 22000) next = now;
-                    next += 10667;
+                    if (!next || now - next > 2 * PERIOD_US) next = now;
+                    next += PERIOD_US;
                     sent_wave = 1;
                 }
-                pthread_mutex_unlock(&ds.lock);
+                pthread_mutex_unlock(&s->lock);
                 if (sent_wave) {
                     /* Restore the HD path when a new waveform begins. */
                     failed = (start_wave && !prepare_wave(&out)) || !send_wave(&out, samples);
@@ -325,85 +363,144 @@ static void *output_worker(void *unused) {
         }
         was_active = active && out.fd >= 0;
         was_wave = waveform && out.wave;
-        pthread_mutex_lock(&ds.lock);
-        if (ds.generation == generation) {
-            ds.status.triggers = out.fd >= 0;
-            ds.status.hd = out.fd >= 0 && out.wave;
-            ds.status.effects += sent_effect;
-            ds.status.haptic_reports += sent_wave;
-            ds.status.errors += failed;
-            ds.status.dropped += dropped;
-            if (!ds.status.hd || !ds.waveform) clear_ring();
+        bool draining = false;
+        pthread_mutex_lock(&s->lock);
+        if (s->generation == generation) {
+            s->status.triggers = out.fd >= 0;
+            s->status.hd = out.fd >= 0 && out.wave;
+            s->status.effects += sent_effect;
+            s->status.haptic_reports += sent_wave;
+            s->status.errors += failed;
+            s->status.dropped += dropped;
+            if (!s->status.hd || !s->waveform) clear_ring(s);
+            draining = s->count || tail;
         }
-        pthread_mutex_unlock(&ds.lock);
-        struct timespec nap = {.tv_nsec = was_wave ? 2000000 : 8000000};
+        pthread_mutex_unlock(&s->lock);
+        /* Sleep until the next report deadline while a waveform is draining so
+         * Bluetooth 0x32 reports keep a steady 10.667 ms cadence, but stay at
+         * a gentle 2 ms idle poll during silent stretches of gameplay. */
+        long wait_us = was_wave ? 2000 : 8000;
+        if (was_wave && draining) {
+            uint64_t after = usec();
+            wait_us = next > after ? (long)(next - after) : 250;
+            if (wait_us > 4000) wait_us = 4000;
+            if (wait_us < 250) wait_us = 250;
+        }
+        struct timespec nap = {.tv_nsec = wait_us * 1000};
         nanosleep(&nap, NULL);
     }
     return NULL;
 }
-void dualsense_attach(const DualSenseIdentity *identity) {
-    if (!identity || !supported(identity) || (!*identity->unique && !*identity->physical)) return;
-    pthread_mutex_lock(&ds.lock);
-    if (!ds.worker) {
+void dualsense_attach_slot(unsigned slot, const DualSenseIdentity *identity) {
+    if (slot >= DUALSENSE_SLOTS || !identity || !supported(identity) ||
+        (!*identity->unique && !*identity->physical)) return;
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    if (!s->worker) {
         pthread_t thread;
-        if (pthread_create(&thread, NULL, output_worker, NULL) != 0) { pthread_mutex_unlock(&ds.lock); return; }
+        if (pthread_create(&thread, NULL, output_worker, s) != 0) { pthread_mutex_unlock(&s->lock); return; }
         pthread_detach(thread);
-        ds.worker = true;
+        s->worker = true;
     }
-    ds.identity = *identity;
-    ds.attached = true;
-    ++ds.generation;
-    ds.status.triggers = ds.status.hd = false;
-    clear_ring();
-    pthread_mutex_unlock(&ds.lock);
+    s->identity = *identity;
+    s->attached = true;
+    ++s->generation;
+    s->status.triggers = s->status.hd = false;
+    clear_ring(s);
+    pthread_mutex_unlock(&s->lock);
 }
-void dualsense_detach(void) {
-    pthread_mutex_lock(&ds.lock);
-    ds.attached = ds.active = ds.waveform = false;
-    ++ds.generation;
-    ds.status.triggers = ds.status.hd = false;
-    clear_ring();
-    pthread_mutex_unlock(&ds.lock);
+void dualsense_detach_slot(unsigned slot) {
+    if (slot >= DUALSENSE_SLOTS) return;
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    s->attached = s->active = s->waveform = false;
+    ++s->generation;
+    s->status.triggers = s->status.hd = false;
+    clear_ring(s);
+    pthread_mutex_unlock(&s->lock);
 }
-void dualsense_play(bool active, bool haptics) {
-    pthread_mutex_lock(&ds.lock);
-    ds.active = active;
-    ds.waveform = active && haptics;
-    if (!ds.waveform) clear_ring();
-    pthread_mutex_unlock(&ds.lock);
+void dualsense_play_slot(unsigned slot, bool active, bool haptics) {
+    if (slot >= DUALSENSE_SLOTS) return;
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    s->active = active;
+    s->waveform = active && haptics;
+    if (!s->waveform) clear_ring(s);
+    pthread_mutex_unlock(&s->lock);
 }
-void dualsense_reset(void) {
-    pthread_mutex_lock(&ds.lock);
-    ds.effect = clear_effects;
-    ++ds.revision;
-    ds.active = ds.waveform = false;
-    ds.status = (DualSenseStatus){0};
-    clear_ring();
-    pthread_mutex_unlock(&ds.lock);
+void dualsense_reset_slot(unsigned slot) {
+    if (slot >= DUALSENSE_SLOTS) return;
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    s->effect = clear_effects;
+    s->led = (DualSenseLed){0};
+    ++s->revision;
+    s->active = s->waveform = false;
+    s->status = (DualSenseStatus){0};
+    clear_ring(s);
+    pthread_mutex_unlock(&s->lock);
 }
-void dualsense_trigger(const TriggerEffects *effects) {
-    pthread_mutex_lock(&ds.lock);
-    ++ds.status.effects_received;
-    ds.effect = *effects;
-    ++ds.revision;
-    pthread_mutex_unlock(&ds.lock);
+void dualsense_trigger_slot(unsigned slot, const TriggerEffects *effects) {
+    if (slot >= DUALSENSE_SLOTS || !effects) return;
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    ++s->status.effects_received;
+    s->effect = *effects;
+    ++s->revision;
+    pthread_mutex_unlock(&s->lock);
 }
-void dualsense_samples(const uint8_t *pcm, size_t bytes) {
-    if (!pcm || bytes % 4) return;
-    pthread_mutex_lock(&ds.lock);
-    ++ds.status.haptics_received;
-    if (ds.status.hd && ds.waveform && ds.active) for (size_t i = 0; i < bytes; i += 4) {
-        if (ds.count == RING) { ds.head = (ds.head + 1) % RING; --ds.count; ++ds.status.dropped; }
-        unsigned at = (ds.head + ds.count) % RING;
-        ds.ring[at * 2] = (int16_t)((uint16_t)pcm[i] | (uint16_t)pcm[i+1] << 8);
-        ds.ring[at * 2 + 1] = (int16_t)((uint16_t)pcm[i+2] | (uint16_t)pcm[i+3] << 8);
-        ++ds.count;
+void dualsense_lightbar_slot(unsigned slot, uint8_t red, uint8_t green, uint8_t blue) {
+    if (slot >= DUALSENSE_SLOTS) return;
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    if (!s->led.set_rgb || s->led.red != red || s->led.green != green || s->led.blue != blue) {
+        s->led.set_rgb = true;
+        s->led.red = red;
+        s->led.green = green;
+        s->led.blue = blue;
+        ++s->revision;
     }
-    pthread_mutex_unlock(&ds.lock);
+    pthread_mutex_unlock(&s->lock);
 }
-DualSenseStatus dualsense_status(void) {
-    pthread_mutex_lock(&ds.lock);
-    DualSenseStatus result = ds.status;
-    pthread_mutex_unlock(&ds.lock);
+void dualsense_player_leds_slot(unsigned slot, uint8_t player) {
+    if (slot >= DUALSENSE_SLOTS) return;
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    if (!s->led.set_player || s->led.player != player) {
+        s->led.set_player = true;
+        s->led.player = player;
+        ++s->revision;
+    }
+    pthread_mutex_unlock(&s->lock);
+}
+void dualsense_samples_slot(unsigned slot, const uint8_t *pcm, size_t bytes) {
+    if (slot >= DUALSENSE_SLOTS || !pcm || bytes % 4) return;
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    ++s->status.haptics_received;
+    if (s->status.hd && s->waveform && s->active) for (size_t i = 0; i < bytes; i += 4) {
+        if (s->count == RING) { s->head = (s->head + 1) % RING; --s->count; ++s->status.dropped; }
+        unsigned at = (s->head + s->count) % RING;
+        s->ring[at * 2] = (int16_t)((uint16_t)pcm[i] | (uint16_t)pcm[i+1] << 8);
+        s->ring[at * 2 + 1] = (int16_t)((uint16_t)pcm[i+2] | (uint16_t)pcm[i+3] << 8);
+        ++s->count;
+    }
+    pthread_mutex_unlock(&s->lock);
+}
+DualSenseStatus dualsense_status_slot(unsigned slot) {
+    if (slot >= DUALSENSE_SLOTS) return (DualSenseStatus){0};
+    DualSenseSlot *s = &g_ds[slot];
+    pthread_mutex_lock(&s->lock);
+    DualSenseStatus result = s->status;
+    pthread_mutex_unlock(&s->lock);
     return result;
 }
+void dualsense_attach(const DualSenseIdentity *identity) { dualsense_attach_slot(0, identity); }
+void dualsense_detach(void) { dualsense_detach_slot(0); }
+void dualsense_play(bool active, bool haptics) { dualsense_play_slot(0, active, haptics); }
+void dualsense_reset(void) { dualsense_reset_slot(0); }
+void dualsense_trigger(const TriggerEffects *effects) { dualsense_trigger_slot(0, effects); }
+void dualsense_lightbar(uint8_t red, uint8_t green, uint8_t blue) { dualsense_lightbar_slot(0, red, green, blue); }
+void dualsense_player_leds(uint8_t player) { dualsense_player_leds_slot(0, player); }
+void dualsense_samples(const uint8_t *pcm, size_t bytes) { dualsense_samples_slot(0, pcm, bytes); }
+DualSenseStatus dualsense_status(void) { return dualsense_status_slot(0); }
