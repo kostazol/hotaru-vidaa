@@ -59,6 +59,8 @@ typedef struct {
 } VideoStatus;
 
 bool search_begin(const char *ip);
+void search_set_ps4(bool ps4);
+bool search_last_ps4(void);
 Result search_poll(char out[16]);
 /* Number of individual SRCH datagrams accepted by the local socket during auto-discovery. */
 unsigned search_direct_count(void);
@@ -67,6 +69,7 @@ void search_end(void);
 
 bool remote_init(void);
 void remote_storage_dir(const char *dir, const Pair *legacy_pair);
+void remote_set_ps4(bool ps4);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
 Result remote_connect(const Pair *pair, VideoQuality quality);

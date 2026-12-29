@@ -20,8 +20,12 @@ static atomic_bool block_join, joining;
 
 bool core_init(void) { return true; }
 void core_set_data_dir(const char *dir) { (void)dir; }
+void core_set_ps4(bool ps4) { (void)ps4; }
 CoreStoreInfo core_store_info(const char *dir) { (void)dir; return (CoreStoreInfo){0}; }
 bool core_migrate_pair(const char *dir, const Pair *p) { (void)dir; (void)p; return true; }
+size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max) { (void)dir; (void)out; (void)max; return 0; }
+bool core_save_console(const char *dir, const CoreConsoleEntry *e) { (void)dir; (void)e; return true; }
+bool core_remove_console(const char *dir, const uint8_t a[8], const uint8_t m[6]) { (void)dir; (void)a; (void)m; return true; }
 bool core_pair_start(const Pair *p, uint32_t pin, const CoreCallbacks *cb, void *token) {
     assert(pin == 12345 && p->account[0] == 2 && p->account[1] == 1);
     Pair result = *p;
@@ -393,6 +397,13 @@ int main(void) {
     low_profile=true;
     assert(remote_connect(&p,(VideoQuality){.resolution=2,.fps=1,.bitrate=3,.smoothing=2})==WAIT);
     assert(remote_video_status().height==360 && remote_video_status().fps==30);
+    stop_and_drain();
+    /* PS4 forces H.264 even if the saved quality requests HEVC. */
+    low_profile = false;
+    remote_set_ps4(true);
+    assert(remote_connect(&p,(VideoQuality){.codec=STREAM_HEVC})==WAIT);
+    assert(remote_video_status().codec==STREAM_AVC);
+    remote_set_ps4(false);
     stop_and_drain();
     unsigned rests_before = rests;
     int prior_quit = remote_video_status().quit;

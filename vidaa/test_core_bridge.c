@@ -37,6 +37,19 @@ static void check_persistent_stores(void) {
     info = core_store_info(dir);
     assert(info.available && !info.corrupt && info.users == 1 && info.consoles == 1 && info.pairings == 1);
 
+    /* Multi-console and multi-user: add a PS4 under a second PSN account. */
+    CoreConsoleEntry ps4 = {.ps4 = true, .name = "Bedroom PS4",
+        .pair = {.ip = "10.20.30.41", .mac = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+                 .account = {9, 8, 7, 6, 5, 4, 3, 2}}};
+    memset(ps4.pair.registration, 'P', sizeof ps4.pair.registration);
+    memset(ps4.pair.key, 0x42, sizeof ps4.pair.key);
+    assert(core_save_console(dir, &ps4));
+    CoreConsoleEntry listed[4] = {0};
+    assert(core_list_consoles(dir, listed, 4) == 2);
+    assert(!listed[0].ps4 && listed[1].ps4 && !strcmp(listed[1].name, "Bedroom PS4"));
+    assert(core_remove_console(dir, ps4.pair.account, ps4.pair.mac));
+    assert(core_list_consoles(dir, listed, 4) == 1 && !listed[0].ps4);
+
     char path[256];
     struct stat st;
     snprintf(path, sizeof path, "%s/core", dir);

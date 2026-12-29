@@ -262,7 +262,7 @@ int main(int argc, char **argv) {
                                            CONSOLE_STANDBY, CONSOLE_OFFLINE, CONSOLE_WRONG_HOST};
             for (size_t s = 0; s < sizeof states / sizeof states[0]; ++s) {
                 m.console_state = states[s];
-                HomeAction actions[8];
+                HomeAction actions[9];
                 int count = vidaa_home_actions(&m, actions);
                 for (Notice n = HINT; n <= WAIT_DECODER; ++n) {
                     m.notice = n;

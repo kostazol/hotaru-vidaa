@@ -33,10 +33,15 @@ public:
 
 std::mutex data_dir_lock;
 std::string configured_data_dir;
+std::atomic<bool> configured_ps4{false};
 
 std::string current_data_dir() {
     std::lock_guard<std::mutex> lock(data_dir_lock);
     return configured_data_dir;
+}
+
+Generation current_generation() noexcept {
+    return configured_ps4.load(std::memory_order_relaxed) ? Generation::ps4 : Generation::ps5;
 }
 
 class Context {
@@ -72,15 +77,15 @@ public:
         auto result = core->users().add_home_user(account, "Local player");
         return result ? *result : nullptr;
     }
-    std::shared_ptr<Console> restore(const Pair& p) {
+    std::shared_ptr<Console> restore(const Pair& p, Generation gen = current_generation()) {
         auto id = HardwareId::from_bytes(std::as_bytes(std::span(p.mac)));
-        auto host = Host::create(p.ip, Generation::ps5);
+        auto host = Host::create(p.ip, gen);
         // The LAN wire uses the registration and Remote Play keys. The old
         // fixed-size TV profile does not have the internet pairing key type.
         auto keys = PairingKeys::create(std::as_bytes(std::span(p.registration)), std::as_bytes(std::span(p.key)), 0);
         if (!id || !host || !keys) return {};
         auto account = AccountId::from_bytes(std::as_bytes(std::span(p.account)));
-        if (!consoles->save(SavedConsole{*id, Firmware::newest(Generation::ps5), ConsoleName::of(Generation::ps5), *host}) ||
+        if (!consoles->save(SavedConsole{*id, Firmware::newest(gen), ConsoleName::of(gen), *host}) ||
             !consoles->save(SavedPairing{account, *id, std::move(*keys)})) return {};
         if (!core->consoles().remember_saved()) return {};
         return core->consoles().find(*id);
@@ -292,6 +297,85 @@ CORE_EXPORT void core_set_data_dir(const char *dir) {
     } catch (...) {}
 }
 
+CORE_EXPORT void core_set_ps4(bool ps4) {
+    configured_ps4.store(ps4, std::memory_order_relaxed);
+}
+
+CORE_EXPORT size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max) {
+    if (!out || !max) return 0;
+    std::string target = dir && *dir ? dir : current_data_dir();
+    if (target.empty()) return 0;
+    try {
+        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        auto saved = consoles.load_saved_consoles();
+        if (!saved) return 0;
+        size_t count = 0;
+        for (const auto& p : saved->pairings) {
+            if (count >= max) break;
+            const SavedConsole *meta = nullptr;
+            for (const auto& c : saved->consoles)
+                if (c.hardware_id == p.console) { meta = &c; break; }
+            if (!meta) continue;
+            CoreConsoleEntry entry{};
+            entry.ps4 = meta->firmware.generation() == Generation::ps4;
+            if (meta->last_address) {
+                std::string ip = meta->last_address->text();
+                std::snprintf(entry.pair.ip, sizeof entry.pair.ip, "%s", ip.c_str());
+            }
+            std::memcpy(entry.pair.account, p.account.bytes().data(), sizeof entry.pair.account);
+            std::memcpy(entry.pair.mac, p.console.bytes().data(), sizeof entry.pair.mac);
+            std::memcpy(entry.pair.registration, p.keys.registration_key().data(), sizeof entry.pair.registration);
+            std::memcpy(entry.pair.key, p.keys.remote_play_key().data(), sizeof entry.pair.key);
+            std::snprintf(entry.name, sizeof entry.name, "%s", meta->name.text().c_str());
+            out[count++] = entry;
+        }
+        return count;
+    } catch (...) { return 0; }
+}
+
+CORE_EXPORT bool core_save_console(const char *dir, const CoreConsoleEntry *entry) {
+    if (!entry) return false;
+    std::string target = dir && *dir ? dir : current_data_dir();
+    if (target.empty()) return false;
+    try {
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        auto home = creds.load_home_users();
+        if (!home) return false;
+        auto gen = entry->ps4 ? Generation::ps4 : Generation::ps5;
+        auto id = HardwareId::from_bytes(std::as_bytes(std::span(entry->pair.mac)));
+        auto host = Host::create(entry->pair.ip, gen);
+        auto keys = PairingKeys::create(std::as_bytes(std::span(entry->pair.registration)),
+                                        std::as_bytes(std::span(entry->pair.key)), 0);
+        if (!id || !host || !keys) return false;
+        auto account = AccountId::from_bytes(std::as_bytes(std::span(entry->pair.account)));
+        bool has_user = false;
+        for (const auto& u : *home) if (u.account == account) { has_user = true; break; }
+        if (!has_user && !creds.save(users::SavedHomeUser{account, "Local player"})) return false;
+        std::optional<ConsoleName> name;
+        if (entry->name[0]) name = ConsoleName::create(entry->name, ConsoleName::Source::renamed);
+        if (!name) name = ConsoleName::of(gen);
+        return static_cast<bool>(consoles.save(SavedConsole{*id, Firmware::newest(gen), std::move(*name), *host})) &&
+               static_cast<bool>(consoles.save(SavedPairing{account, *id, std::move(*keys)}));
+    } catch (...) { return false; }
+}
+
+CORE_EXPORT bool core_remove_console(const char *dir, const uint8_t account[8], const uint8_t mac[6]) {
+    if (!account || !mac) return false;
+    std::string target = dir && *dir ? dir : current_data_dir();
+    if (target.empty()) return false;
+    try {
+        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        std::array<std::byte, 8> acc_arr{};
+        std::array<std::byte, HardwareId::size> mac_arr{};
+        std::memcpy(acc_arr.data(), account, 8);
+        std::memcpy(mac_arr.data(), mac, HardwareId::size);
+        auto id = HardwareId::from_bytes(mac_arr);
+        if (!id) return false;
+        return static_cast<bool>(consoles.remove_pairing(AccountId::from_bytes(acc_arr), *id));
+    } catch (...) { return false; }
+}
+
 CORE_EXPORT CoreStoreInfo core_store_info(const char *dir) {
     CoreStoreInfo info{};
     std::string target = dir && *dir ? dir : current_data_dir();
@@ -358,10 +442,11 @@ CORE_EXPORT bool core_pair_start(const Pair *pair, uint32_t pin, const CoreCallb
             bool ok = false;
             try {
                 auto player = a->context.player(target);
-                auto host = Host::create(target.ip, Generation::ps5);
+                auto gen = current_generation();
+                auto host = Host::create(target.ip, gen);
                 auto code = PairingPin::create(pin);
                 if (player && host && code) {
-                    auto result = a->context.core->consoles().pair_at_home(*player, *host, Generation::ps5, std::move(*code), a->cancel.token());
+                    auto result = a->context.core->consoles().pair_at_home(*player, *host, gen, std::move(*code), a->cancel.token());
                     if (result) {
                         auto id = (*result)->hardware_id();
                         auto acc = AccountId::from_bytes(std::as_bytes(std::span(target.account)));

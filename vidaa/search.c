@@ -20,6 +20,10 @@ static struct sockaddr_in g_dest;
 static uint32_t g_last;
 static unsigned g_attempts;
 static char g_id[13];
+static bool g_search_ps4, g_last_ps4;
+
+void search_set_ps4(bool ps4) { g_search_ps4 = ps4; }
+bool search_last_ps4(void) { return g_last_ps4; }
 
 /* One active search, owned by the UI thread. Keep g_dest fixed so a late reply from
  * an earlier address is still accepted. Interface math below uses host byte order. */
@@ -94,7 +98,7 @@ void search_end(void) {
 static bool open_search(const char *ip) {
     g_id[0] = 0;
     memset(&g_auto, 0, sizeof g_auto);
-    g_dest = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(9302), .sin_addr.s_addr = INADDR_BROADCAST};
+    g_dest = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(g_search_ps4 ? 987 : 9302), .sin_addr.s_addr = INADDR_BROADCAST};
     if (ip && (!vidaa_private(ip) || inet_pton(AF_INET, ip, &g_dest.sin_addr) != 1)) return false;
     g_socket = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (g_socket < 0) return false;
@@ -134,31 +138,43 @@ bool search_begin(const char *ip) {
 
 static Result classify(char *data) {
     g_id[0] = 0;
+    g_last_ps4 = false;
     char *save = NULL, *line = strtok_r(data, "\r\n", &save);
     if (!line) return WAIT;
     Result status = !strncmp(line, "HTTP/1.1 200 ", 13) ? READY :
                     !strncmp(line, "HTTP/1.1 620 ", 13) ? STANDBY : WAIT;
-    bool ps5 = false;
+    bool version_ok = false, saw_ps4 = false;
+    const char *expected_ver = g_search_ps4 ? "00020020" : "00030010";
+    const char *expected_type = g_search_ps4 ? "PS4" : "PS5";
     while ((line = strtok_r(NULL, "\r\n", &save))) {
         char *value = strchr(line, ':');
         if (!value) continue;
         *value++ = 0;
         value += strspn(value, " \t");
-        if (!strcasecmp(line, "device-discovery-protocol-version")) ps5 = !strcmp(value, "00030010");
+        if (!strcasecmp(line, "device-discovery-protocol-version"))
+            version_ok = !strcmp(value, expected_ver);
         if (!strcasecmp(line, "host-id")) {
             if (*g_id || strlen(value) != 12 || strspn(value, "0123456789abcdefABCDEF") != 12) return WAIT;
             memcpy(g_id, value, sizeof g_id);
         }
-        if (!strcasecmp(line, "host-type") && strcasecmp(value, "PS5")) return WAIT;
+        if (!strcasecmp(line, "host-type")) {
+            if (strcasecmp(value, expected_type)) return WAIT;
+            saw_ps4 = !strcasecmp(value, "PS4");
+        }
     }
-    return ps5 ? status : WAIT;
+    if (!version_ok) return WAIT;
+    g_last_ps4 = saw_ps4 || g_search_ps4;
+    return status;
 }
 
 static bool request(uint32_t address, int flags) {
-    const char packet[] = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n";
+    static const char ps5_packet[] = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n";
+    static const char ps4_packet[] = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00020020\n";
+    const char *packet = g_search_ps4 ? ps4_packet : ps5_packet;
+    size_t size = g_search_ps4 ? sizeof ps4_packet : sizeof ps5_packet;
     struct sockaddr_in dest = g_dest;
     dest.sin_addr.s_addr = htonl(address);
-    return sendto(g_socket, packet, sizeof packet, flags, (struct sockaddr *)&dest, sizeof dest) == sizeof packet;
+    return sendto(g_socket, packet, size, flags, (struct sockaddr *)&dest, sizeof dest) == (ssize_t)size;
 }
 
 static bool is_tv(uint32_t address) {

@@ -40,7 +40,7 @@ typedef enum {
 } ConsoleState;
 
 typedef enum {
-    HOME_PLAY, HOME_REST, HOME_CHECK, HOME_FIND, HOME_MANUAL_IP,
+    HOME_PLAY, HOME_REST, HOME_CHECK, HOME_SWITCH, HOME_FIND, HOME_MANUAL_IP,
     HOME_LANGUAGE, HOME_FORGET, HOME_PAIR_AGAIN, HOME_CHANGE_IP,
     HOME_QUALITY, HOME_DIAGNOSTICS
 } HomeAction;
@@ -51,7 +51,13 @@ typedef enum { HINT, NO_REPLY, ASLEEP, NETWORK, INVALID, FAILED, LINKED, OFFLINE
                ADDRESS_UPDATED, WAKE_TIMEOUT, BUSY_CONSOLE, REFUSED, INCOMPATIBLE, TIMED_OUT,
                REST_FAILED, REST_SENT, REST_CONFIRMED, REST_TIMEOUT, SUSPENDED, WAIT_DECODER } Notice;
 
-enum { VIDAA_PSN_CODE_MAX = 1024 };
+enum { VIDAA_PSN_CODE_MAX = 1024, VIDAA_MAX_CONSOLES = 8 };
+
+typedef struct {
+    Pair pair;
+    bool ps4;
+    char name[32];
+} SavedConsoleInfo;
 
 typedef struct {
     Profile settings;
@@ -86,6 +92,9 @@ typedef struct {
     bool changing_ip, relocated, saw_other, restarting;
     bool home_probing, console_stale, check_only, rest_from_home, rest_sent, rest_saw_ready;
     bool redraw, quit, checking, storage_error, dirty;
+    SavedConsoleInfo consoles[VIDAA_MAX_CONSOLES];
+    size_t console_count, active_console;
+    bool pair_ps4;
 } Model;
 
 static inline bool vidaa_streaming(const Model *m) {
@@ -109,7 +118,7 @@ void diagnostic_record(Model *m, const char *event);
 void diagnostic_tick(Model *m);
 void diagnostic_report(Model *m);
 bool vidaa_save(const Profile *profile);
-static inline int vidaa_home_actions(const Model *m, HomeAction out[8]) {
+static inline int vidaa_home_actions(const Model *m, HomeAction out[9]) {
     int n = 0;
     if (!m->settings.paired) {
         out[n++] = HOME_FIND;
@@ -124,6 +133,7 @@ static inline int vidaa_home_actions(const Model *m, HomeAction out[8]) {
      * available except in standby, where Play itself wakes the console. */
     if (m->console_state == CONSOLE_READY) out[n++] = HOME_REST;
     else if (m->console_state != CONSOLE_STANDBY) out[n++] = HOME_CHECK;
+    if (m->console_count >= 2) out[n++] = HOME_SWITCH;
     out[n++] = HOME_LANGUAGE;
     out[n++] = HOME_FORGET;
     out[n++] = HOME_PAIR_AGAIN;
@@ -134,7 +144,7 @@ static inline int vidaa_home_actions(const Model *m, HomeAction out[8]) {
 }
 
 static inline int vidaa_home_index(const Model *m, HomeAction action) {
-    HomeAction actions[8];
+    HomeAction actions[9];
     int count = vidaa_home_actions(m, actions);
     for (int i = 0; i < count; ++i)
         if (actions[i] == action) return i;

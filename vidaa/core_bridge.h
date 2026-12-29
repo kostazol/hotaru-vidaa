@@ -47,10 +47,20 @@ typedef struct {
     uint32_t users, consoles, pairings;
 } CoreStoreInfo;
 
+typedef struct {
+    Pair pair;
+    bool ps4;
+    char name[32];
+} CoreConsoleEntry;
+
 bool core_init(void);
 void core_set_data_dir(const char *dir);
+void core_set_ps4(bool ps4);
 CoreStoreInfo core_store_info(const char *dir);
 bool core_migrate_pair(const char *dir, const Pair *pair);
+size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max);
+bool core_save_console(const char *dir, const CoreConsoleEntry *entry);
+bool core_remove_console(const char *dir, const uint8_t account[8], const uint8_t mac[6]);
 bool core_pair_start(const Pair *, uint32_t, const CoreCallbacks *, void *);
 bool core_wake(const Pair *);
 Result core_start(const Pair *, unsigned height, unsigned fps, unsigned mbps,

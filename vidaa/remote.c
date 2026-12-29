@@ -35,7 +35,7 @@ static struct {
 static void *g_media_token;
 static uint32_t g_connect_at;
 static Pair g_new;
-static bool g_retry_software;
+static bool g_retry_software, g_ps4;
 static VideoQuality g_requested_quality;
 static atomic_bool g_stopping, g_mismatch, g_blocked, g_auto_delay;
 static atomic_uint g_last_video, g_delay, g_av_delay;
@@ -166,6 +166,10 @@ void remote_storage_dir(const char *dir, const Pair *legacy_pair) {
     core_set_data_dir(dir);
     if (dir && *dir && legacy_pair && vidaa_private(legacy_pair->ip))
         (void)core_migrate_pair(dir, legacy_pair);
+}
+void remote_set_ps4(bool ps4) {
+    g_ps4 = ps4;
+    core_set_ps4(ps4);
 }
 
 static void registered(const Pair *paired, void *token) {
@@ -618,6 +622,8 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
     if (g_registering || g_active || !vidaa_private(p->ip) || !quality_valid(quality)) return IO_ERROR;
     if (memcmp(&quality, &g_requested_quality, sizeof quality)) g_retry_software = false;
     g_requested_quality = quality;
+    /* PS4 Remote Play only supports H.264. Clamp before opening the decoder. */
+    if (g_ps4) quality.codec = STREAM_AVC;
     unsigned height = quality_height(quality), fps = quality_fps(quality), mbps = quality_mbps(quality);
     if (g_retry_software) {
         char reason[sizeof g_video.hardware];

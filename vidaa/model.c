@@ -22,7 +22,7 @@ static void focus_home_action(Model *m, HomeAction action) {
 
 static void set_console_state(Model *m, ConsoleState next, uint32_t now) {
     HomeAction previous_action = HOME_PLAY;
-    HomeAction actions[8];
+    HomeAction actions[9];
     int count = vidaa_home_actions(m, actions);
     if (m->focus >= 0 && m->focus < count) previous_action = actions[m->focus];
     bool changed = m->console_state != next;
@@ -377,7 +377,7 @@ static void home(Model *m, VidaaKey key) {
         }
         return;
     }
-    HomeAction actions[8];
+    HomeAction actions[9];
     int count = vidaa_home_actions(m, actions);
     if (m->focus < 0 || m->focus >= count) m->focus = 0;
     if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus + count - 1) % count;
@@ -398,10 +398,26 @@ static void home(Model *m, VidaaKey key) {
             break;
         case HOME_CHECK:
             home_probe_stop(m);
+            search_set_ps4(m->pair_ps4);
             if (search_begin(m->settings.pair.ip)) {
                 page(m, VERIFYING, HINT);
                 m->check_only = true;
             } else m->notice = NETWORK;
+            break;
+        case HOME_SWITCH:
+            if (m->console_count >= 2) {
+                home_probe_stop(m);
+                m->active_console = (m->active_console + 1) % m->console_count;
+                m->settings.pair = m->consoles[m->active_console].pair;
+                m->pair_ps4 = m->consoles[m->active_console].ps4;
+                search_set_ps4(m->pair_ps4);
+                remote_set_ps4(m->pair_ps4);
+                m->console_state = CONSOLE_UNKNOWN;
+                m->console_checked_at = 0;
+                m->console_stale = true;
+                m->notice = HINT;
+                m->redraw = true;
+            }
             break;
         case HOME_FIND:
             memset(&m->target, 0, sizeof m->target);

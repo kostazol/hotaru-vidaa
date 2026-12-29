@@ -275,6 +275,10 @@ static void discovery_test(void) {
     char duplicate[] = READY_5 HOST_ID HOST_ID, invalid[] = READY_5 "host-id:01020304050x\n";
     char upper[] = READY_5 "Host-ID:01AB23CD45EF\r\n", zero[] = READY_5 "host-id:000000000000\n";
     const uint8_t mac[6] = { 1, 0xab, 0x23, 0xcd, 0x45, 0xef };
+    char ps4_reply[] = "HTTP/1.1 200 Ok\r\nhost-id:AABBCCDDEEFF\r\nhost-type:PS4\r\ndevice-discovery-protocol-version:00020020\r\n";
+    search_set_ps4(true);
+    assert(classify(ps4_reply) == READY && search_last_ps4());
+    search_set_ps4(false);
     assert(classify(duplicate) == WAIT && classify(invalid) == WAIT);
     assert(classify(zero) == READY && !search_matches((uint8_t[6]){ 0 }));
     assert(classify(upper) == READY && search_matches(mac));
@@ -363,6 +367,8 @@ static const Pair paired = { .ip = HOST, .account = { 2, 1 }, .registration = { 
                              .mac = { 1, 2, 3, 4, 5, 6 } };
 _Static_assert(sizeof(Pair) == 62, "unexpected saved pair layout");
 
+static bool mock_ps4;
+void remote_set_ps4(bool ps4) { mock_ps4 = ps4; }
 bool remote_link(const Pair *p, uint32_t pin) {
     assert(!closing && !active && !strcmp(p->ip, HOST) && !memcmp(p->account, paired.account, 8) && pin == 1234567);
     active = allow_link;
@@ -545,7 +551,7 @@ static void home_status_and_rest_test(Model *m) {
     reply(REST_5 HOST_ID, strlen(REST_5 HOST_ID));
     vidaa_tick(m);
     assert(m->console_state == CONSOLE_STANDBY && vidaa_home_index(m, HOME_REST) < 0);
-    HomeAction actions[8];
+    HomeAction actions[9];
     vidaa_home_actions(m, actions);
     assert(actions[m->focus] == HOME_LANGUAGE);
 
@@ -673,6 +679,22 @@ static void home_status_and_rest_test(Model *m) {
     assert(m->page == RESTING && m->rest_from_home && !m->rest_sent);
     vidaa_key(m, VIDAA_BACK);
     assert(m->page == HOME && m->notice == HINT && !active && m->console_stale);
+
+    /* Multi-console switcher is hidden with <2 consoles and cycles PS5 <-> PS4 with 2. */
+    assert(vidaa_home_index(m, HOME_SWITCH) < 0);
+    m->console_count = 2;
+    m->active_console = 0;
+    m->consoles[0] = (SavedConsoleInfo){.pair = m->settings.pair, .ps4 = false, .name = "Living Room PS5"};
+    m->consoles[1] = (SavedConsoleInfo){.pair = {.ip = "10.0.0.55", .mac = {0xaa,0xbb,0xcc,0xdd,0xee,0xff}},
+                                        .ps4 = true, .name = "Bedroom PS4"};
+    assert(vidaa_home_index(m, HOME_SWITCH) >= 0);
+    choose_action(m, HOME_SWITCH);
+    assert(m->active_console == 1 && m->pair_ps4 && mock_ps4 && !strcmp(m->settings.pair.ip, "10.0.0.55") &&
+           m->console_state == CONSOLE_UNKNOWN && m->console_stale);
+    choose_action(m, HOME_SWITCH);
+    assert(m->active_console == 0 && !m->pair_ps4 && !mock_ps4);
+    m->console_count = 0;
+    search_set_ps4(false);
 }
 
 static void check_saved_pair(void) {

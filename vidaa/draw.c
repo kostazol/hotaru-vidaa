@@ -159,6 +159,7 @@ static const char *home_action_label(HomeAction action, ConsoleState state, bool
                                               TR("Играть", "Play");
         case HOME_REST: return TR("В режим покоя", "Rest mode");
         case HOME_CHECK: return TR("Проверить снова", "Check again");
+        case HOME_SWITCH: return TR("Сменить консоль", "Switch console");
         case HOME_FIND: return TR("Найти PS5", "Find PS5");
         case HOME_MANUAL_IP: return TR("Ввести IP вручную", "Enter IP manually");
         case HOME_LANGUAGE: return TR("Язык   /   English", "Language   /   Русский");
@@ -174,7 +175,9 @@ static const char *home_action_label(HomeAction action, ConsoleState state, bool
 static void home(const Model *m, bool english) {
     bool paired = m->settings.paired;
     gamepad();
-    text(80, paired ? 178 : 196, 570, HERO, INK, paired ? TR("Ваша PS5", "Your PS5") : TR("Подключить PS5", "Connect PS5"), false);
+    text(80, paired ? 178 : 196, 570, HERO, INK,
+         paired ? (m->pair_ps4 ? TR("Ваша PS4", "Your PS4") : TR("Ваша PS5", "Your PS5")) :
+                  TR("Подключить PS5", "Connect PS5"), false);
     const char *status = notes[m->notice][english];
     char summary[128];
     if (paired) {
@@ -203,7 +206,7 @@ static void home(const Model *m, bool english) {
         }
         text(80, 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
     }
-    HomeAction actions[8];
+    HomeAction actions[9];
     int total = vidaa_home_actions(m, actions);
     for (int i = 0; i < total; i++) {
         button(82, paired ? 242+i*47 : 275+i*66, 480, paired ? 38 : 52, i == m->focus,
