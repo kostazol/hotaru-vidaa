@@ -65,6 +65,23 @@ typedef struct {
     char name[64];
 } CoreUserEntry;
 
+typedef enum {
+    CORE_QR_IDLE = 0,
+    CORE_QR_PREPARING = 1,
+    CORE_QR_AWAITING = 2,
+    CORE_QR_SIGNING_IN = 3,
+    CORE_QR_SIGNED_IN = 4,
+    CORE_QR_FAILED = 5
+} CoreQrStep;
+
+typedef struct {
+    CoreQrStep step;
+    char url[768];
+    char user_code[16];
+    uint8_t account[8];
+    char online_id[64];
+} CoreQrStatus;
+
 bool core_init(void);
 void core_set_data_dir(const char *dir);
 void core_set_ps4(bool ps4);
@@ -75,6 +92,9 @@ bool core_save_console(const char *dir, const CoreConsoleEntry *entry);
 bool core_remove_console(const char *dir, const uint8_t account[8], const uint8_t mac[6]);
 size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max);
 bool core_save_home_user(const char *dir, const uint8_t account[8], const char *name);
+bool core_psn_qr_start(void);
+CoreQrStep core_psn_qr_poll(CoreQrStatus *out);
+void core_psn_qr_cancel(void);
 bool core_pair_start(const Pair *, uint32_t, const CoreCallbacks *, void *);
 bool core_wake(const Pair *);
 Result core_start(const Pair *, unsigned height, unsigned fps, unsigned mbps,

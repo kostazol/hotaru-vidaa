@@ -44,6 +44,11 @@ static void check_persistent_stores(void) {
     memset(ps4.pair.registration, 'P', sizeof ps4.pair.registration);
     memset(ps4.pair.key, 0x42, sizeof ps4.pair.key);
     assert(core_save_console(dir, &ps4));
+    /* Saving again with empty name must preserve existing console name. */
+    CoreConsoleEntry ps4_update = ps4;
+    ps4_update.name[0] = 0;
+    assert(core_save_console(dir, &ps4_update));
+    assert(core_psn_qr_poll(NULL) == CORE_QR_IDLE);
     uint8_t acc2[8] = {9,8,7,6,5,4,3,2};
     assert(core_save_home_user(dir, acc2, "Player 2"));
     CoreUserEntry users[4];

@@ -34,7 +34,9 @@ static inline double vidaa_pacer_schedule(VidaaPacer *p, double arrival,
         p->max_jitter = 0;
         return p->next;
     }
-    p->nominal += period * 1.0001;
+    /* Allow 0.15% drift above nominal 60 Hz so 59.94 Hz (16.6833 ms) streams
+     * do not accumulate fake arrival jitter while bursts still register. */
+    p->nominal += period * 1.0015;
     double jitter = 0;
     if (arrival <= p->nominal || arrival - p->nominal > cap) p->nominal = arrival;
     else jitter = arrival - p->nominal;

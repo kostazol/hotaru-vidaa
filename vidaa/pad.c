@@ -113,10 +113,14 @@ static bool same_pad(PadIdentity candidate) {
     return g_pad.attached && same_identity(&g_pad.identity, candidate);
 }
 
+static int extra_slot_for(PadIdentity candidate) {
+    for (int s = 0; s < VIDAA_MAX_PADS - 1; ++s)
+        if (g_extra[s].attached && same_identity(&g_extra[s].identity, candidate)) return s;
+    return -1;
+}
+
 static bool claimed_by_extra(PadIdentity candidate) {
-    for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s)
-        if (g_extra[s].attached && same_identity(&g_extra[s].identity, candidate)) return true;
-    return false;
+    return extra_slot_for(candidate) >= 0;
 }
 
 static int priority(struct input_id id) {
@@ -319,10 +323,14 @@ static void detach(Device *dev) {
     if (!dev->active) return;
     if (dev->extra) {
         unsigned s = dev->extra_slot;
-        if (s < VIDAA_MAX_PADS - 1) {
+        if (!dev->auxiliary && s < VIDAA_MAX_PADS - 1) {
             dualsense_detach_slot(s + 1);
             pad_slot_rumble(s + 1, 0, 0);
             close_ff_extra(&g_extra[s]);
+            for (int i = 0; i < NODE_LIMIT; ++i)
+                if (g_devices[i].active && g_devices[i].extra && g_devices[i].auxiliary &&
+                    g_devices[i].extra_slot == s)
+                    detach(&g_devices[i]);
             g_extra[s] = (ExtraPad){0};
         }
         if (dev->grabbed) ioctl(dev->fd, EVIOCGRAB, (void *)0);
@@ -738,6 +746,41 @@ static void extra_axis(ExtraPad *p, unsigned physical, int value) {
     else if (a == ABS_RY) pad->ry = (int16_t)v;
 }
 
+static void attach_extra_aux(Device *dev, int fd, unsigned slot) {
+    /* Exclusively grab sibling touchpad/motion evdev nodes of players 2-4 so
+     * touchpad clicks never leak to the TV's system pointer/UI. */
+    bool grabbed = ioctl(fd, EVIOCGRAB, (void *)(uintptr_t)1) == 0;
+    if (!grabbed) return;
+    unsigned char axes[(ABS_CNT + 7) / 8] = {0};
+    ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes);
+    *dev = (Device){.fd=fd, .active=true, .extra=true, .auxiliary=true, .extra_slot=slot, .grabbed=true};
+    memcpy(dev->axes, axes, sizeof dev->axes);
+    dev->touch = touch_ranges(dev, axes);
+}
+
+static bool restore_extra(Device *dev, ExtraPad *p) {
+    unsigned char down[(KEY_CNT + 7) / 8] = {0};
+    if (ioctl(dev->fd, EVIOCGKEY(sizeof down), down) < 0) return false;
+    p->state.buttons = 0;
+    p->state.l2 = p->state.r2 = 0;
+    for (unsigned i = 0; i < KEY_CNT; ++i) {
+        if (!HAS(down, i)) continue;
+        unsigned mask = layout_button_mask(p->layout, i);
+        if (mask == L2) p->state.l2 = 255;
+        else if (mask == R2) p->state.r2 = 255;
+        else p->state.buttons |= mask;
+    }
+    for (unsigned i = 0; i < ABS_CNT; ++i) {
+        if (!HAS(dev->axes, i)) continue;
+        if (i > ABS_RZ && i != ABS_HAT0X && i != ABS_HAT0Y &&
+            !(p->layout == SIXAXIS && (i == 0x30 || i == 0x31))) continue;
+        struct input_absinfo a;
+        if (ioctl(dev->fd, EVIOCGABS(i), &a) < 0) return false;
+        extra_axis(p, i, a.value);
+    }
+    return true;
+}
+
 static void drain_extra(Device *dev, ExtraPad *p) {
     for (int batch = 0; batch < 4; batch++) {
         struct input_event events[64];
@@ -746,6 +789,33 @@ static void drain_extra(Device *dev, ExtraPad *p) {
         if (bytes <= 0 || bytes % sizeof(events[0])) { detach(dev); return; }
         for (size_t i = 0; i < (size_t)bytes / sizeof(events[0]); i++) {
             struct input_event e = events[i];
+            if (dev->auxiliary) {
+                if (dev->touch && e.type == EV_KEY && e.code == BTN_LEFT && e.value != 2) {
+                    p->state.buttons = e.value ? p->state.buttons | TOUCH : p->state.buttons & ~TOUCH;
+                } else if (dev->touch && e.type == EV_ABS && dev->x.maximum > dev->x.minimum) {
+                    if (e.code == ABS_MT_SLOT) dev->slot = e.value;
+                    else if (dev->slot == 0) {
+                        if (e.code == ABS_MT_TRACKING_ID) p->state.touch_down = e.value >= 0;
+                        else if (e.code == ABS_MT_POSITION_X) p->state.touch_x = (uint16_t)(((int64_t)(e.value < dev->x.minimum ? dev->x.minimum : e.value > dev->x.maximum ? dev->x.maximum : e.value) - dev->x.minimum) * 1919 / ((int64_t)dev->x.maximum - dev->x.minimum));
+                        else if (e.code == ABS_MT_POSITION_Y) p->state.touch_y = (uint16_t)(((int64_t)(e.value < dev->y.minimum ? dev->y.minimum : e.value > dev->y.maximum ? dev->y.maximum : e.value) - dev->y.minimum) * 1079 / ((int64_t)dev->y.maximum - dev->y.minimum));
+                    }
+                }
+                continue;
+            }
+            if (e.type == EV_SYN && e.code == SYN_DROPPED) {
+                dev->dropped = true;
+                p->state.buttons = 0;
+                p->state.lx = p->state.ly = p->state.rx = p->state.ry = 0;
+                p->state.l2 = p->state.r2 = 0;
+                continue;
+            }
+            if (dev->dropped) {
+                if (e.type == EV_SYN && e.code == SYN_REPORT) {
+                    if (!restore_extra(dev, p)) { detach(dev); return; }
+                    dev->dropped = false;
+                }
+                continue;
+            }
             if (e.type == EV_KEY && e.value != 2) {
                 unsigned mask = layout_button_mask(p->layout, e.code);
                 if (mask == L2 || mask == R2) {
@@ -816,7 +886,10 @@ static void scan(void) {
             *dev = (Device){0};
         }
         if (fd < 0) continue;
-        if (g_pad.attached && same_pad(identify_pad(fd))) auxiliary(dev, fd, i);
+        PadIdentity cand = identify_pad(fd);
+        int extra_idx = extra_slot_for(cand);
+        if (g_pad.attached && same_pad(cand)) auxiliary(dev, fd, i);
+        else if (extra_idx >= 0) attach_extra_aux(dev, fd, (unsigned)extra_idx);
         else if (g_pad.attached && !(g_retry & NODE_BIT(i)) && attach_extra(dev, fd, i)) fd = -1;
         else if (!(g_retry & NODE_BIT(i))) remote(dev, fd);
         if (fd >= 0 && !dev->active) close(fd);

@@ -96,13 +96,13 @@ typedef struct {
     size_t console_count, active_console;
     unsigned pad_count, login_seat;
     size_t user_count;
-    bool pair_ps4, needs_second_account;
+    bool pair_ps4, needs_second_account, core_qr;
     RouteMode route, draft_route;
 } Model;
 
 static inline bool vidaa_streaming(const Model *m) {
     return m->page == PLAYING || (m->page == RESTING && !m->rest_from_home && !m->rest_sent) ||
-           (m->page == QUALITY && m->stream_menu);
+           (m->page == QUALITY && m->stream_menu) || (m->page == LOGIN && m->login_seat > 0);
 }
 
 /* Smoothing is the only quality control applied to a running session. */

@@ -3,12 +3,14 @@
 #include "lookup.h"
 #include "phone.h"
 #include "psn.h"
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
 static void flush_settings(Model *m);
 static void home_probe_stop(Model *m);
 static void home_probe_start(Model *m, bool force);
+static void connect_failed(Model *m, Result result, bool setup);
 
 enum {
     RETRY_LIMIT = 10, RETRY_MS = 2000, WAKE_MS = 25000, CLOSE_MS = 30000,
@@ -84,6 +86,10 @@ static void page(Model *m, Page next, Notice note) {
     }
     diagnostic_event(m, next, note);
     if (m->page == PHONE_QR) phone_close();
+    if (m->page == SONY_QR && m->core_qr) {
+        remote_psn_qr_cancel();
+        m->core_qr = false;
+    }
     if (m->page == RESOLVING) {
         if (m->sony) psn_cancel();
         else lookup_cancel();
@@ -97,6 +103,7 @@ static void page(Model *m, Page next, Notice note) {
         memset(&m->target, 0, sizeof m->target);
         m->stream_menu = m->rest_confirm = false;
         m->stream_focus = 0;
+        m->login_seat = 0;
         m->restarting = m->check_only = m->rest_from_home = m->rest_sent = m->rest_saw_ready = false;
         m->changing_ip = m->relocated = m->saw_other = false;
         m->retries = 0;
@@ -226,6 +233,7 @@ static void submit(Model *m) {
         strcpy(m->target.ip, s);
         page(m, NICKNAME, HINT);
         /* An address can still pair if discovery replies are filtered by the LAN. */
+        search_set_dual(true);
         m->checking = search_begin(m->target.ip);
     } else if (m->page == ACCOUNT && vidaa_account(s, m->target.account)) {
         m->account_method = ACCOUNT;
@@ -324,7 +332,9 @@ static void text_input(Model *m, VidaaKey key) {
         }
     } else if (key == VIDAA_OK && f == 42) {
         page(m, SONY_QR, HINT);
-        if (!psn_url(m->qr_url)) {
+        if (remote_psn_qr_start()) {
+            m->core_qr = true;
+        } else if (!psn_url(m->qr_url)) {
             page(m, NICKNAME, SIGNIN_FAILED);
             m->focus = 42;
         }
@@ -396,8 +406,17 @@ static void home(Model *m, VidaaKey key) {
         case HOME_PLAY:
             home_probe_stop(m);
             if (remote_closing()) page(m, RETRYING, WAIT_DECODER);
-            else if (search_begin(m->settings.pair.ip)) page(m, VERIFYING, HINT);
-            else m->notice = NETWORK;
+            else if (m->route == ROUTE_INTERNET) {
+                Result r = remote_connect_wan(&m->settings.pair, m->settings.quality);
+                if (r == WAIT) {
+                    m->video = remote_video_status();
+                    page(m, CONNECTING, HINT);
+                } else connect_failed(m, r, true);
+            } else {
+                search_set_ps4(m->pair_ps4);
+                if (search_begin(m->settings.pair.ip)) page(m, VERIFYING, HINT);
+                else m->notice = NETWORK;
+            }
             break;
         case HOME_REST:
             home_probe_stop(m);
@@ -420,6 +439,7 @@ static void home(Model *m, VidaaKey key) {
                 m->pair_ps4 = m->consoles[m->active_console].ps4;
                 search_set_ps4(m->pair_ps4);
                 remote_set_ps4(m->pair_ps4);
+                (void)save_settings(m);
                 m->console_state = CONSOLE_UNKNOWN;
                 m->console_checked_at = 0;
                 m->console_stale = true;
@@ -430,6 +450,7 @@ static void home(Model *m, VidaaKey key) {
         case HOME_FIND:
             memset(&m->target, 0, sizeof m->target);
             m->searched = 0;
+            search_set_dual(true);
             if (search_begin(NULL)) page(m, SCANNING, HINT);
             else m->notice = NETWORK;
             break;
@@ -606,7 +627,7 @@ void vidaa_key(Model *m, VidaaKey key) {
             page(m, NICKNAME, HINT);
             m->focus = f;
         } else if (m->page == LOGIN && m->login_seat > 0) {
-            remote_seat_login(m->login_seat, NULL);
+            remote_seat_cancel(m->login_seat);
             m->login_seat = 0;
             page(m, PLAYING, HINT);
         } else if (m->page == NICKNAME) {
@@ -777,6 +798,15 @@ static void relocate_tick(Model *m, uint32_t elapsed) {
         } else page(m, HOME, NETWORK);
     } else if (elapsed >= 4800 || r == IO_ERROR) {
         search_end();
+        if (!m->changing_ip && !m->check_only && !m->rest_from_home &&
+            m->route == ROUTE_AUTO && remote_wan_ready(&m->settings.pair)) {
+            Result started = remote_connect_wan(&m->settings.pair, m->settings.quality);
+            if (started == WAIT) {
+                m->video = remote_video_status();
+                page(m, CONNECTING, HINT);
+            } else connect_failed(m, started, true);
+            return;
+        }
         set_console_state(m, m->saw_other ? CONSOLE_WRONG_HOST : CONSOLE_OFFLINE, vidaa_time());
         page(m, HOME, m->saw_other ? WRONG_HOST : r == IO_ERROR ? NETWORK : OFFLINE);
         focus_home_action(m, HOME_CHANGE_IP);
@@ -949,6 +979,31 @@ void vidaa_tick(Model *m) {
             m->focus = 41;
         }
     } else if (m->page == SONY_QR || m->page == SONY_CODE) {
+        if (m->page == SONY_QR && m->core_qr) {
+            char url[768] = {0}, code[16] = {0};
+            uint8_t acc[8] = {0};
+            int st = remote_psn_qr_poll(url, code, acc);
+            if (st == 2) { /* CORE_QR_AWAITING */
+                if (*url && strcmp(m->qr_url, url)) {
+                    snprintf(m->qr_url, sizeof m->qr_url, "%s", url);
+                    snprintf(m->code, sizeof m->code, "%s", code);
+                    m->redraw = true;
+                }
+            } else if (st == 4) { /* CORE_QR_SIGNED_IN */
+                memcpy(m->target.account, acc, 8);
+                m->user_count = remote_user_count();
+                m->account_method = SONY_QR;
+                page(m, PIN, HINT);
+                return;
+            } else if (st == 5) { /* CORE_QR_FAILED */
+                m->core_qr = false;
+                if (!psn_url(m->qr_url)) {
+                    page(m, NICKNAME, SIGNIN_FAILED);
+                    m->focus = 42;
+                } else m->redraw = true;
+                return;
+            }
+        }
         if (elapsed >= 300000) {
             page(m, NICKNAME, QR_EXPIRED);
             m->focus = 42;
@@ -969,6 +1024,10 @@ void vidaa_tick(Model *m) {
         if (r == WAIT && elapsed < 3200) return;
         search_end();
         m->checking = false;
+        if (r == READY || r == STANDBY) {
+            m->pair_ps4 = search_last_ps4();
+            remote_set_ps4(m->pair_ps4);
+        }
         if (m->notice == HINT) {
             if (r == STANDBY) m->notice = ASLEEP;
             if (r == READY) m->notice = FOUND;
@@ -980,6 +1039,10 @@ void vidaa_tick(Model *m) {
         /* Keep a standby address, but prefer a ready console if one answers later. */
         if ((r == WAIT || r == STANDBY) && elapsed < 4800) return;
         search_end();
+        if (r == READY || *m->target.ip) {
+            m->pair_ps4 = search_last_ps4();
+            remote_set_ps4(m->pair_ps4);
+        }
         if (r == READY) page(m, NICKNAME, FOUND);
         else if (*m->target.ip) page(m, NICKNAME, ASLEEP);
         else {
@@ -1050,7 +1113,7 @@ void vidaa_tick(Model *m) {
         if (m->page == PLAYING || r == LIVE) update_overlay(m, now);
         if (r == WAIT && m->page == LOGIN && m->login_seat > 0) {
             if (elapsed >= 60000u) {
-                remote_seat_login(m->login_seat, NULL);
+                remote_seat_cancel(m->login_seat);
                 m->login_seat = 0;
                 page(m, PLAYING, HINT);
             }

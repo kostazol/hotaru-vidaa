@@ -38,6 +38,9 @@ bool core_save_home_user(const char *dir, const uint8_t a[8], const char *name) 
     (void)dir; (void)a; (void)name; return true;
 }
 void core_seat_pin(unsigned seat, const char *pin) { (void)seat; (void)pin; }
+bool core_psn_qr_start(void) { return false; }
+CoreQrStep core_psn_qr_poll(CoreQrStatus *out) { if (out) memset(out, 0, sizeof *out); return CORE_QR_IDLE; }
+void core_psn_qr_cancel(void) {}
 bool core_pair_start(const Pair *p, uint32_t pin, const CoreCallbacks *cb, void *token) {
     assert(pin == 12345 && p->account[0] == 2 && p->account[1] == 1);
     Pair result = *p;
@@ -465,6 +468,16 @@ int main(void) {
     assert(!g_rumble_enabled);
     remote_set_rumble(true);
     assert(g_rumble_enabled);
+
+    /* Regression: 59.94 Hz (16.68335 ms) smooth stream must glide to 60 ms in Auto
+     * without accumulating fake arrival jitter or inflating the burst envelope. */
+    VidaaPacer ntsc = {0};
+    double t = 1.0, last_out = 0.0;
+    for (int f = 0; f < 10800; ++f) {
+        last_out = vidaa_pacer_schedule(&ntsc, t, 1000.0 / 60.0, 200, true);
+        t += 1000.0 / 59.94;
+    }
+    assert(ntsc.restarts == 0 && ntsc.envelope <= 60.0 && last_out - (t - 1000.0 / 59.94) <= 75.0);
     stop_and_drain();
     unsigned rests_before = rests;
     int prior_quit = remote_video_status().quit;

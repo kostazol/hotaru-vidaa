@@ -60,6 +60,7 @@ typedef struct {
 
 bool search_begin(const char *ip);
 void search_set_ps4(bool ps4);
+void search_set_dual(bool dual);
 bool search_last_ps4(void);
 Result search_poll(char out[16]);
 /* Number of individual SRCH datagrams accepted by the local socket during auto-discovery. */
@@ -82,6 +83,7 @@ bool remote_wan_ready(const Pair *pair);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
 Result remote_connect(const Pair *pair, VideoQuality quality);
+Result remote_connect_wan(const Pair *pair, VideoQuality quality);
 /* Control-only session for putting a ready console into rest mode without opening MI/ALSA. */
 Result remote_rest_console(const Pair *pair);
 /* UI-thread snapshot. The last session's diagnostics survive remote_stop. */
@@ -100,9 +102,13 @@ unsigned remote_seat_count(void);
 bool remote_seat_needs_account(void);
 unsigned remote_seat_passcode_needed(bool *rejected);
 void remote_seat_login(unsigned seat, const char *pin);
+void remote_seat_cancel(unsigned seat);
 int remote_nat_type(void);
 bool remote_save_home_user(const uint8_t account[8], const char *name);
 size_t remote_user_count(void);
+bool remote_psn_qr_start(void);
+int remote_psn_qr_poll(char url[768], char user_code[16], uint8_t account[8]);
+void remote_psn_qr_cancel(void);
 bool remote_rest(void);
 void remote_set_delay(unsigned ms);
 void remote_stop(void);

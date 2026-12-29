@@ -105,7 +105,18 @@ static int local_bind(int fd, const struct sockaddr *addr, socklen_t len) {
 
 static ssize_t local_send(int fd, const void *buf, size_t size, int flags, const struct sockaddr *addr, socklen_t len) {
     const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
-    assert(len == sizeof(*in) && in->sin_family == AF_INET && ntohs(in->sin_port) == 9302);
+    assert(len == sizeof(*in) && in->sin_family == AF_INET);
+    if (ntohs(in->sin_port) == 987) {
+        const char ps4_expected[] = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00020020\n";
+        assert(size == sizeof ps4_expected && !memcmp(buf, ps4_expected, size));
+        if (fake_lan) {
+            if (in->sin_addr.s_addr == INADDR_BROADCAST || in->sin_addr.s_addr == inet_addr("10.98.76.255"))
+                return drop_broadcast ? -1 : (ssize_t)size;
+            if ((ntohl(in->sin_addr.s_addr) & 255) == 3) { errno = EHOSTUNREACH; return -1; }
+        }
+        return send_failed ? -1 : (ssize_t)size;
+    }
+    assert(ntohs(in->sin_port) == 9302);
     const char expected[] = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n";
     assert(size == sizeof expected && !memcmp(buf, expected, size));
     if (fake_lan) {
@@ -375,8 +386,14 @@ bool remote_remove_console(const Pair *pair) { (void)pair; return true; }
 void remote_set_route(RouteMode mode) { (void)mode; }
 unsigned remote_seat_passcode_needed(bool *rejected) { if (rejected) *rejected = false; return 0; }
 void remote_seat_login(unsigned seat, const char *pin) { (void)seat; (void)pin; }
+void remote_seat_cancel(unsigned seat) { (void)seat; }
 bool remote_save_home_user(const uint8_t account[8], const char *name) { (void)account; (void)name; return true; }
 size_t remote_user_count(void) { return 0; }
+bool remote_psn_qr_start(void) { return false; }
+int remote_psn_qr_poll(char url[768], char user_code[16], uint8_t account[8]) { (void)url; (void)user_code; (void)account; return 0; }
+void remote_psn_qr_cancel(void) {}
+Result remote_connect_wan(const Pair *p, VideoQuality q) { (void)p; (void)q; return REQUEST_FAILED; }
+bool remote_wan_ready(const Pair *p) { (void)p; return false; }
 bool remote_link(const Pair *p, uint32_t pin) {
     assert(!closing && !active && !strcmp(p->ip, HOST) && !memcmp(p->account, paired.account, 8) && pin == 1234567);
     active = allow_link;

@@ -80,13 +80,45 @@ public:
     std::shared_ptr<Console> restore(const Pair& p, Generation gen = current_generation()) {
         auto id = HardwareId::from_bytes(std::as_bytes(std::span(p.mac)));
         auto host = Host::create(p.ip, gen);
-        // The LAN wire uses the registration and Remote Play keys. The old
-        // fixed-size TV profile does not have the internet pairing key type.
-        auto keys = PairingKeys::create(std::as_bytes(std::span(p.registration)), std::as_bytes(std::span(p.key)), 0);
-        if (!id || !host || !keys) return {};
+        if (!id || !host) return {};
         auto account = AccountId::from_bytes(std::as_bytes(std::span(p.account)));
-        if (!consoles->save(SavedConsole{*id, Firmware::newest(gen), ConsoleName::of(gen), *host}) ||
-            !consoles->save(SavedPairing{account, *id, std::move(*keys)})) return {};
+        auto saved = consoles->load_saved_consoles();
+        if (!saved) return {};
+        Firmware fw = Firmware::newest(gen);
+        ConsoleName name = ConsoleName::of(gen);
+        bool console_present = false;
+        bool addr_changed = true;
+        for (const auto& c : saved->consoles) {
+            if (c.hardware_id == *id) {
+                fw = c.firmware;
+                name = c.name;
+                console_present = true;
+                addr_changed = !c.last_address || c.last_address->text() != host->text();
+                break;
+            }
+        }
+        uint32_t key_type = 0;
+        std::optional<DeviceUid> uid;
+        bool pairing_present = false;
+        bool keys_changed = true;
+        for (const auto& sp : saved->pairings) {
+            if (sp.account == account && sp.console == *id) {
+                key_type = sp.keys.key_type();
+                uid = sp.device_uid;
+                pairing_present = true;
+                keys_changed = std::memcmp(sp.keys.registration_key().data(), p.registration, sizeof p.registration) != 0 ||
+                               std::memcmp(sp.keys.remote_play_key().data(), p.key, sizeof p.key) != 0;
+                break;
+            }
+        }
+        if (!console_present || addr_changed) {
+            if (!consoles->save(SavedConsole{*id, fw, std::move(name), *host})) return {};
+        }
+        if (!pairing_present || keys_changed) {
+            auto keys = PairingKeys::create(std::as_bytes(std::span(p.registration)),
+                                            std::as_bytes(std::span(p.key)), key_type);
+            if (!keys || !consoles->save(SavedPairing{account, *id, std::move(*keys), uid})) return {};
+        }
         if (!core->consoles().remember_saved()) return {};
         return core->consoles().find(*id);
     }
@@ -389,22 +421,44 @@ CORE_EXPORT bool core_save_console(const char *dir, const CoreConsoleEntry *entr
         hotaru_vidaa::stores::FileCredentialStore creds(target);
         hotaru_vidaa::stores::FileConsoleStore consoles(target);
         auto home = creds.load_home_users();
-        if (!home) return false;
+        auto saved = consoles.load_saved_consoles();
+        if (!home || !saved) return false;
         auto gen = entry->ps4 ? Generation::ps4 : Generation::ps5;
         auto id = HardwareId::from_bytes(std::as_bytes(std::span(entry->pair.mac)));
         auto host = Host::create(entry->pair.ip, gen);
-        auto keys = PairingKeys::create(std::as_bytes(std::span(entry->pair.registration)),
-                                        std::as_bytes(std::span(entry->pair.key)), 0);
-        if (!id || !host || !keys) return false;
+        if (!id || !host) return false;
         auto account = AccountId::from_bytes(std::as_bytes(std::span(entry->pair.account)));
         bool has_user = false;
         for (const auto& u : *home) if (u.account == account) { has_user = true; break; }
         if (!has_user && !creds.save(users::SavedHomeUser{account, "Local player"})) return false;
+        Firmware fw = Firmware::newest(gen);
         std::optional<ConsoleName> name;
-        if (entry->name[0]) name = ConsoleName::create(entry->name, ConsoleName::Source::renamed);
+        for (const auto& c : saved->consoles) {
+            if (c.hardware_id == *id) {
+                if (c.firmware.generation() == gen) fw = c.firmware;
+                name = c.name;
+                break;
+            }
+        }
+        if (entry->name[0]) {
+            if (auto renamed = ConsoleName::create(entry->name, ConsoleName::Source::renamed))
+                name = std::move(*renamed);
+        }
         if (!name) name = ConsoleName::of(gen);
-        return static_cast<bool>(consoles.save(SavedConsole{*id, Firmware::newest(gen), std::move(*name), *host})) &&
-               static_cast<bool>(consoles.save(SavedPairing{account, *id, std::move(*keys)}));
+        uint32_t key_type = 0;
+        std::optional<DeviceUid> uid;
+        for (const auto& sp : saved->pairings) {
+            if (sp.account == account && sp.console == *id) {
+                key_type = sp.keys.key_type();
+                uid = sp.device_uid;
+                break;
+            }
+        }
+        auto keys = PairingKeys::create(std::as_bytes(std::span(entry->pair.registration)),
+                                        std::as_bytes(std::span(entry->pair.key)), key_type);
+        if (!keys) return false;
+        return static_cast<bool>(consoles.save(SavedConsole{*id, fw, std::move(*name), *host})) &&
+               static_cast<bool>(consoles.save(SavedPairing{account, *id, std::move(*keys), uid}));
     } catch (...) { return false; }
 }
 
@@ -453,6 +507,115 @@ CORE_EXPORT bool core_save_home_user(const char *dir, const uint8_t account[8], 
         return static_cast<bool>(creds.save(users::SavedHomeUser{
             AccountId::from_bytes(acc_arr), name && *name ? name : "Local player"}));
     } catch (...) { return false; }
+}
+
+namespace {
+struct QrJob {
+    Context context;
+    platform::StopSource cancel;
+    std::mutex lock;
+    CoreQrStatus status{};
+    std::thread worker;
+    ~QrJob() {
+        cancel.request_stop();
+        if (worker.joinable()) worker.join();
+    }
+};
+std::unique_ptr<QrJob> qr_job;
+
+std::string random_uuid(platform::SecureRandomProvider& rng) {
+    std::array<std::byte, 16> raw{};
+    if (!rng.fill_bytes(raw)) return "00000000-0000-4000-8000-000000000001";
+    raw[6] = (raw[6] & std::byte{0x0f}) | std::byte{0x40};
+    raw[8] = (raw[8] & std::byte{0x3f}) | std::byte{0x80};
+    char out[40];
+    std::snprintf(out, sizeof out,
+                  "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                  std::to_integer<unsigned>(raw[0]), std::to_integer<unsigned>(raw[1]),
+                  std::to_integer<unsigned>(raw[2]), std::to_integer<unsigned>(raw[3]),
+                  std::to_integer<unsigned>(raw[4]), std::to_integer<unsigned>(raw[5]),
+                  std::to_integer<unsigned>(raw[6]), std::to_integer<unsigned>(raw[7]),
+                  std::to_integer<unsigned>(raw[8]), std::to_integer<unsigned>(raw[9]),
+                  std::to_integer<unsigned>(raw[10]), std::to_integer<unsigned>(raw[11]),
+                  std::to_integer<unsigned>(raw[12]), std::to_integer<unsigned>(raw[13]),
+                  std::to_integer<unsigned>(raw[14]), std::to_integer<unsigned>(raw[15]));
+    return out;
+}
+}
+
+CORE_EXPORT bool core_psn_qr_start(void) {
+    core_psn_qr_cancel();
+    try {
+        auto job = std::make_unique<QrJob>();
+        if (!job->context.open()) return false;
+        job->status.step = CORE_QR_PREPARING;
+        auto *j = job.get();
+        j->worker = std::thread([j]() {
+            try {
+                static_cast<void>(j->context.core->users().welcome_back());
+                static_cast<void>(j->context.core->consoles().remember_saved());
+                platform::SystemSecureRandom rng;
+                auto dev = users::DeviceId::generate(rng);
+                if (!dev) {
+                    std::lock_guard<std::mutex> g(j->lock);
+                    j->status.step = CORE_QR_FAILED;
+                    return;
+                }
+                auto uuid = random_uuid(rng);
+                auto opts = users::QrSignInOptions{}.device_name("VIDAA TV");
+                auto res = j->context.core->users().sign_in_with_qr(
+                    *dev, uuid, j->cancel.token(),
+                    [j](const users::QrSignInState& st) {
+                        std::lock_guard<std::mutex> g(j->lock);
+                        switch (st.step()) {
+                            case users::QrSignInStep::preparing:
+                                j->status.step = CORE_QR_PREPARING;
+                                break;
+                            case users::QrSignInStep::awaiting_approval:
+                                j->status.step = CORE_QR_AWAITING;
+                                std::snprintf(j->status.url, sizeof j->status.url, "%.*s",
+                                              static_cast<int>(st.approval_url().size()), st.approval_url().data());
+                                std::snprintf(j->status.user_code, sizeof j->status.user_code, "%.*s",
+                                              static_cast<int>(st.user_code().size()), st.user_code().data());
+                                break;
+                            case users::QrSignInStep::signing_in:
+                                j->status.step = CORE_QR_SIGNING_IN;
+                                break;
+                            default:
+                                break;
+                        }
+                    }, opts);
+                if (res && *res) {
+                    /* Match any already-paired PS5 on this account to record its DeviceUid for WAN. */
+                    static_cast<void>(j->context.core->consoles().consoles_on_account(
+                        **res, Generation::ps5, j->cancel.token()));
+                    std::lock_guard<std::mutex> g(j->lock);
+                    std::memcpy(j->status.account, (*res)->account_id().bytes().data(), sizeof j->status.account);
+                    std::snprintf(j->status.online_id, sizeof j->status.online_id, "%s", (*res)->online_id().c_str());
+                    j->status.step = CORE_QR_SIGNED_IN;
+                    return;
+                }
+            } catch (...) {}
+            std::lock_guard<std::mutex> g(j->lock);
+            if (j->status.step != CORE_QR_SIGNED_IN) j->status.step = CORE_QR_FAILED;
+        });
+        qr_job = std::move(job);
+        return true;
+    } catch (...) { return false; }
+}
+
+CORE_EXPORT CoreQrStep core_psn_qr_poll(CoreQrStatus *out) {
+    if (!qr_job) {
+        if (out) std::memset(out, 0, sizeof *out);
+        return CORE_QR_IDLE;
+    }
+    std::lock_guard<std::mutex> g(qr_job->lock);
+    if (out) *out = qr_job->status;
+    return qr_job->status.step;
+}
+
+CORE_EXPORT void core_psn_qr_cancel(void) {
+    qr_job.reset();
 }
 
 CORE_EXPORT bool core_remove_console(const char *dir, const uint8_t account[8], const uint8_t mac[6]) {
