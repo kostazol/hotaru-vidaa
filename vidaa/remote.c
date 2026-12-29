@@ -36,6 +36,7 @@ static void *g_media_token;
 static uint32_t g_connect_at;
 static Pair g_new;
 static bool g_retry_software, g_ps4;
+static RouteMode g_route = ROUTE_LAN_ONLY;
 static VideoQuality g_requested_quality;
 static atomic_bool g_stopping, g_mismatch, g_blocked, g_auto_delay;
 static atomic_uint g_last_video, g_delay, g_av_delay;
@@ -170,6 +171,13 @@ void remote_storage_dir(const char *dir, const Pair *legacy_pair) {
 void remote_set_ps4(bool ps4) {
     g_ps4 = ps4;
     core_set_ps4(ps4);
+}
+void remote_set_route(RouteMode mode) {
+    if (mode >= ROUTE_LAN_ONLY && mode <= ROUTE_INTERNET) g_route = mode;
+}
+RouteMode remote_route(void) { return g_route; }
+bool remote_wan_ready(const Pair *pair) {
+    return pair && core_wan_ready(NULL, pair->account, pair->mac);
 }
 
 static void registered(const Pair *paired, void *token) {
@@ -687,7 +695,9 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
         release_media();
         return VIDEO_FAIL;
     }
-    Result started = core_start(p, height, fps, mbps, quality.codec, &callbacks, token);
+    Result started = g_route == ROUTE_INTERNET
+        ? core_start_wan(p, height, fps, mbps, quality.codec, &callbacks, token)
+        : core_start(p, height, fps, mbps, quality.codec, &callbacks, token);
     if (started != WAIT) {
         strcpy(g_video.failure, "Session start");
         release_media();

@@ -97,7 +97,12 @@ public:
     Context context;
     CoreCallbacks cb{};
     void *token{};
+    std::mutex session_lock;
     std::shared_ptr<Session> session;
+    std::shared_ptr<Session> session_handle() {
+        std::lock_guard<std::mutex> lock(session_lock);
+        return session;
+    }
     platform::StopSource cancel;
     std::thread pairing;
     std::atomic<bool> connecting{true}, reset_motion{false}, rest_requested{false};
@@ -250,7 +255,8 @@ public:
         }
     }
     void pad(const VidaaPad& p) {
-        if (!session) return;
+        auto s = session_handle();
+        if (!s) return;
         auto& state = input.state();
         state.buttons = p.buttons & controllers::ControllerState::button_mask;
         state.left_x = p.lx; state.left_y = p.ly; state.right_x = p.rx; state.right_y = p.ry;
@@ -278,7 +284,7 @@ public:
             state.orient_z = idle.orient_z; state.orient_w = idle.orient_w;
         }
         had_motion = p.motion;
-        static_cast<void>(session->controllers().send(controllers::SeatNumber::first(), state));
+        static_cast<void>(s->controllers().send(controllers::SeatNumber::first(), state));
     }
 };
 
@@ -508,6 +514,94 @@ CORE_EXPORT Result core_start(const Pair *pair, unsigned height, unsigned fps, u
     } catch (...) { return IO_ERROR; }
 }
 
+CORE_EXPORT Result core_start_wan(const Pair *pair, unsigned height, unsigned fps, unsigned mbps,
+                                  unsigned codec, const CoreCallbacks *cb, void *token) {
+    if (active || !pair || !cb || codec > 2) return IO_ERROR;
+    std::string dir = current_data_dir();
+    if (dir.empty()) return REQUEST_FAILED;
+    try {
+        auto attempt = std::make_unique<Attempt>(*cb, token);
+        if (!attempt->context.open()) return IO_ERROR;
+        if (!attempt->context.core->users().welcome_back() ||
+            !attempt->context.core->consoles().remember_saved())
+            return REQUEST_FAILED;
+        auto account = AccountId::from_bytes(std::as_bytes(std::span(pair->account)));
+        auto id = HardwareId::from_bytes(std::as_bytes(std::span(pair->mac)));
+        if (!id) return REQUEST_FAILED;
+        std::shared_ptr<users::PsUser> player = attempt->context.core->users().find(account);
+        std::shared_ptr<Console> console = attempt->context.core->consoles().find(*id);
+        if (!player || !player->is_signed_in() || !console) return REQUEST_FAILED;
+        auto picture = PictureRequest::create(height, fps, mbps * 1000, static_cast<VideoCodec>(codec));
+        if (!picture) return IO_ERROR;
+        Preferences preferences;
+        preferences.picture = *picture;
+        preferences.sound = SoundRequest::create(2)->with_audio_profiles(false);
+        preferences.output = *OutputRequest::create(1920, false);
+        preferences.reconnect_after_drop = true;
+        auto *a = attempt.get();
+        a->pairing = std::thread([a, player = std::move(player), console = std::move(console), preferences]() mutable {
+            Result failure = REQUEST_FAILED;
+            try {
+                auto started = a->context.core->play().start_over_internet(
+                    std::move(player), std::move(console), preferences, *a, *a, a->cancel.token());
+                if (started) {
+                    std::lock_guard<std::mutex> lock(a->session_lock);
+                    a->session = *started;
+                    return;
+                }
+                switch (started.error().kind()) {
+                    case StartRefusal::Kind::busy: failure = RP_IN_USE; break;
+                    case StartRefusal::Kind::remote_play_disabled: failure = RP_REFUSED; break;
+                    case StartRefusal::Kind::console_unreachable: failure = RP_TIMEOUT; break;
+                    default: failure = REQUEST_FAILED; break;
+                }
+            } catch (...) { failure = IO_ERROR; }
+            a->connecting = false;
+            if (a->cb.event && !a->cancel.token().stop_requested())
+                a->cb.event(failure, 0, a->token);
+        });
+        active = std::move(attempt);
+        return WAIT;
+    } catch (...) { return IO_ERROR; }
+}
+
+CORE_EXPORT bool core_wan_ready(const char *dir, const uint8_t account[8], const uint8_t mac[6]) {
+    if (!account || !mac) return false;
+    std::string target = dir && *dir ? dir : current_data_dir();
+    if (target.empty()) return false;
+    try {
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        auto signed_in = creds.load_saved_users();
+        auto saved = consoles.load_saved_consoles();
+        if (!signed_in || !saved) return false;
+        std::array<std::byte, 8> acc_arr{};
+        std::array<std::byte, HardwareId::size> mac_arr{};
+        std::memcpy(acc_arr.data(), account, 8);
+        std::memcpy(mac_arr.data(), mac, HardwareId::size);
+        auto acc = AccountId::from_bytes(acc_arr);
+        auto id = HardwareId::from_bytes(mac_arr);
+        if (!id) return false;
+        bool has_user = false;
+        for (const auto& u : *signed_in) if (u.account == acc) { has_user = true; break; }
+        if (!has_user) return false;
+        for (const auto& p : saved->pairings)
+            if (p.account == acc && p.console == *id && p.device_uid.has_value()) return true;
+        return false;
+    } catch (...) { return false; }
+}
+
+CORE_EXPORT int core_nat_type(void) {
+    try {
+        Context context;
+        if (!context.open()) return 0;
+        platform::StopSource stop;
+        auto res = context.core->play().nat_type(stop.token());
+        if (!res) return 0;
+        return static_cast<int>(*res);
+    } catch (...) { return 0; }
+}
+
 CORE_EXPORT Result core_rest_start(const Pair *pair, const CoreCallbacks *cb, void *token) {
     if (active || !pair || !cb) return IO_ERROR;
     try {
@@ -534,34 +628,44 @@ CORE_EXPORT Result core_rest_start(const Pair *pair, const CoreCallbacks *cb, vo
 
 CORE_EXPORT void core_input(const VidaaPad *pad) { if (active && pad) try { active->pad(*pad); } catch (...) {} }
 CORE_EXPORT void core_pin(const char *pin) {
-    if (active && active->session && pin) try {
-        if (auto code = AccessCode::parse(pin)) static_cast<void>(active->session->login_pin().submit(std::move(*code)));
+    if (!active || !pin) return;
+    if (auto s = active->session_handle()) try {
+        if (auto code = AccessCode::parse(pin)) static_cast<void>(s->login_pin().submit(std::move(*code)));
     } catch (...) {}
 }
 CORE_EXPORT bool core_request_idr(void) {
-    try { return active && active->session && active->session->request_keyframe(); } catch (...) { return false; }
+    try {
+        if (!active) return false;
+        auto s = active->session_handle();
+        return s && s->request_keyframe();
+    } catch (...) { return false; }
 }
 CORE_EXPORT void core_video_presented(void) {
-    if (active && active->session && !active->headless_rest)
-        static_cast<void>(active->session->video_presented());
+    if (!active || active->headless_rest) return;
+    if (auto s = active->session_handle())
+        static_cast<void>(s->video_presented());
 }
 CORE_EXPORT void core_video_rejected(int cause) {
-    if (active && active->session && !active->headless_rest) try {
-        active->session->video_rejected(active->last_frame_index.load(std::memory_order_relaxed), cause);
+    if (!active || active->headless_rest) return;
+    if (auto s = active->session_handle()) try {
+        s->video_rejected(active->last_frame_index.load(std::memory_order_relaxed), cause);
     } catch (...) {}
 }
 CORE_EXPORT bool core_rest(void) {
     try {
-        if (!active || !active->session) return false;
+        if (!active) return false;
+        auto s = active->session_handle();
+        if (!s) return false;
         active->rest_requested = true;
-        return active->session->leave(Leave::rest_console);
+        return s->leave(Leave::rest_console);
     } catch (...) { return false; }
 }
 CORE_EXPORT bool core_connecting(void) { return active && active->connecting.load(); }
 CORE_EXPORT CoreStats core_stats(void) {
     CoreStats result{};
-    if (active && active->session) try {
-        const auto& journal = active->session->journal();
+    if (!active) return result;
+    if (auto s = active->session_handle()) try {
+        const auto& journal = s->journal();
         auto clamp32 = [](std::uint64_t v) -> uint32_t {
             return v > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(v);
         };
@@ -627,7 +731,7 @@ CORE_EXPORT CoreStats core_stats(void) {
                 }
             }
         }
-        auto stats = active->session->statistics();
+        auto stats = s->statistics();
         result.video_units = stats.link.video_units;
         result.keyframes = stats.video.keyframe_requests;
         result.assembled_video = stats.link.assembled_video;

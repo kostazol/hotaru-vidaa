@@ -59,6 +59,10 @@ static void check_persistent_stores(void) {
     snprintf(path, sizeof path, "%s/core/users.bin", dir);
     assert(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
 
+    CoreCallbacks cb = {.paired = paired};
+    assert(!core_wan_ready(dir, p.account, p.mac));
+    assert(core_start_wan(&p, 720, 60, 10, STREAM_AVC, &cb, &completions) != WAIT);
+
     /* Corrupt file is reported and never overwritten by migration. */
     snprintf(path, sizeof path, "%s/core/consoles.bin", dir);
     int fd = open(path, O_WRONLY | O_TRUNC);

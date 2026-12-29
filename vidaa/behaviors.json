@@ -213,10 +213,10 @@
       "reason": "VIDAA uses its own runtime and a manual store release."
     },
     {
-      "id": "wan", "status": "excluded", "behavior": "PS4, Internet play and saved PSN sessions",
-      "source": ["src/chiaki/session_real.c","src/app.c"], "adapters": [],
-      "tests": [], "tv": "n/a",
-      "reason": "0.2.0 Beta targets one PS5 on the local network; scheduled sequentially after TV acceptance via persistent core stores (Stage 3), multi-console/PS4 (Stage 4) and WAN routing (Stage 5)."
+      "id": "wan", "status": "adapted", "behavior": "PS4, Internet play and saved PSN sessions",
+      "source": ["src/chiaki/session_real.c","src/app.c"],
+      "adapters": ["core_bridge.cpp","core_stores.hpp","remote.c","search.c"],
+      "tests": ["test_core_bridge.c","test_remote.c"], "tv": "pending"
     }
   ],
   "decisions": {

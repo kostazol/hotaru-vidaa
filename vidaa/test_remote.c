@@ -46,6 +46,16 @@ Result core_start(const Pair *p, unsigned h, unsigned fps, unsigned mbps,
     stats = (CoreStats){.available=true,.connecting=true};
     return fail_start ? IO_ERROR : WAIT;
 }
+static unsigned wan_starts;
+Result core_start_wan(const Pair *p, unsigned height, unsigned fps, unsigned mbps,
+                      unsigned codec, const CoreCallbacks *cb, void *token) {
+    ++wan_starts;
+    return core_start(p, height, fps, mbps, codec, cb, token);
+}
+bool core_wan_ready(const char *dir, const uint8_t a[8], const uint8_t m[6]) {
+    (void)dir; (void)a; (void)m; return true;
+}
+int core_nat_type(void) { return 2; }
 Result core_rest_start(const Pair *p, const CoreCallbacks *cb, void *token) {
     assert(p && cb);
     net = *cb; net_token = token;
@@ -404,6 +414,14 @@ int main(void) {
     assert(remote_connect(&p,(VideoQuality){.codec=STREAM_HEVC})==WAIT);
     assert(remote_video_status().codec==STREAM_AVC);
     remote_set_ps4(false);
+    stop_and_drain();
+    /* WAN route delegates to core_start_wan without opening a LAN probe. */
+    assert(remote_wan_ready(&p));
+    remote_set_route(ROUTE_INTERNET);
+    assert(remote_route() == ROUTE_INTERNET);
+    unsigned wan_before = wan_starts;
+    assert(remote_connect(&p,(VideoQuality){0})==WAIT && wan_starts == wan_before + 1);
+    remote_set_route(ROUTE_LAN_ONLY);
     stop_and_drain();
     unsigned rests_before = rests;
     int prior_quit = remote_video_status().quit;

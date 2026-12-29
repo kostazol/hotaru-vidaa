@@ -67,9 +67,18 @@ unsigned search_direct_count(void);
 bool search_matches(const uint8_t mac[6]);
 void search_end(void);
 
+typedef enum {
+    ROUTE_LAN_ONLY = 0,
+    ROUTE_AUTO = 1,
+    ROUTE_INTERNET = 2
+} RouteMode;
+
 bool remote_init(void);
 void remote_storage_dir(const char *dir, const Pair *legacy_pair);
 void remote_set_ps4(bool ps4);
+void remote_set_route(RouteMode mode);
+RouteMode remote_route(void);
+bool remote_wan_ready(const Pair *pair);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
 Result remote_connect(const Pair *pair, VideoQuality quality);

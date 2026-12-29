@@ -65,6 +65,10 @@ bool core_pair_start(const Pair *, uint32_t, const CoreCallbacks *, void *);
 bool core_wake(const Pair *);
 Result core_start(const Pair *, unsigned height, unsigned fps, unsigned mbps,
                   unsigned codec, const CoreCallbacks *, void *);
+Result core_start_wan(const Pair *, unsigned height, unsigned fps, unsigned mbps,
+                      unsigned codec, const CoreCallbacks *, void *);
+bool core_wan_ready(const char *dir, const uint8_t account[8], const uint8_t mac[6]);
+int core_nat_type(void);
 Result core_rest_start(const Pair *, const CoreCallbacks *, void *);
 void core_input(const VidaaPad *);
 void core_pin(const char *);
