@@ -18,8 +18,8 @@ if [[ ${CORE_COMPILE_ONLY:-0} == 1 ]]; then exit 0; fi
 cat > "$work/core-exports.map" <<'EOF'
 {
   global: core_init; core_set_data_dir; core_set_ps4; core_store_info; core_migrate_pair;
-          core_list_consoles; core_save_console; core_remove_console;
-          core_list_users; core_save_home_user;
+          core_list_consoles; core_save_console; core_remove_console; core_update_console_address;
+          core_list_users; core_save_home_user; core_sign_out_all; core_has_psn_session;
           core_psn_qr_start; core_psn_qr_poll; core_psn_qr_cancel;
           core_pair_start; core_wake; core_start; core_start_wan; core_wan_ready;
           core_nat_type; core_rest_start; core_input; core_input_seat;

@@ -13,6 +13,11 @@ struct VidaaMediaQueue {
     feeder_t *video, *audio;
     VidaaVideoConsumer on_video;
     VidaaAudioConsumer on_audio;
+    /* A single video producer stages one tag beyond the maximum number
+     * of queued and executing callbacks. feeder_push publishes it under
+     * the feeder lock. A refused push never reuses a tag held by a worker. */
+    struct { unsigned epoch; uint16_t frame; } tags[VIDEO_SLOTS + 1];
+    unsigned next_tag;
 };
 
 /* An integer status code with zero for success would silently invert the video callback's result. */
@@ -21,7 +26,7 @@ _Static_assert(_Generic(&feeder_push, bool (*)(feeder_t *, int, const void *, si
 
 static void deliver_video(int tag, uint8_t *data, size_t size, uint32_t pushed_ms, void *user) {
     VidaaMediaQueue *queue = user;
-    queue->on_video(data, size, pushed_ms, (unsigned)tag);
+    queue->on_video(data, size, pushed_ms, queue->tags[tag].epoch, queue->tags[tag].frame);
 }
 
 static void deliver_audio(int tag, uint8_t *data, size_t size, uint32_t pushed_ms, void *user) {
@@ -44,8 +49,15 @@ VidaaMediaQueue *hotaru_queue_start(VidaaVideoConsumer video, VidaaAudioConsumer
     return queue;
 }
 
-bool hotaru_queue_video(VidaaMediaQueue *queue, const uint8_t *data, size_t size, unsigned epoch) {
-    return queue && data && size && size <= MAX_VIDEO_BYTES && feeder_push(queue->video, (int)epoch, data, size);
+bool hotaru_queue_video(VidaaMediaQueue *queue, const uint8_t *data, size_t size,
+                        unsigned epoch, uint16_t frame) {
+    if (!queue || !data || !size || size > MAX_VIDEO_BYTES) return false;
+    unsigned tag = queue->next_tag;
+    queue->tags[tag].epoch = epoch;
+    queue->tags[tag].frame = frame;
+    if (!feeder_push(queue->video, (int)tag, data, size)) return false;
+    queue->next_tag = (tag + 1) % (VIDEO_SLOTS + 1);
+    return true;
 }
 
 bool hotaru_queue_audio(VidaaMediaQueue *queue, VidaaAudioType type, const void *data, size_t size) {

@@ -171,6 +171,7 @@ bool display_present(const Model *m) {
     }
     if (g_surface->unlock(g_surface) || !valid || g_surface->flip(g_surface, NULL, 0)) return false;
     if ((!cpu || !g_requested) && g_window->opacity(g_window, 255)) return false;
+    if (cpu) remote_software_presented();
     if (g_events && !g_requested && g_window->request_focus) {
         g_requested = !g_window->request_focus(g_window);
     }

@@ -34,6 +34,8 @@ static bool bad_pitch;
 static int w, h, opacity, releases, raised, flips, unlocked, destroyed;
 static uint32_t data[1080][1936];
 static bool pending;
+static unsigned software_presented;
+void remote_software_presented(void) { ++software_presented; }
 bool software_pending(void) { return pending; }
 bool software_draw(void *argb, int pitch, int width, int height) {
     assert(argb == data && pitch == sizeof data[0] && width == w && height == h);
@@ -361,8 +363,10 @@ int main(void) {
     m.video.software = true;
     int before = flips;
     assert(display_present(&m) && flips == before);
+    assert(!software_presented);
     pending = true;
     assert(display_present(&m) && flips == before+1 && opacity == 255);
+    assert(software_presented == 1);
     assert(!pending && data[h-1][w-1] == 0xff789abc);
     m.stream_menu = true;
     assert(display_present(&m) && flips == before+2 && opacity == 255);
@@ -380,9 +384,11 @@ int main(void) {
     pending = true;
     m.display_blocked = true;
     assert(display_present(&m) && flips == before+5 && opacity == 255 && pending);
+    assert(software_presented == 1);
     m.display_blocked = false;
     m.low_battery = true;
     assert(display_present(&m) && flips == before+6 && opacity == 255 && !pending);
+    assert(software_presented == 2);
     assert(data[1][2] == 0xffcdef00 && data[h-1][w-1] == 0xff789abc);
     m.page = ADDRESS;
     count = 0;

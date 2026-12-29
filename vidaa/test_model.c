@@ -287,6 +287,27 @@ static void discovery_test(void) {
     char upper[] = READY_5 "Host-ID:01AB23CD45EF\r\n", zero[] = READY_5 "host-id:000000000000\n";
     const uint8_t mac[6] = { 1, 0xab, 0x23, 0xcd, 0x45, 0xef };
     char ps4_reply[] = "HTTP/1.1 200 Ok\r\nhost-id:AABBCCDDEEFF\r\nhost-type:PS4\r\ndevice-discovery-protocol-version:00020020\r\n";
+    for (int manual = 0; manual < 2; ++manual) {
+        for (int initial_ps4 = 0; initial_ps4 < 2; ++initial_ps4) {
+            search_set_ps4(initial_ps4);
+            search_set_dual(true);
+            assert(search_begin(manual ? HOST : NULL) && search_poll(ip) == WAIT);
+            expect_search();
+            from_port = 9302;
+            reply(ps4_reply, sizeof ps4_reply);
+            assert(search_poll(ip) == WAIT);
+            from_port = 987;
+            reply(READY_5 HOST_ID, sizeof(READY_5 HOST_ID));
+            assert(search_poll(ip) == WAIT);
+            reply(ps4_reply, sizeof ps4_reply);
+            assert(search_poll(ip) == READY && search_last_ps4() && !strcmp(ip, HOST));
+            from_port = 9302;
+            reply(READY_5 HOST_ID, sizeof(READY_5 HOST_ID));
+            assert(search_poll(ip) == READY && !search_last_ps4());
+            search_end();
+        }
+    }
+    ip[0] = 0;
     search_set_ps4(true);
     assert(classify(ps4_reply) == READY && search_last_ps4());
     search_set_ps4(false);
@@ -379,21 +400,39 @@ static const Pair paired = { .ip = HOST, .account = { 2, 1 }, .registration = { 
 _Static_assert(sizeof(Pair) == 62, "unexpected saved pair layout");
 
 static bool mock_ps4;
+static bool remove_failed, psn_session, sign_out_failed, wan_ready;
+static unsigned wan_starts, asked_seat, canceled_seat, updated_address;
 void remote_set_ps4(bool ps4) { mock_ps4 = ps4; }
 size_t remote_list_consoles(SavedConsoleInfo *out, size_t max) { (void)out; (void)max; return 0; }
 bool remote_save_console(const Pair *pair, bool ps4, const char *name) { (void)pair; (void)ps4; (void)name; return true; }
-bool remote_remove_console(const Pair *pair) { (void)pair; return true; }
+bool remote_remove_console(const Pair *pair) { (void)pair; return !remove_failed; }
+bool remote_update_console_address(const Pair *pair, bool ps4) {
+    assert(!ps4 && vidaa_private(pair->ip));
+    ++updated_address;
+    return true;
+}
+bool remote_sign_out_all(void) {
+    if (sign_out_failed) return false;
+    psn_session = false;
+    return true;
+}
+bool remote_has_psn_session(void) { return psn_session; }
 void remote_set_route(RouteMode mode) { (void)mode; }
-unsigned remote_seat_passcode_needed(bool *rejected) { if (rejected) *rejected = false; return 0; }
+unsigned remote_seat_passcode_needed(bool *rejected) { if (rejected) *rejected = false; return asked_seat; }
 void remote_seat_login(unsigned seat, const char *pin) { (void)seat; (void)pin; }
-void remote_seat_cancel(unsigned seat) { (void)seat; }
+void remote_seat_cancel(unsigned seat) { canceled_seat = seat; asked_seat = 0; }
 bool remote_save_home_user(const uint8_t account[8], const char *name) { (void)account; (void)name; return true; }
 size_t remote_user_count(void) { return 0; }
 bool remote_psn_qr_start(void) { return false; }
 int remote_psn_qr_poll(char url[768], char user_code[16], uint8_t account[8]) { (void)url; (void)user_code; (void)account; return 0; }
 void remote_psn_qr_cancel(void) {}
-Result remote_connect_wan(const Pair *p, VideoQuality q) { (void)p; (void)q; return REQUEST_FAILED; }
-bool remote_wan_ready(const Pair *p) { (void)p; return false; }
+Result remote_connect_wan(const Pair *p, VideoQuality q) {
+    assert(!active && !closing && quality_valid(q) && p && g_socket < 0);
+    ++wan_starts;
+    active = true;
+    return WAIT;
+}
+bool remote_wan_ready(const Pair *p) { (void)p; return wan_ready; }
 bool remote_link(const Pair *p, uint32_t pin) {
     assert(!closing && !active && !strcmp(p->ip, HOST) && !memcmp(p->account, paired.account, 8) && pin == 1234567);
     active = allow_link;
@@ -576,7 +615,7 @@ static void home_status_and_rest_test(Model *m) {
     reply(REST_5 HOST_ID, strlen(REST_5 HOST_ID));
     vidaa_tick(m);
     assert(m->console_state == CONSOLE_STANDBY && vidaa_home_index(m, HOME_REST) < 0);
-    HomeAction actions[9];
+    HomeAction actions[HOME_ACTION_COUNT];
     vidaa_home_actions(m, actions);
     assert(actions[m->focus] == HOME_LANGUAGE);
 
@@ -621,7 +660,7 @@ static void home_status_and_rest_test(Model *m) {
     expect_search();
     reply(READY_5 HOST_ID, strlen(READY_5 HOST_ID));
     vidaa_tick(m);
-    assert(m->console_state == CONSOLE_READY);
+    assert(m->console_state == CONSOLE_READY && m->notice == HINT);
     choose_action(m, HOME_REST);
     vidaa_key(m, VIDAA_RIGHT);
     vidaa_key(m, VIDAA_OK);
@@ -675,6 +714,9 @@ static void home_status_and_rest_test(Model *m) {
     strcpy(m->settings.pair.ip, "192.0.2.10");
     vidaa_tick(m);
     assert(!m->home_probing && m->console_state == CONSOLE_OFFLINE && vidaa_home_index(m, HOME_CHECK) == 1);
+    m->console_state = CONSOLE_READY;
+    vidaa_foreground(m);
+    assert(!m->home_probing && m->console_state == CONSOLE_OFFLINE && vidaa_home_index(m, HOME_REST) < 0);
     memcpy(m->settings.pair.ip, saved_ip, sizeof saved_ip);
 
     /* Returning from settings/diagnostics triggers an immediate status probe even within 15s. */
@@ -795,7 +837,14 @@ static void relocation_test(Model *m) {
     vidaa_tick(m);
     assert(m->page == VERIFYING);
     expected_ip = MOVED;
+    m->console_count = 2;
+    m->consoles[0].pair = m->consoles[1].pair = m->settings.pair;
+    m->consoles[1].pair.account[0]++;
+    unsigned updates = updated_address;
     check_unicast(m, REST_5 HOST_ID);
+    assert(updated_address == updates + 1 && !strcmp(m->consoles[0].pair.ip, MOVED) &&
+           !strcmp(m->consoles[1].pair.ip, MOVED));
+    m->console_count = 0;
     assert(m->page == WAKING && wake_count + connect_count == calls+1 && !active);
     check_saved_pair();
     check_unicast(m, READY_5 HOST_ID);
@@ -849,8 +898,10 @@ static void wake_test(Model *m) {
     verified_action(m, false, REST_5 HOST_ID);
     assert(m->page == WAKING);
     m->started -= 25000;
+    m->console_checked_at -= 25000;
     vidaa_tick(m);
-    assert(m->page == HOME && m->notice == WAKE_TIMEOUT && g_socket == -1);
+    assert(m->page == HOME && m->notice == WAKE_TIMEOUT && g_socket == -1 &&
+           m->console_state == CONSOLE_OFFLINE);
     verified_action(m, false, REST_5 HOST_ID);
     vidaa_key(m, VIDAA_BACK);
     assert(m->page == HOME && g_socket == -1 && connect_count == connects);
@@ -1572,6 +1623,7 @@ static void recovery_test(const char *tmp) {
 }
 
 static void storage_test(const char *tmp) {
+    assert(vidaa_save(&(Profile){.english = true}));
     Profile p = { .paired = true, .pair = paired };
     Profile loaded;
     int dir = open(tmp, O_DIRECTORY | O_RDONLY);
@@ -1627,6 +1679,104 @@ static void storage_test(const char *tmp) {
     assert(pwrite(fd, paired.mac, 6, RECORD_SIZE - 6) == 6 && vidaa_load(&loaded) && loaded.paired);
     assert(pwrite(fd, "192.0.2.1", 10, 6) == 10 && !vidaa_load(&loaded) && !loaded.paired);
     assert(!close(fd) && !unlinkat(dir, FILE_V1, 0) && !close(dir));
+}
+
+static void profile_test(void) {
+    Model m = {.settings = {.paired = true, .pair = paired}};
+    assert(vidaa_save(&m.settings));
+    /* A PS4 DDP reply while adding another console must not change the
+     * currently selected PS5 if the user goes back without pairing. */
+    choose_action(&m, HOME_PAIR_AGAIN);
+    type(&m, HOST);
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == NICKNAME && m.checking);
+    vidaa_tick(&m);
+    expect_search();
+    from_port = 987;
+    const char ps4[] = "HTTP/1.1 200 Ok\nhost-type:PS4\ndevice-discovery-protocol-version:00020020\n" OTHER_ID;
+    reply(ps4, sizeof ps4);
+    vidaa_tick(&m);
+    from_port = 9302;
+    assert(m.target_ps4 && !m.pair_ps4 && !mock_ps4);
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_BACK);
+    assert(m.page == HOME && !m.pair_ps4 && !mock_ps4 && !g_search_ps4 && !g_search_dual);
+
+    remove_failed = true;
+    choose_action(&m, HOME_FORGET);
+    choose(&m, 1);
+    Profile loaded;
+    assert(m.page == HOME && m.notice == CANNOT_SAVE && m.settings.paired);
+    assert(vidaa_load(&loaded) && loaded.paired && !memcmp(&loaded.pair, &paired, sizeof paired));
+    remove_failed = false;
+
+    /* A QR sign-in may have completed just before cancellation, even
+     * without a pairing. It must still be possible to sign out. */
+    for (int paired_profile = 0; paired_profile <= 1; ++paired_profile) {
+        m = (Model){.settings = {.paired = paired_profile, .pair = paired}, .page = SONY_QR, .core_qr = true};
+        psn_session = true;
+        vidaa_key(&m, VIDAA_BACK);
+        vidaa_key(&m, VIDAA_BACK);
+        vidaa_key(&m, VIDAA_BACK);
+        assert(m.page == HOME && m.has_psn && vidaa_home_index(&m, HOME_SIGN_OUT) >= 0);
+        choose_action(&m, HOME_SIGN_OUT);
+        assert(m.page == SIGN_OUT && m.focus == 0);
+        vidaa_key(&m, VIDAA_OK);
+        assert(psn_session && m.page == HOME);
+        sign_out_failed = true;
+        choose_action(&m, HOME_SIGN_OUT);
+        choose(&m, 1);
+        assert(m.page == HOME && m.notice == CANNOT_SAVE && m.has_psn && psn_session);
+        sign_out_failed = false;
+        choose_action(&m, HOME_SIGN_OUT);
+        choose(&m, 1);
+        assert(m.page == HOME && m.notice == SIGNED_OUT && !m.has_psn && !psn_session);
+        assert(vidaa_home_index(&m, HOME_SIGN_OUT) < 0 && m.settings.paired == paired_profile);
+    }
+}
+
+static void wan_and_seat_test(void) {
+    Model m = {.settings = {.paired = true, .pair = paired}, .route = ROUTE_INTERNET};
+    closing = true;
+    choose_action(&m, HOME_PLAY);
+    assert(m.page == RETRYING && !active);
+    closing = false;
+    vidaa_tick(&m);
+    assert(m.page == CONNECTING && active && wan_starts == 1 && g_socket < 0);
+    next_result = LIVE;
+    vidaa_tick(&m);
+    for (int timeout = 0; timeout < 2; ++timeout) {
+        asked_seat = timeout + 1;
+        vidaa_tick(&m);
+        assert(m.page == LOGIN && m.login_seat == asked_seat && vidaa_streaming(&m));
+        if (timeout) {
+            m.started -= 60000;
+            vidaa_tick(&m);
+        } else vidaa_key(&m, VIDAA_BACK);
+        assert(m.page == PLAYING && active && !m.login_seat && !asked_seat && canceled_seat == (unsigned)timeout + 1);
+    }
+    vidaa_key(&m, VIDAA_BACK);
+    m.stream_focus = MENU_RESTART;
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == RETRYING && !active);
+    m.started -= 2000;
+    vidaa_tick(&m);
+    assert(m.page == CONNECTING && active && wan_starts == 2 && g_socket < 0);
+    vidaa_key(&m, VIDAA_BACK);
+    m.route = ROUTE_AUTO;
+    wan_ready = true;
+    verified_action(&m, false, NULL);
+    assert(m.page == RELOCATING);
+    m.started -= 4800;
+    vidaa_tick(&m);
+    assert(m.page == CONNECTING && active && wan_starts == 3 && g_socket < 0);
+    vidaa_key(&m, VIDAA_BACK);
+    m.console_state = CONSOLE_OFFLINE;
+    choose_action(&m, HOME_CHECK);
+    check_unicast(&m, NULL);
+    miss(&m, OFFLINE);
+    assert(wan_starts == 3 && !active);
+    wan_ready = false;
 }
 
 static void volatile_test(void) {
@@ -1787,6 +1937,8 @@ int main(void) {
     closing_test();
     overlay_test(tmp);
     recovery_test(tmp);
+    profile_test();
+    wan_and_seat_test();
     storage_test(tmp);
     char route_path[128];
     snprintf(route_path, sizeof route_path, "%s/hotaru.route", tmp);

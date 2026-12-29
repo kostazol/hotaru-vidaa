@@ -1,4 +1,4 @@
-/* vidaa/pad.h - evdev input for the TV remote and exclusive capture of one controller. */
+/* vidaa/pad.h - evdev input for the TV remote and up to four controllers. */
 #ifndef HOTARU_PAD_H
 #define HOTARU_PAD_H
 

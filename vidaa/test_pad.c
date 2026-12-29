@@ -431,6 +431,64 @@ static void reset_nodes(void) {
     battery[0] = 0;
 }
 
+static void extra_input_test(void) {
+    reset_nodes();
+    connect_node(GAME, false);
+    connect_node(OTHER, true);
+    for (int i = 0; i < NODE_LIMIT; ++i) {
+        if (i != GAME && i != OTHER && i != SENSORS && i != TOUCHPAD) continue;
+        nodes[i].id = (struct input_id){.bustype=BUS_BLUETOOTH,.vendor=0x054c,.product=0x0ce6};
+        strcpy(nodes[i].unique, i == GAME ? "first" : "second");
+        nodes[i].present = true;
+    }
+    nodes[SENSORS].sensor = true;
+    for (unsigned i = 0; i <= ABS_RZ; ++i) SET(nodes[SENSORS].axes, i);
+    SET(nodes[TOUCHPAD].keys, BTN_LEFT);
+    SET(nodes[TOUCHPAD].axes, ABS_MT_POSITION_X);
+    SET(nodes[TOUCHPAD].axes, ABS_MT_POSITION_Y);
+    SET(nodes[TOUCHPAD].axes, ABS_MT_TRACKING_ID);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(pad_slot_count() == 2 && nodes[OTHER].grabbed);
+    ++seconds; /* Sibling nodes have lower event numbers than the gamepad. */
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(nodes[SENSORS].grabbed && nodes[TOUCHPAD].grabbed);
+    assert(!pad_status().motion && !pad_status().touch);
+    assert(pad_slot_status(1).motion && pad_slot_status(1).touch);
+    emit(OTHER, EV_KEY, BTN_EAST, 1);
+    emit(OTHER, EV_ABS, ABS_RX, 245);
+    emit(OTHER, EV_ABS, ABS_RY, 55);
+    emit(OTHER, EV_ABS, ABS_Z, 255);
+    emit(OTHER, EV_ABS, ABS_RZ, 0);
+    emit(SENSORS, EV_ABS, ABS_Y, 8192);
+    emit(SENSORS, EV_ABS, ABS_RX, 90 * 1024);
+    emit(SENSORS, EV_MSC, MSC_TIMESTAMP, 55555);
+    emit(SENSORS, EV_SYN, SYN_REPORT, 0);
+    emit(TOUCHPAD, EV_ABS, ABS_MT_TRACKING_ID, 4);
+    emit(TOUCHPAD, EV_KEY, BTN_LEFT, 1);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    neutral();
+    assert(!state.motion && !state.touch_down);
+    VidaaPad other;
+    assert(pad_slot_poll(1, &other));
+    assert(other.buttons == (CROSS | TOUCH) && other.touch_down);
+    assert(other.l2 == 245 && other.r2 == 55 && other.rx == INT16_MAX && other.ry == INT16_MIN);
+    assert(other.motion && other.motion_ts == 55555 && other.accel_y == 1 &&
+           other.gyro_x > 1.57f && other.gyro_x < 1.58f);
+    emit(SENSORS, EV_SYN, SYN_DROPPED, 0);
+    nodes[TOUCHPAD].present = false;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(pad_slot_poll(1, &other) && !other.motion && !other.touch_down && other.buttons == CROSS);
+    emit(SENSORS, EV_SYN, SYN_REPORT, 0);
+    emit(SENSORS, EV_ABS, ABS_X, 8192);
+    emit(SENSORS, EV_SYN, SYN_REPORT, 0);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(pad_slot_poll(1, &other) && other.motion && other.accel_x == 1);
+    nodes[GAME].present = false;
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
+    assert(nodes[SENSORS].grabbed && pad_slot_status(1).motion);
+    reset_nodes();
+}
+
 static void tap_test(void) {
     reset_nodes();
     attach(GAME, false);
@@ -792,6 +850,7 @@ int main(void) {
     observed_layouts_test();
     reset_nodes();
     raw_test();
+    extra_input_test();
     capture_test();
     dualsense_test();
     reset_nodes();

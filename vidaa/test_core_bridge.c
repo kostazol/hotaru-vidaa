@@ -18,6 +18,20 @@ static void paired(const Pair *pair, void *token) {
     atomic_fetch_add(&completions, 1);
 }
 
+/* Append a HU01 fixture to the local-only test profile. The fake credential
+ * exercises storage and route selection without initiating a PSN request. */
+static void add_saved_sign_in(const char *path, const uint8_t account[8]) {
+    int fd = open(path, O_WRONLY);
+    assert(fd >= 0 && lseek(fd, -4, SEEK_END) > 0);
+    const uint8_t count[] = {1, 0, 0, 0};
+    const uint8_t row[] = {4,0,0,0,'T','e','s','t', 4,0,0,0,'F','a','k','e',
+                           0,0,0,0,0,0,0,0,0,0,0,0,0};
+    assert(write(fd, count, sizeof count) == (ssize_t)sizeof count);
+    assert(write(fd, account, 8) == 8);
+    assert(write(fd, row, sizeof row) == (ssize_t)sizeof row);
+    assert(close(fd) == 0);
+}
+
 static void check_persistent_stores(void) {
     char tmpl[] = "/tmp/hotaru-store-test-XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -56,6 +70,16 @@ static void check_persistent_stores(void) {
     CoreConsoleEntry listed[4] = {0};
     assert(core_list_consoles(dir, listed, 4) == 2);
     assert(!listed[0].ps4 && listed[1].ps4 && !strcmp(listed[1].name, "Bedroom PS4"));
+    assert(!*listed[0].user && !strcmp(listed[1].user, "Player 2"));
+    core_set_data_dir(dir);
+    Pair updated = ps4.pair;
+    strcpy(updated.ip, "10.20.30.42");
+    memset(updated.key, 0, sizeof updated.key);
+    assert(!core_update_console_address(&updated, false));
+    assert(core_update_console_address(&updated, true));
+    assert(core_list_consoles(dir, listed, 4) == 2);
+    assert(!strcmp(listed[1].pair.ip, updated.ip) && !strcmp(listed[1].name, "Bedroom PS4"));
+    assert(!memcmp(listed[1].pair.key, ps4.pair.key, sizeof updated.key));
     assert(core_remove_console(dir, ps4.pair.account, ps4.pair.mac));
     assert(core_list_consoles(dir, listed, 4) == 1 && !listed[0].ps4);
 
@@ -71,6 +95,27 @@ static void check_persistent_stores(void) {
     CoreCallbacks cb = {.paired = paired};
     assert(!core_wan_ready(dir, p.account, p.mac));
     assert(core_start_wan(&p, 720, 60, 10, STREAM_AVC, &cb, &completions) != WAIT);
+    assert(!core_has_psn_session(dir));
+    add_saved_sign_in(path, p.account);
+    assert(core_has_psn_session(NULL) && core_wan_ready(NULL, p.account, p.mac));
+    assert(!core_wan_ready(NULL, acc2, p.mac));
+    assert(core_list_consoles(NULL, listed, 4) == 1 && !strcmp(listed[0].user, "Test"));
+    assert(core_sign_out_all(NULL) && core_sign_out_all(NULL));
+    assert(!core_has_psn_session(NULL) && !core_wan_ready(NULL, p.account, p.mac));
+    assert(core_list_users(NULL, users, 4) == 2);
+    assert(core_list_consoles(NULL, listed, 4) == 1 && !*listed[0].user);
+    assert(!memcmp(listed[0].pair.key, p.key, sizeof p.key));
+
+    /* A rejected pairing must not register the candidate as a local player. */
+    Pair candidate = p;
+    candidate.account[0] = 50;
+    unsigned before = completions;
+    assert(core_pair_start(&candidate, 100000000, &cb, &completions));
+    for (unsigned n = 0; n < 1000 && completions == before; ++n) usleep(1000);
+    assert(completions == before + 1);
+    core_stop();
+    assert(core_list_users(NULL, users, 4) == 2);
+    core_set_data_dir(NULL);
 
     /* Corrupt file is reported and never overwritten by migration. */
     snprintf(path, sizeof path, "%s/core/consoles.bin", dir);
@@ -119,7 +164,7 @@ int main(void) {
     assert(!core_seat_remove(0) && !core_seat_remove(1));
     assert(core_seat_count() == 0);
     core_video_presented();
-    core_video_rejected(-1);
+    core_video_rejected(0xffff, -1);
     assert(!core_stats().available);
     check_persistent_stores();
     puts("PASS: Chiaki-ng Core startup, persistent stores, migration, corruption checks and C ABI");

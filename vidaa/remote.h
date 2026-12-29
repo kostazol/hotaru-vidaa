@@ -92,9 +92,11 @@ VideoStatus remote_video_status(void);
 uint32_t remote_window_number(void);
 Result remote_poll(Pair *target);
 bool remote_display_blocked(void);
+/* UI thread, after a software picture reached the DirectFB front buffer. */
+void remote_software_presented(void);
 void remote_login(const char *pin);
-void remote_pad(const VidaaPad *state);
-void remote_pad_seat(unsigned seat, const VidaaPad *state);
+/* NULL pauses gameplay input on every seat, including before releasing evdev. */
+void remote_pad(const VidaaPad *state, bool touch_off);
 bool remote_rumble(uint8_t *left, uint8_t *right);
 bool remote_seat_rumble(unsigned seat, uint8_t *left, uint8_t *right);
 void remote_set_rumble(bool enabled);
@@ -105,6 +107,9 @@ void remote_seat_login(unsigned seat, const char *pin);
 void remote_seat_cancel(unsigned seat);
 int remote_nat_type(void);
 bool remote_save_home_user(const uint8_t account[8], const char *name);
+bool remote_sign_out_all(void);
+bool remote_has_psn_session(void);
+bool remote_update_console_address(const Pair *pair, bool ps4);
 size_t remote_user_count(void);
 bool remote_psn_qr_start(void);
 int remote_psn_qr_poll(char url[768], char user_code[16], uint8_t account[8]);

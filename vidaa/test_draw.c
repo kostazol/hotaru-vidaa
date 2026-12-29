@@ -56,6 +56,14 @@ static void account_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
         vidaa_draw(m, pixels, w, h);
         check_qr(m->qr_url, pixels, w);
         if (save) dump(phone ? (en ? "phone-en" : "phone-ru") : (en ? "sony-en" : "sony-ru"), pixels, w, h);
+        if (!phone) {
+            m->core_qr = true;
+            strcpy(m->code, "123456");
+            vidaa_draw(m, pixels, w, h);
+            check_qr(m->qr_url, pixels, w);
+            m->core_qr = false;
+            m->code[0] = 0;
+        }
         m->qr_url[0] = 0;
         return;
     }
@@ -219,7 +227,7 @@ int main(int argc, char **argv) {
         for (int en = 0; en < 2; ++en) {
             Model m = {.settings.english = en};
             m.searched = 506;
-            for (Page p = HOME; p <= FORGET; p++) {
+            for (Page p = HOME; p <= SIGN_OUT; p++) {
                 m.page = p;
                 m.focus = 0;
                 strcpy(m.digits, "18446744073709551615");
@@ -229,8 +237,10 @@ int main(int argc, char **argv) {
                     for (int i = 0; i < w*h; i++) assert(!pixels[i]);
                 }
                 if (p == PIN || p == RETRYING) {
+                    m.target_ps4 = p == PIN;
                     m.notice = WAIT_DECODER;
                     vidaa_draw(&m, pixels, w, h);
+                    m.target_ps4 = false;
                     m.notice = HINT;
                 }
                 if (argc > 1 && p == HOME) dump(en ? "home-en" : "home-ru", pixels, w, h);
@@ -262,9 +272,9 @@ int main(int argc, char **argv) {
                                            CONSOLE_STANDBY, CONSOLE_OFFLINE, CONSOLE_WRONG_HOST};
             for (size_t s = 0; s < sizeof states / sizeof states[0]; ++s) {
                 m.console_state = states[s];
-                HomeAction actions[9];
+                HomeAction actions[HOME_ACTION_COUNT];
                 int count = vidaa_home_actions(&m, actions);
-                for (Notice n = HINT; n <= WAIT_DECODER; ++n) {
+                for (Notice n = HINT; n <= SIGNED_OUT; ++n) {
                     m.notice = n;
                     m.focus = (int)n % count;
                     vidaa_draw(&m, pixels, w, h);
@@ -274,6 +284,22 @@ int main(int argc, char **argv) {
             }
             m.console_state = CONSOLE_READY;
             m.notice = HINT;
+            m.has_psn = m.pair_ps4 = true;
+            m.console_count = 64;
+            m.active_console = 63;
+            strcpy(m.consoles[63].user, "WWWWWWWWWWWWWWWW");
+            m.focus = vidaa_home_index(&m, HOME_DIAGNOSTICS);
+            assert(m.focus == 9);
+            vidaa_draw(&m, pixels, w, h);
+            assert(pixels[(596*w/1280)*w + 101*w/1280] == 0xff81f5ce);
+            assert(pixels[(629*w/1280)*w + 101*w/1280] == 0xff1b304a);
+            if (argc > 1) dump(en ? "profiles-en" : "profiles-ru", pixels, w, h);
+            m.page = FORGET;
+            m.focus = 0;
+            vidaa_draw(&m, pixels, w, h);
+            m.page = HOME;
+            m.has_psn = m.pair_ps4 = false;
+            m.console_count = m.active_console = 0;
             m.rest_confirm = true;
             for (int i = 0; i < 2; ++i) {
                 m.focus = i;

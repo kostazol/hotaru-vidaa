@@ -13,7 +13,7 @@ typedef struct {
 typedef struct {
     void (*paired)(const Pair *, void *);
     void (*event)(Result, int, void *);
-    bool (*video)(const uint8_t *, size_t, int32_t, bool, void *);
+    bool (*video)(const uint8_t *, size_t, int32_t, bool, uint16_t frame, void *);
     void (*gap)(void *);
     void (*format)(CoreAudioFormat, void *);
     bool (*audio)(const uint8_t *, size_t, void *);
@@ -57,6 +57,7 @@ typedef struct {
     Pair pair;
     bool ps4;
     char name[32];
+    char user[32];
 } CoreConsoleEntry;
 
 typedef struct {
@@ -89,9 +90,12 @@ CoreStoreInfo core_store_info(const char *dir);
 bool core_migrate_pair(const char *dir, const Pair *pair);
 size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max);
 bool core_save_console(const char *dir, const CoreConsoleEntry *entry);
+bool core_update_console_address(const Pair *pair, bool ps4);
 bool core_remove_console(const char *dir, const uint8_t account[8], const uint8_t mac[6]);
 size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max);
 bool core_save_home_user(const char *dir, const uint8_t account[8], const char *name);
+bool core_sign_out_all(const char *dir);
+bool core_has_psn_session(const char *dir);
 bool core_psn_qr_start(void);
 CoreQrStep core_psn_qr_poll(CoreQrStatus *out);
 void core_psn_qr_cancel(void);
@@ -113,7 +117,7 @@ unsigned core_seat_count(void);
 void core_pin(const char *);
 bool core_request_idr(void);
 void core_video_presented(void);
-void core_video_rejected(int cause);
+void core_video_rejected(uint16_t frame, int cause);
 bool core_rest(void);
 bool core_connecting(void);
 CoreStats core_stats(void);

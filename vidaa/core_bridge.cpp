@@ -22,9 +22,7 @@ using namespace libchiaking::consoles;
 using namespace libchiaking::play;
 using namespace libchiaking::media;
 
-/* The TV's existing private profile is the single durable store. These are
- * ordinary memory stores for one real library instance. No network, session
- * or other protocol provider is simulated. */
+/* Cloud datacenters are not used by console Remote Play. */
 class NoCloudStore final : public DatacenterStore {
 public:
     auto load(catalog::ServiceGeneration) -> Expected<std::vector<DatacenterMeasurement>, Error> override { return std::vector<DatacenterMeasurement>{}; }
@@ -54,13 +52,17 @@ public:
     NoCloudStore datacenters;
     std::optional<ChiakiNg> core;
 
-    explicit Context(std::string dir = current_data_dir()) : data_dir(std::move(dir)) {
-        if (!data_dir.empty()) {
+    explicit Context(std::string dir = current_data_dir(), bool pairing = false) : data_dir(std::move(dir)) {
+        /* add_home_user saves immediately. A candidate account becomes a local
+         * user only after the console has accepted the PIN. */
+        if (pairing || data_dir.empty())
+            credentials = std::make_unique<libchiaking::testing::InMemoryCredentialStore>(platform.threading());
+        else
             credentials = std::make_unique<hotaru_vidaa::stores::FileCredentialStore>(data_dir);
+        if (!data_dir.empty()) {
             consoles = std::make_unique<hotaru_vidaa::stores::FileConsoleStore>(data_dir);
             records = std::make_unique<platform::DefaultStorageProvider>(data_dir + "/core");
         } else {
-            credentials = std::make_unique<libchiaking::testing::InMemoryCredentialStore>(platform.threading());
             consoles = std::make_unique<libchiaking::testing::InMemoryConsoleStore>(platform.threading());
             records = std::make_unique<libchiaking::testing::InMemoryRecordStore>(platform.threading());
         }
@@ -74,6 +76,14 @@ public:
     }
     std::shared_ptr<users::PsUser> player(const Pair& p) {
         auto account = AccountId::from_bytes(std::as_bytes(std::span(p.account)));
+        /* Pairing has a temporary credential store. A later LAN start should
+         * keep the saved display name rather than replacing it with a default. */
+        auto home = credentials->load_home_users();
+        if (home) for (const auto& saved : *home) {
+            if (saved.account != account) continue;
+            auto result = core->users().add_home_user(account, saved.name);
+            return result ? *result : nullptr;
+        }
         auto result = core->users().add_home_user(account, "Local player");
         return result ? *result : nullptr;
     }
@@ -141,7 +151,6 @@ public:
     bool headless_rest{}, socket_present{};
     uint32_t socket_buffer{}, late_reads{}, longest_read_gap_us{};
     std::atomic<uint32_t> audio_lane_mask{0}, speaker_lane_units{0}, speaker_callback_units{0};
-    std::atomic<uint16_t> last_frame_index{0};
     struct SeatSlot {
         std::atomic<bool> reset_motion{false}, tilt{true}, deadband{true};
         controllers::MotionTracker motion;
@@ -165,7 +174,8 @@ public:
         return 256;
     }
 
-    Attempt(const CoreCallbacks& callbacks, void *user) : cb(callbacks), token(user) {}
+    Attempt(const CoreCallbacks& callbacks, void *user, bool registering = false)
+        : context(current_data_dir(), registering), cb(callbacks), token(user) {}
     ~Attempt() override { if (pairing.joinable()) { cancel.request_stop(); pairing.join(); } }
 
     void on_state(SessionState state) override {
@@ -214,13 +224,12 @@ public:
         if (headless_rest) return {VideoVerdict::accepted, 0};
         if (!cb.video) return {VideoVerdict::dropped, 0};
         const auto& frame = unit.frame();
-        last_frame_index.store(frame.frame_index(), std::memory_order_relaxed);
         auto header = unit.profile_header();
         if (!frame.profile_header() && !header.empty() &&
-            !cb.video(reinterpret_cast<const uint8_t *>(header.data()), header.size(), 0, false, token))
+            !cb.video(reinterpret_cast<const uint8_t *>(header.data()), header.size(), 0, false, frame.frame_index(), token))
             return {VideoVerdict::recover, 0};
         auto bytes = frame.bytes();
-        return {cb.video(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), frame.frames_lost(), frame.recovered(), token)
+        return {cb.video(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), frame.frames_lost(), frame.recovered(), frame.frame_index(), token)
             ? VideoVerdict::accepted : VideoVerdict::recover, 0};
     }
     void on_video_gap() override { if (!headless_rest && cb.gap) cb.gap(token); }
@@ -389,6 +398,9 @@ CORE_EXPORT size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, si
         hotaru_vidaa::stores::FileConsoleStore consoles(target);
         auto saved = consoles.load_saved_consoles();
         if (!saved) return 0;
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        auto users = creds.load_saved_users();
+        auto home = creds.load_home_users();
         size_t count = 0;
         for (const auto& p : saved->pairings) {
             if (count >= max) break;
@@ -407,10 +419,43 @@ CORE_EXPORT size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, si
             std::memcpy(entry.pair.registration, p.keys.registration_key().data(), sizeof entry.pair.registration);
             std::memcpy(entry.pair.key, p.keys.remote_play_key().data(), sizeof entry.pair.key);
             std::snprintf(entry.name, sizeof entry.name, "%s", meta->name.text().c_str());
+            if (users) for (const auto& u : *users) {
+                if (u.account != p.account) continue;
+                std::snprintf(entry.user, sizeof entry.user, "%s", u.online_id.c_str());
+                break;
+            }
+            if (!entry.user[0] && home) for (const auto& u : *home) {
+                if (u.account != p.account || u.name == "Local player") continue;
+                std::snprintf(entry.user, sizeof entry.user, "%s", u.name.c_str());
+                break;
+            }
             out[count++] = entry;
         }
         return count;
     } catch (...) { return 0; }
+}
+
+CORE_EXPORT bool core_update_console_address(const Pair *pair, bool ps4) {
+    if (!pair) return false;
+    try {
+        auto dir = current_data_dir();
+        if (dir.empty()) return false;
+        auto id = HardwareId::from_bytes(std::as_bytes(std::span(pair->mac)));
+        const auto gen = ps4 ? Generation::ps4 : Generation::ps5;
+        auto host = Host::create(pair->ip, gen);
+        if (!id || !host) return false;
+        auto account = AccountId::from_bytes(std::as_bytes(std::span(pair->account)));
+        hotaru_vidaa::stores::FileConsoleStore consoles(dir);
+        auto saved = consoles.load_saved_consoles();
+        if (!saved || std::none_of(saved->pairings.begin(), saved->pairings.end(),
+            [&](const SavedPairing& sp) { return sp.account == account && sp.console == *id; })) return false;
+        for (auto& c : saved->consoles) {
+            if (c.hardware_id != *id || c.firmware.generation() != gen) continue;
+            c.last_address = *host;
+            return static_cast<bool>(consoles.save(c));
+        }
+    } catch (...) {}
+    return false;
 }
 
 CORE_EXPORT bool core_save_console(const char *dir, const CoreConsoleEntry *entry) {
@@ -494,6 +539,26 @@ CORE_EXPORT size_t core_list_users(const char *dir, CoreUserEntry *out, size_t m
         }
         return count;
     } catch (...) { return 0; }
+}
+
+CORE_EXPORT bool core_sign_out_all(const char *dir) {
+    try {
+        std::string target = dir && *dir ? dir : current_data_dir();
+        if (target.empty()) return false;
+        core_psn_qr_cancel();
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        return static_cast<bool>(creds.sign_out_all());
+    } catch (...) { return false; }
+}
+
+CORE_EXPORT bool core_has_psn_session(const char *dir) {
+    try {
+        std::string target = dir && *dir ? dir : current_data_dir();
+        if (target.empty()) return false;
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        auto users = creds.load_saved_users();
+        return users && !users->empty();
+    } catch (...) { return false; }
 }
 
 CORE_EXPORT bool core_save_home_user(const char *dir, const uint8_t account[8], const char *name) {
@@ -692,7 +757,7 @@ CORE_EXPORT bool core_migrate_pair(const char *dir, const Pair *pair) {
 CORE_EXPORT bool core_pair_start(const Pair *pair, uint32_t pin, const CoreCallbacks *cb, void *token) {
     if (active || !pair || !cb) return false;
     try {
-        auto attempt = std::make_unique<Attempt>(*cb, token);
+        auto attempt = std::make_unique<Attempt>(*cb, token, true);
         if (!attempt->context.open()) return false;
         auto *a = attempt.get();
         Pair target = *pair;
@@ -837,8 +902,10 @@ CORE_EXPORT bool core_wan_ready(const char *dir, const uint8_t account[8], const
         bool has_user = false;
         for (const auto& u : *signed_in) if (u.account == acc) { has_user = true; break; }
         if (!has_user) return false;
+        /* The first QR sign-in precedes the PIN. PairedPlay::found_on_account
+         * resolves a missing PS5 UID at start and uses the main PS4 for PS4. */
         for (const auto& p : saved->pairings)
-            if (p.account == acc && p.console == *id && p.device_uid.has_value()) return true;
+            if (p.account == acc && p.console == *id) return true;
         return false;
     } catch (...) { return false; }
 }
@@ -943,10 +1010,10 @@ CORE_EXPORT void core_video_presented(void) {
     if (auto s = active->session_handle())
         static_cast<void>(s->video_presented());
 }
-CORE_EXPORT void core_video_rejected(int cause) {
+CORE_EXPORT void core_video_rejected(uint16_t frame, int cause) {
     if (!active || active->headless_rest) return;
     if (auto s = active->session_handle()) try {
-        s->video_rejected(active->last_frame_index.load(std::memory_order_relaxed), cause);
+        s->video_rejected(frame, cause);
     } catch (...) {}
 }
 CORE_EXPORT bool core_rest(void) {

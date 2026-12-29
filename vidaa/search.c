@@ -1,4 +1,4 @@
-/* vidaa/search.c - nonblocking local PS5 discovery. Only send DDP SRCH, never pair or wake. */
+/* Nonblocking local PS4/PS5 discovery. Only send DDP SRCH, never pair or wake. */
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif
@@ -139,7 +139,6 @@ bool search_begin(const char *ip) {
 
 static Result classify(char *data) {
     g_id[0] = 0;
-    g_last_ps4 = false;
     char *save = NULL, *line = strtok_r(data, "\r\n", &save);
     if (!line) return WAIT;
     Result status = !strncmp(line, "HTTP/1.1 200 ", 13) ? READY :
@@ -164,6 +163,7 @@ static Result classify(char *data) {
             else return WAIT;
         }
     }
+    if (status == WAIT) return WAIT;
     if (g_search_dual) {
         if (!ver_ps5 && !ver_ps4) return WAIT;
         if (ver_ps4 && saw_ps5) return WAIT;
@@ -250,17 +250,23 @@ Result search_poll(char out[16]) {
         /* Discard anything queued before the first successful unicast.
          * Bound work per tick and drain the remainder on the next poll. */
         if (pending) continue;
-        if (!n || (size_t)n >= sizeof data || from.sin_port != g_dest.sin_port ||
+        bool ps4_port = from.sin_port == htons(987);
+        bool allowed_port = g_search_dual ? ps4_port || from.sin_port == htons(9302)
+                                          : from.sin_port == g_dest.sin_port;
+        if (!n || (size_t)n >= sizeof data || !allowed_port ||
             (g_dest.sin_addr.s_addr != INADDR_BROADCAST && from.sin_addr.s_addr != g_dest.sin_addr.s_addr) ||
             !inet_ntop(AF_INET, &from.sin_addr, addr, sizeof addr) || !vidaa_private(addr)) continue;
         if (!data[n-1]) --n;
         if (memchr(data, 0, n)) continue;
         data[n] = 0;
+        bool previous_ps4 = g_last_ps4;
         Result r = classify(data);
-        if (r != WAIT) {
+        if (r != WAIT && g_last_ps4 == ps4_port) {
             strcpy(out, addr);
             return r;
         }
+        /* A rejected reply must not change the generation of a retained standby host. */
+        g_last_ps4 = previous_ps4;
     }
     if (pending && !drained) return WAIT;
     return send_searches(vidaa_time()) ? WAIT : IO_ERROR;

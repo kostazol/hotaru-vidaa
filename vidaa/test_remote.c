@@ -25,6 +25,9 @@ CoreStoreInfo core_store_info(const char *dir) { (void)dir; return (CoreStoreInf
 bool core_migrate_pair(const char *dir, const Pair *p) { (void)dir; (void)p; return true; }
 size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max) { (void)dir; (void)out; (void)max; return 0; }
 bool core_save_console(const char *dir, const CoreConsoleEntry *e) { (void)dir; (void)e; return true; }
+bool core_update_console_address(const Pair *p, bool ps4) { (void)p; (void)ps4; return true; }
+bool core_sign_out_all(const char *dir) { (void)dir; return true; }
+bool core_has_psn_session(const char *dir) { (void)dir; return false; }
 bool core_remove_console(const char *dir, const uint8_t a[8], const uint8_t m[6]) { (void)dir; (void)a; (void)m; return true; }
 static unsigned mock_user_count;
 static CoreUserEntry mock_users[4];
@@ -37,7 +40,11 @@ size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max) {
 bool core_save_home_user(const char *dir, const uint8_t a[8], const char *name) {
     (void)dir; (void)a; (void)name; return true;
 }
-void core_seat_pin(unsigned seat, const char *pin) { (void)seat; (void)pin; }
+static unsigned seat_pins;
+void core_seat_pin(unsigned seat, const char *pin) {
+    assert(seat == 1 && !strcmp(pin, "0429"));
+    ++seat_pins;
+}
 bool core_psn_qr_start(void) { return false; }
 CoreQrStep core_psn_qr_poll(CoreQrStatus *out) { if (out) memset(out, 0, sizeof *out); return CORE_QR_IDLE; }
 void core_psn_qr_cancel(void) {}
@@ -79,21 +86,25 @@ Result core_rest_start(const Pair *p, const CoreCallbacks *cb, void *token) {
 }
 void core_input(const VidaaPad *p) { input = *p; }
 static unsigned seat_adds, seat_removes;
+static bool refuse_during_add, busy_during_remove;
+static uint8_t seat_account[VIDAA_MAX_PADS];
 static VidaaPad seat_inputs[VIDAA_MAX_PADS];
 void core_input_seat(unsigned seat, const VidaaPad *p) {
     if (seat == 0) input = *p;
     if (seat < VIDAA_MAX_PADS) seat_inputs[seat] = *p;
 }
 bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account) {
-    (void)dualsense; (void)account;
+    (void)dualsense;
     if (seat == 0 || seat >= VIDAA_MAX_PADS) return false;
     ++seat_adds;
+    seat_account[seat] = account ? account[0] : 0;
+    if (refuse_during_add) net.seat_event(seat, false, 1, net_token);
     return true;
 }
 bool core_seat_remove(unsigned seat) {
     if (seat == 0 || seat >= VIDAA_MAX_PADS) return false;
     ++seat_removes;
-    return true;
+    return !busy_during_remove;
 }
 unsigned core_seat_count(void) { return 1 + (seat_adds > seat_removes ? seat_adds - seat_removes : 0); }
 static bool mock_extra_connected[VIDAA_MAX_PADS];
@@ -107,9 +118,18 @@ bool pad_slot_is_dualsense(unsigned slot) { return slot < VIDAA_MAX_PADS && mock
 void pad_slot_rumble(unsigned slot, uint8_t l, uint8_t r) { (void)slot; (void)l; (void)r; }
 void core_pin(const char *p) { memcpy(last_pin,p,4); last_pin[4] = 0; }
 static unsigned presented_calls, rejected_calls;
+static int video_events[32];
+static unsigned event_count;
 bool core_request_idr(void) { ++requests; ++stats.keyframes; return true; }
-void core_video_presented(void) { ++presented_calls; }
-void core_video_rejected(int cause) { (void)cause; ++rejected_calls; }
+void core_video_presented(void) {
+    if (event_count < 32) video_events[event_count++] = -1;
+    ++presented_calls;
+}
+void core_video_rejected(uint16_t frame, int cause) {
+    assert(cause == -1);
+    if (event_count < 32) video_events[event_count++] = frame;
+    ++rejected_calls;
+}
 bool core_rest(void) { ++rests; return true; }
 bool core_connecting(void) { return stats.connecting; }
 CoreStats core_stats(void) { return stats; }
@@ -152,7 +172,8 @@ int software_decode(const uint8_t *buf, size_t n) {
 bool media_busy(void) { return !allow_media; }
 const char *media_error(void) { return output_error ? "MM_Event 2" : allow_media ? "" : "MM_Open 9"; }
 bool media_open_audio(void) { assert(cpu_open && !opened); return opened = true; }
-unsigned media_shown(void) { return (unsigned)video_frames; }
+static atomic_uint mock_shown;
+unsigned media_shown(void) { return atomic_load(&mock_shown); }
 bool media_open(unsigned w, unsigned h, unsigned fps, bool hevc) {
     assert(hevc == (expected_codec != STREAM_AVC));
     assert(w == (hevc ? 1920u : low_profile ? 640u : 1280u));
@@ -204,7 +225,7 @@ static void send_media(void) {
     memset(data, 0, sizeof data);
     opus_encoder_destroy(encoder);
     uint8_t unit[] = {0,0,0,1,0x65};
-    assert(net.video(unit, sizeof unit, 0, false, net_token));
+    assert(net.video(unit, sizeof unit, 0, false, 1, net_token));
     unit[4] = 0;
     for (int i = 0; i < 500 && (!audio_frames || !video_frames); ++i) usleep(10000);
     assert(audio_frames == 1 && video_frames == 1);
@@ -232,6 +253,25 @@ static void check_pacing(unsigned stall, unsigned delay, unsigned expected_reset
 }
 
 static void check_vidaa_pacer(void) {
+    /* A 60 Hz session may carry 60000/1001 video. Use the same millisecond
+     * quantisation as feeder_push and verify the actual scheduling lead. */
+    for (unsigned automatic = 0; automatic <= 1; ++automatic) {
+        unsigned cap = automatic ? 200 : 120;
+        VidaaPacer smooth = {0}, bunched = {0};
+        for (unsigned i = 0; i < 36000; ++i) {
+            double arrival = (i * 1001u / 60u) + 1.0;
+            double due = vidaa_pacer_schedule(&smooth, arrival, 1000.0/60, cap, automatic);
+            if (i >= 7200) {
+                double floor_ms = automatic ? VIDAA_PACER_FLOOR : 0.85 * cap;
+                assert(due - arrival >= floor_ms - 1.5 && due - arrival <= floor_ms + 1.5);
+            }
+            unsigned phase = i % 1800;
+            unsigned f = phase >= 900 && phase < 906 ? i + 906 - phase : i;
+            double delayed = (f * 1001u / 60u) + 1.0;
+            vidaa_pacer_schedule(&bunched, delayed, 1000.0/60, cap, automatic);
+        }
+        assert(!smooth.restarts && !bunched.restarts);
+    }
     VidaaPacer short_delay = {0}, auto_delay = {0};
     double previous = 0;
     for (unsigned i = 0; i < 1800; ++i) {
@@ -328,7 +368,7 @@ static void connected(Pair *p) {
 static bool send_avc(uint8_t kind) {
     uint8_t bytes[] = {0,0,0,1,kind};
     ++stats.video_units;
-    return net.video(bytes, sizeof bytes, 0, false, net_token);
+    return net.video(bytes, sizeof bytes, 0, false, (uint16_t)stats.video_units, net_token);
 }
 static void check_codec(Pair *p, unsigned codec) {
     expected_codec = codec;
@@ -340,8 +380,8 @@ static void check_codec(Pair *p, unsigned codec) {
     connected(p);
     uint8_t header[] = {0,0,1,0x40,1,0x0c,0,0,0,1,0x42,1,1,codec == STREAM_HDR ? 2 : 1};
     uint8_t picture[1010] = {0,0,0,1,0x26,1,0x80};
-    assert(net.video(header, sizeof header, 0, false, net_token));
-    assert(net.video(picture, sizeof picture, 2, true, net_token));
+    assert(net.video(header, sizeof header, 0, false, 17, net_token));
+    assert(net.video(picture, sizeof picture, 2, true, 17, net_token));
     net.gap(net_token);
     for (unsigned i=0; i<2000 && remote_video_status().samples<2; ++i) usleep(1000);
     assert(remote_video_status().samples == 2 && remote_video_status().lost == 2 && remote_video_status().repaired == 1);
@@ -363,7 +403,7 @@ static void check_cancel_and_media(Pair *p) {
     assert(!strcmp(last_pin,"0429"));
     net.event(LIVE,0,first);
     assert(remote_poll(p)==LIVE);
-    remote_pad(&(VidaaPad){.buttons=1,.rx=53,.l2=16});
+    remote_pad(&(VidaaPad){.buttons=1,.rx=53,.l2=16}, false);
     assert(input.buttons==1 && input.rx==53 && input.l2==16);
     audio_frames=video_frames=0;
     send_media();
@@ -393,6 +433,123 @@ static void check_cancel_and_media(Pair *p) {
     close_window(g_window_start+1000,false);
     assert(remote_video_status().window.frames==1 && remote_video_status().window.packets==129);
     assert(remote_rest() && rests==1);
+    stop_and_drain();
+}
+static void check_extra_seats(Pair *p) {
+    assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
+    connected(p);
+    VidaaPad held = {.buttons=VIDAA_PAD_TOUCH | 1, .touch_down=true, .touch_x=53, .r2=220};
+    mock_extra_connected[1] = true;
+    mock_extra_pad[1] = held;
+    remote_pad(NULL, false);
+    assert(!seat_adds && !remote_seat_needs_account());
+    remote_pad(&held, false);
+    assert(!seat_adds && remote_seat_needs_account());
+    mock_extra_connected[1] = false;
+    remote_pad(&held, false);
+    assert(!remote_seat_needs_account());
+    mock_user_count = 3;
+    memcpy(mock_users[0].account, p->account, 8);
+    mock_users[1].account[0] = 3;
+    mock_users[2].account[0] = 4;
+    mock_extra_connected[1] = true;
+    refuse_during_add = true;
+    remote_pad(&held, false);
+    assert(seat_adds == 1 && !g_extra_seats[0].active && g_extra_seats[0].retry_at);
+    refuse_during_add = false;
+    mock_extra_connected[1] = false;
+    remote_pad(&held, false);
+    mock_extra_connected[1] = mock_extra_connected[2] = true;
+    mock_extra_pad[2] = held;
+    remote_pad(&held, false);
+    assert(seat_adds == 3 && seat_account[1] == 3 && seat_account[2] == 4);
+    net.seat_event(1, false, -1, net_token);
+    net.seat_event(2, true, 0, net_token);
+    bool rejected;
+    assert(remote_seat_passcode_needed(&rejected) == 1 && !rejected);
+    remote_seat_login(1, "0429");
+    assert(seat_pins == 1 && !remote_seat_passcode_needed(NULL));
+    net.seat_event(1, false, -2, net_token);
+    assert(remote_seat_passcode_needed(&rejected) == 1 && rejected);
+    remote_pad(&held, false);
+    assert(!seat_inputs[1].buttons && seat_inputs[2].buttons == held.buttons);
+    busy_during_remove = true;
+    remote_seat_cancel(1);
+    busy_during_remove = false;
+    net.seat_event(1, false, 0, net_token);
+    net.seat_event(1, false, -1, net_token);
+    remote_pad(&held, true);
+    assert(seat_removes == 2 && !remote_seat_passcode_needed(NULL));
+    assert(input.buttons == 1 && !input.touch_down && !input.touch_x && input.r2 == 220);
+    assert(seat_inputs[2].buttons == 1 && !seat_inputs[2].touch_down && !seat_inputs[2].touch_x);
+    remote_pad(NULL, false);
+    assert(!input.buttons && !input.r2 && !seat_inputs[2].buttons && !seat_inputs[2].r2);
+    remote_pad(&held, false);
+    assert(seat_inputs[2].touch_down && seat_inputs[2].r2 == 220);
+    assert(seat_adds == 3 && g_extra_seats[0].cancelled && !g_extra_seats[0].retry_at);
+    mock_extra_connected[1] = false;
+    remote_pad(&held, false);
+    mock_extra_connected[1] = true;
+    remote_pad(&held, false);
+    assert(seat_adds == 4 && seat_account[1] == 3);
+    mock_extra_connected[1] = mock_extra_connected[2] = false;
+    remote_pad(&held, false);
+    assert(seat_removes == 4);
+    mock_user_count = 0;
+    stop_and_drain();
+    /* PS4 joins by controller number and never borrows a saved PSN account. */
+    remote_set_ps4(true);
+    assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
+    connected(p);
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
+        mock_extra_connected[i] = true;
+        mock_extra_pad[i] = (VidaaPad){.r2 = i};
+    }
+    remote_pad(&held, false);
+    assert(seat_adds == 7 && !remote_seat_needs_account());
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
+        assert(!seat_account[i]);
+        net.seat_event(i, true, 0, net_token);
+    }
+    remote_pad(&held, false);
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) assert(seat_inputs[i].r2 == i);
+    remote_pad(NULL, true);
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
+        assert(!seat_inputs[i].r2);
+        mock_extra_connected[i] = false;
+    }
+    stop_and_drain();
+    remote_set_ps4(false);
+}
+
+static void check_feedback_order(Pair *p) {
+    assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
+    connected(p);
+    event_count = 0;
+    stats.video_units = 65533;
+    assert(send_avc(0x65));
+    for (unsigned i=0; i<2000 && !remote_video_status().samples; ++i) usleep(1000);
+    assert(remote_video_status().samples == 1 && remote_poll(p) == WAIT && !event_count);
+    /* A successful MI push is not a displayed picture. Hold frame 65535
+     * in the decoder and let the next two indices arrive before it fails. */
+    output_failures = 2;
+    inside_output = false;
+    block_output = true;
+    assert(send_avc(0x65));
+    while (!inside_output) usleep(1000);
+    assert(send_avc(0x65) && send_avc(0x65));
+    ++mock_shown;
+    block_output = false;
+    for (unsigned i=0; i<2000 && remote_video_status().samples < 2; ++i) usleep(1000);
+    assert(remote_video_status().samples == 2 && remote_video_status().errors == 2);
+    ++mock_shown;
+    assert(send_avc(0x65));
+    for (unsigned i=0; i<2000 && remote_video_status().samples < 3; ++i) usleep(1000);
+    ++mock_shown;
+    assert(remote_poll(p) == WAIT && event_count == 5);
+    assert(video_events[0] == -1 && video_events[1] == 65535 && video_events[2] == 0);
+    assert(video_events[3] == -1 && video_events[4] == -1);
+    assert(remote_poll(p) == WAIT && event_count == 5);
     stop_and_drain();
 }
 static void check_output_recovery(Pair *p) {
@@ -433,6 +590,8 @@ int main(void) {
     assert(remote_connect(&p,(VideoQuality){0})==WAIT && cpu_open);
     connected(&p);
     send_media();
+    assert(remote_poll(&p) == WAIT && !presented_calls);
+    remote_software_presented();
     assert(remote_poll(&p) == WAIT);
     stop_and_drain();
     assert(!opened && !cpu_open && remote_video_status().audio==1);
@@ -442,7 +601,9 @@ int main(void) {
     assert(remote_connect(&p,(VideoQuality){0})==IO_ERROR && !opened && !g_queue);
     fail_start=false;
     check_cancel_and_media(&p);
+    check_extra_seats(&p);
     check_output_recovery(&p);
+    check_feedback_order(&p);
     check_codec(&p,STREAM_HEVC);
     check_codec(&p,STREAM_HDR);
     expected_codec=STREAM_AVC;
@@ -459,6 +620,14 @@ int main(void) {
     stop_and_drain();
     /* WAN route delegates to core_start_wan without opening a LAN probe. */
     assert(remote_wan_ready(&p));
+    remote_set_route(ROUTE_AUTO);
+    assert(remote_connect(&p, (VideoQuality){0}) == WAIT && opened);
+    fail_start = true;
+    net.event(RP_TIMEOUT, 0, net_token);
+    assert(remote_poll(&p) == IO_ERROR && remote_closing());
+    stop_and_drain();
+    assert(!opened && !g_queue && !g_active);
+    fail_start = false;
     remote_set_route(ROUTE_INTERNET);
     assert(remote_route() == ROUTE_INTERNET);
     unsigned wan_before = wan_starts;
@@ -477,13 +646,14 @@ int main(void) {
         last_out = vidaa_pacer_schedule(&ntsc, t, 1000.0 / 60.0, 200, true);
         t += 1000.0 / 59.94;
     }
-    assert(ntsc.restarts == 0 && ntsc.envelope <= 60.0 && last_out - (t - 1000.0 / 59.94) <= 75.0);
+    double lead = last_out - (t - 1000.0 / 59.94);
+    assert(ntsc.restarts == 0 && ntsc.envelope <= 60.0 && lead >= 59.5 && lead <= 61.0);
     stop_and_drain();
     unsigned rests_before = rests;
     int prior_quit = remote_video_status().quit;
     unsigned presented_before = presented_calls, rejected_before = rejected_calls;
     assert(remote_rest_console(&p) == WAIT && !opened && !cpu_open);
-    remote_pad(&(VidaaPad){.buttons=1});
+    remote_pad(&(VidaaPad){.buttons=1}, false);
     net.event(LIVE, 0, net_token);
     assert(remote_poll(&p) == WAIT && rests == rests_before + 1);
     net.event(STANDBY, 7, net_token);

@@ -46,8 +46,9 @@ static void consume(Track *track, const uint8_t *data, size_t size, VidaaAudioTy
     pthread_mutex_unlock(&g_lock);
 }
 
-static void video(const uint8_t *data, size_t size, uint32_t arrival, unsigned epoch) {
-    assert(epoch == (unsigned)data[0] + 1);
+static void video(const uint8_t *data, size_t size, uint32_t arrival, unsigned epoch, uint16_t frame) {
+    assert(epoch == (unsigned)data[0] + 65537);
+    assert(frame == (uint16_t)(65530u + data[0]));
     consume(&g_video, data, size, VIDAA_AUDIO_FRAME, arrival);
 }
 
@@ -61,7 +62,7 @@ static void submit(VidaaMediaQueue *queue, Track *track, unsigned index) {
     g_packet[0] = (uint8_t)index;
     g_packet[size - 1] = is_video ? 0x65 : 0x55;
     atomic_store(&g_time, UINT32_MAX - 2u + index);
-    if (is_video) assert(hotaru_queue_video(queue, g_packet, size, index + 1));
+    if (is_video) assert(hotaru_queue_video(queue, g_packet, size, index + 65537, (uint16_t)(65530u + index)));
     else assert(hotaru_queue_audio(queue, index ? VIDAA_AUDIO_FRAME : VIDAA_AUDIO_HEADER, g_packet, size));
     /* A successful submission must own a copy even if the worker has not read it yet. */
     g_packet[0] = g_packet[size - 1] = 0xff;
@@ -81,11 +82,11 @@ static void check_session(void) {
     g_video = g_audio = (Track){ 0 };
     VidaaMediaQueue *queue = hotaru_queue_start(video, audio);
     assert(queue);
-    assert(!hotaru_queue_video(queue, NULL, 0, 0));
-    assert(!hotaru_queue_video(queue, g_packet, 0, 0));
-    assert(!hotaru_queue_video(queue, NULL, 1, 0));
+    assert(!hotaru_queue_video(queue, NULL, 0, 0, 0));
+    assert(!hotaru_queue_video(queue, g_packet, 0, 0, 0));
+    assert(!hotaru_queue_video(queue, NULL, 1, 0, 0));
     assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_HEADER, NULL, 1));
-    assert(!hotaru_queue_video(queue, g_packet, VIDEO_LIMIT + 1, 0));
+    assert(!hotaru_queue_video(queue, g_packet, VIDEO_LIMIT + 1, 0, 0));
     assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_FRAME, g_packet, AUDIO_LIMIT + 1));
 
     submit(queue, &g_video, 0);
@@ -97,11 +98,11 @@ static void check_session(void) {
 
     /* An executing callback still occupies one slot. Backpressure must never block the producer. */
     for (unsigned i = 1; i < 24; i++) submit(queue, &g_video, i);
-    assert(!hotaru_queue_video(queue, g_packet, 2, 0));
+    assert(!hotaru_queue_video(queue, g_packet, 2, 0, 0));
     for (unsigned i = 1; i < 32; i++) submit(queue, &g_audio, i);
     assert(!hotaru_queue_audio(queue, VIDAA_AUDIO_FRAME, g_packet, 2));
     release_and_wait(&g_audio, 32);
-    assert(!hotaru_queue_video(queue, g_packet, 2, 0));
+    assert(!hotaru_queue_video(queue, g_packet, 2, 0, 0));
     unsigned drops, peak;
     hotaru_queue_stats(queue, &drops, &peak);
     assert(drops == 2 && peak == 24);
@@ -114,8 +115,10 @@ static void check_session(void) {
     submit(queue, &g_audio, 32);
     release_and_wait(&g_audio, 33);
     release_and_wait(&g_video, 25);
+    submit(queue, &g_video, 25);
+    release_and_wait(&g_video, 26);
     hotaru_queue_stop(queue);
-    assert(g_audio.received == 33 && g_video.received == 25);
+    assert(g_audio.received == 33 && g_video.received == 26);
 }
 
 int main(void) {

@@ -1,4 +1,4 @@
-/* vidaa/hotaru.h - LAN-only model. Only the UI thread owns Model. */
+/* Only the UI thread owns Model. */
 #pragma once
 #include "remote.h"
 #include "lanlog.h"
@@ -20,7 +20,7 @@ enum { MENU_RESUME, MENU_DELAY, MENU_QUALITY, MENU_RUMBLE, MENU_TOUCH, MENU_REST
 
 typedef enum { HOME, SCANNING, ADDRESS, ACCOUNT, PIN, LINKING, CONNECTING, PLAYING, LOGIN, VERIFYING,
                NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, DIAGNOSTICS, LOG_ADDRESS, QUALITY,
-               CHANGE_IP, RELOCATING, WAKING, RETRYING, RESTING, FORGET } Page;
+               CHANGE_IP, RELOCATING, WAKING, RETRYING, RESTING, FORGET, SIGN_OUT } Page;
 static inline bool vidaa_ip_field(Page page) {
     return page == ADDRESS || page == LOG_ADDRESS || page == CHANGE_IP;
 }
@@ -42,21 +42,21 @@ typedef enum {
 typedef enum {
     HOME_PLAY, HOME_REST, HOME_CHECK, HOME_SWITCH, HOME_FIND, HOME_MANUAL_IP,
     HOME_LANGUAGE, HOME_FORGET, HOME_PAIR_AGAIN, HOME_CHANGE_IP,
-    HOME_QUALITY, HOME_DIAGNOSTICS
+    HOME_QUALITY, HOME_DIAGNOSTICS, HOME_SIGN_OUT, HOME_ACTION_COUNT
 } HomeAction;
 
 typedef enum { HINT, NO_REPLY, ASLEEP, NETWORK, INVALID, FAILED, LINKED, OFFLINE, NO_VIDEO, NO_STORE,
                NO_DECODER, TRY_PIN, LINK_TEMP, CLEARED, FOUND, CANNOT_SAVE, AWAKE, WRONG_HOST, CHECK_PAIR, WOKE,
                BAD_NAME, NO_NAME, LOOKUP_FAILED, PHONE_FAILED, QR_EXPIRED, PHONE_RECEIVED, SIGNIN_FAILED, BAD_CODE,
                ADDRESS_UPDATED, WAKE_TIMEOUT, BUSY_CONSOLE, REFUSED, INCOMPATIBLE, TIMED_OUT,
-               REST_FAILED, REST_SENT, REST_CONFIRMED, REST_TIMEOUT, SUSPENDED, WAIT_DECODER } Notice;
+               REST_FAILED, REST_SENT, REST_CONFIRMED, REST_TIMEOUT, SUSPENDED, WAIT_DECODER, SIGNED_OUT } Notice;
 
-enum { VIDAA_PSN_CODE_MAX = 1024, VIDAA_MAX_CONSOLES = 8 };
+enum { VIDAA_PSN_CODE_MAX = 1024, VIDAA_MAX_CONSOLES = 64 };
 
 typedef struct {
     Pair pair;
     bool ps4;
-    char name[32];
+    char name[32], user[32];
 } SavedConsoleInfo;
 
 typedef struct {
@@ -91,12 +91,12 @@ typedef struct {
     unsigned retries;
     bool changing_ip, relocated, saw_other, restarting;
     bool home_probing, console_stale, check_only, rest_from_home, rest_sent, rest_saw_ready;
-    bool redraw, quit, checking, storage_error, dirty;
+    bool redraw, quit, checking, storage_error, dirty, address_pending;
     SavedConsoleInfo consoles[VIDAA_MAX_CONSOLES];
     size_t console_count, active_console;
     unsigned pad_count, login_seat;
     size_t user_count;
-    bool pair_ps4, needs_second_account, core_qr;
+    bool pair_ps4, target_ps4, needs_second_account, core_qr, has_psn;
     RouteMode route, draft_route;
 } Model;
 
@@ -109,7 +109,8 @@ static inline bool vidaa_streaming(const Model *m) {
 static inline bool vidaa_needs_restart(const Model *m) {
     VideoQuality a = m->settings.quality, b = m->draft_quality;
     return m->stream_menu && (a.resolution != b.resolution || a.fps != b.fps ||
-           a.bitrate != b.bitrate || a.codec != b.codec || a.stock_buffer != b.stock_buffer);
+           a.bitrate != b.bitrate || a.codec != b.codec || a.stock_buffer != b.stock_buffer ||
+           m->route != m->draft_route);
 }
 
 bool vidaa_account(const char *decimal, uint8_t account[8]);
@@ -126,12 +127,13 @@ bool vidaa_save_route(RouteMode mode);
 size_t remote_list_consoles(SavedConsoleInfo *out, size_t max);
 bool remote_save_console(const Pair *pair, bool ps4, const char *name);
 bool remote_remove_console(const Pair *pair);
-static inline int vidaa_home_actions(const Model *m, HomeAction out[9]) {
+static inline int vidaa_home_actions(const Model *m, HomeAction out[HOME_ACTION_COUNT]) {
     int n = 0;
     if (!m->settings.paired) {
         out[n++] = HOME_FIND;
         out[n++] = HOME_MANUAL_IP;
         out[n++] = HOME_LANGUAGE;
+        if (m->has_psn) out[n++] = HOME_SIGN_OUT;
         out[n++] = HOME_QUALITY;
         out[n++] = HOME_DIAGNOSTICS;
         return n;
@@ -146,13 +148,14 @@ static inline int vidaa_home_actions(const Model *m, HomeAction out[9]) {
     out[n++] = HOME_FORGET;
     out[n++] = HOME_PAIR_AGAIN;
     out[n++] = HOME_CHANGE_IP;
+    if (m->has_psn) out[n++] = HOME_SIGN_OUT;
     out[n++] = HOME_QUALITY;
     out[n++] = HOME_DIAGNOSTICS;
     return n;
 }
 
 static inline int vidaa_home_index(const Model *m, HomeAction action) {
-    HomeAction actions[9];
+    HomeAction actions[HOME_ACTION_COUNT];
     int count = vidaa_home_actions(m, actions);
     for (int i = 0; i < count; ++i)
         if (actions[i] == action) return i;

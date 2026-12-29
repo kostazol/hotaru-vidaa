@@ -15,7 +15,7 @@ typedef struct {
     double next, reserve, min_lead, nominal, max_jitter, adjustment, elapsed, delay;
     unsigned restarts, forced, hold_windows;
     bool started;
-    double envelope;
+    double envelope, window_start;
     unsigned outages;
 } VidaaPacer;
 
@@ -29,7 +29,7 @@ static inline double vidaa_pacer_schedule(VidaaPacer *p, double arrival,
         p->started = true;
         p->reserve = automatic && cap > 150 ? 150 : cap;
         p->next = arrival + p->reserve;
-        p->nominal = arrival;
+        p->window_start = p->nominal = arrival;
         p->min_lead = p->delay = p->reserve;
         p->max_jitter = 0;
         return p->next;
@@ -58,9 +58,10 @@ static inline double vidaa_pacer_schedule(VidaaPacer *p, double arrival,
         /* Hold reserve briefly after a burst restart before shrinking again. */
         if (automatic) p->hold_windows = 3;
         p->adjustment = p->elapsed = p->max_jitter = 0;
-        next = arrival + p->reserve;
-        p->nominal = arrival;
-        p->min_lead = p->reserve;
+        p->next = arrival + p->reserve;
+        p->window_start = p->nominal = arrival;
+        p->delay = p->min_lead = p->reserve;
+        return p->next;
     } else if (next > arrival + cap) {
         /* Bound latency without collapsing a burst into identical timestamps.
          * Preserve a negative adjustment so an above-cap lead can drain back. */
@@ -99,23 +100,25 @@ static inline double vidaa_pacer_schedule(VidaaPacer *p, double arrival,
         double change = margin - p->min_lead;
         double minimum = automatic ? VIDAA_PACER_FLOOR : cap * 0.85;
         if (automatic && p->envelope > minimum) minimum = p->envelope;
-        if (change < 0) {
-            if (automatic && p->hold_windows) {
-                --p->hold_windows;
-                change = 0;
-            } else if (actual <= minimum) {
-                change = 0;
-            } else if (actual + change < minimum) {
-                change = minimum - actual;
-            }
+        if (automatic && p->hold_windows) {
+            --p->hold_windows;
+            if (change < 0) change = 0;
         }
+        /* 60000/1001 fps needs about 20 ms more than 60 fps per window.
+         * Follow the burst-filtered source clock as well as closing the
+         * reserve error. Clamping reserve alone cannot move the deadlines. */
+        double drift = p->nominal - p->window_start - p->elapsed;
+        p->window_start = p->nominal;
+        double limit = p->elapsed * 0.0015;
+        if (drift > limit) drift = limit;
+        if (drift < -limit) drift = -limit;
+        double target = actual + change;
+        if (target < minimum) target = minimum;
+        if (target > cap) target = cap;
         double max_slow = period * 0.02, max_fast = period * 0.005;
-        double adjustment = change * period / p->elapsed;
+        double adjustment = (target - actual + drift) * period / p->elapsed;
         p->adjustment = adjustment < -max_fast ? -max_fast : adjustment > max_slow ? max_slow : adjustment;
-        p->reserve = actual + p->adjustment * p->elapsed / period;
-        if (p->reserve > cap) p->reserve = cap;
-        if (automatic && p->reserve < VIDAA_PACER_FLOOR) p->reserve = VIDAA_PACER_FLOOR;
-        if (!automatic && p->reserve < cap * 0.85) p->reserve = cap * 0.85;
+        p->reserve = target;
         p->elapsed = 0;
     }
     return next;

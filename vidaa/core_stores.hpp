@@ -475,6 +475,14 @@ public:
             [&](const SavedHomeUser& u) { return u.account == account; }), loaded->home.end());
         return save_locked(*loaded);
     }
+    auto sign_out_all() -> Expected<void, Error> {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto loaded = load_locked();
+        if (!loaded) return unexpected(loaded.error());
+        if (loaded->signed_in.empty()) return {};
+        loaded->signed_in.clear();
+        return save_locked(*loaded);
+    }
 
 private:
     struct All {

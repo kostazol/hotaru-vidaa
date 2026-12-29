@@ -44,6 +44,7 @@ static int run(void) {
         remote_set_route(m.route);
         m.console_count = remote_list_consoles(m.consoles, VIDAA_MAX_CONSOLES);
         m.user_count = remote_user_count();
+        m.has_psn = remote_has_psn_session();
         for (size_t i = 0; i < m.console_count; ++i) {
             if (m.settings.paired && !memcmp(m.consoles[i].pair.mac, m.settings.pair.mac, 6) &&
                 !memcmp(m.consoles[i].pair.account, m.settings.pair.account, 8)) {
@@ -68,7 +69,7 @@ static int run(void) {
         unsigned suspend = lifecycle_suspend_generation();
         if (suspend_generation != suspend) {
             suspend_generation = suspend;
-            remote_pad(&(VidaaPad){0});
+            remote_pad(NULL, true);
             pad_close();
             if (m.logging == LOG_ACTIVE) vidaa_diag_mark(CHECKPOINT_SUSPEND);
             diagnostic_record(&m, "sleep");
@@ -97,15 +98,13 @@ static int run(void) {
             display_input(&m, key);
             bool feedback = vidaa_streaming(&m) && playing && !m.stream_menu && !m.quit;
             remote_set_rumble(feedback && !m.settings.rumble_off);
-            for (unsigned s = 0; s < VIDAA_MAX_PADS; ++s)
-                dualsense_play_slot(s, feedback, !m.settings.rumble_off);
+            dualsense_play_slot(0, feedback, !m.settings.rumble_off);
+            /* The session adapter enables output only for confirmed extra players. */
+            if (!feedback) for (unsigned s = 1; s < VIDAA_MAX_PADS; ++s)
+                dualsense_play_slot(s, false, false);
             if (vidaa_streaming(&m)) {
                 bool active = playing && !m.stream_menu && !m.quit;
-                if (m.settings.touch_off) {
-                    pad.touch_down = false;
-                    pad.buttons &= ~VIDAA_PAD_TOUCH;
-                }
-                remote_pad(active ? &pad : &(VidaaPad){0});
+                remote_pad(active ? &pad : NULL, m.settings.touch_off);
                 uint8_t left, right;
                 if (remote_rumble(&left, &right) && active && !m.settings.rumble_off && !m.controller.ds.hd)
                     pad_rumble(left, right);
@@ -124,7 +123,7 @@ static int run(void) {
                 dualsense_play_slot(s, false, false);
                 pad_slot_rumble(s, 0, 0);
             }
-            remote_pad(&(VidaaPad){0});
+            remote_pad(NULL, true);
             pad_close();
             /* A TV volume or picture-settings overlay temporarily owns input.
              * Keep the video plane, network session and opted-in journal live. */
