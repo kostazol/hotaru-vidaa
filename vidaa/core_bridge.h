@@ -59,6 +59,12 @@ typedef struct {
     char name[32];
 } CoreConsoleEntry;
 
+typedef struct {
+    uint8_t account[8];
+    bool signed_in;
+    char name[64];
+} CoreUserEntry;
+
 bool core_init(void);
 void core_set_data_dir(const char *dir);
 void core_set_ps4(bool ps4);
@@ -67,6 +73,8 @@ bool core_migrate_pair(const char *dir, const Pair *pair);
 size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max);
 bool core_save_console(const char *dir, const CoreConsoleEntry *entry);
 bool core_remove_console(const char *dir, const uint8_t account[8], const uint8_t mac[6]);
+size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max);
+bool core_save_home_user(const char *dir, const uint8_t account[8], const char *name);
 bool core_pair_start(const Pair *, uint32_t, const CoreCallbacks *, void *);
 bool core_wake(const Pair *);
 Result core_start(const Pair *, unsigned height, unsigned fps, unsigned mbps,
@@ -80,6 +88,7 @@ void core_input(const VidaaPad *);
 void core_input_seat(unsigned seat, const VidaaPad *);
 bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account);
 bool core_seat_remove(unsigned seat);
+void core_seat_pin(unsigned seat, const char *pin);
 unsigned core_seat_count(void);
 void core_pin(const char *);
 bool core_request_idr(void);

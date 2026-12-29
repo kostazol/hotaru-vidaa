@@ -306,6 +306,40 @@ const char *vidaa_data_dir(void) {
     return active_path ? active_path : VIDAA_DATA_LOCAL;
 }
 
+#define ROUTE_RECORD "hotaru.route"
+
+RouteMode vidaa_load_route(void) {
+    const char *dir = vidaa_data_dir();
+    int d = open_dir(dir, false);
+    if (d < 0) return ROUTE_LAN_ONLY;
+    int fd = openat(d, ROUTE_RECORD, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    close_preserving_errno(d);
+    if (fd < 0) return ROUTE_LAN_ONLY;
+    struct stat s;
+    uint8_t v = 0;
+    bool ok = !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_uid == geteuid() &&
+              (s.st_mode & 0777) == 0600 && s.st_size == 1 && read(fd, &v, 1) == 1 && v <= ROUTE_INTERNET;
+    close_preserving_errno(fd);
+    return ok ? (RouteMode)v : ROUTE_LAN_ONLY;
+}
+
+bool vidaa_save_route(RouteMode mode) {
+    if (mode < ROUTE_LAN_ONLY || mode > ROUTE_INTERNET) return false;
+    int d = private_dir(vidaa_data_dir(), true);
+    if (d < 0) return false;
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, ".route-%ld-%u", (long)getpid(), vidaa_time());
+    int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) { close_preserving_errno(d); return false; }
+    uint8_t v = (uint8_t)mode;
+    bool ok = write(fd, &v, 1) == 1 && !fsync(fd);
+    if (ok) ok = !close(fd); else close_preserving_errno(fd);
+    if (ok) ok = !renameat(d, tmp, d, ROUTE_RECORD);
+    if (!ok) unlinkat(d, tmp, 0); else (void)fsync(d);
+    close_preserving_errno(d);
+    return ok;
+}
+
 /* A bounded, non-identifying breadcrumb for loss of the LAN connection.
  * The owner has to have opted in to diagnostics before the caller writes it. */
 static int checkpoint_file(bool create) {

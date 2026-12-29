@@ -97,6 +97,8 @@ bool remote_rumble(uint8_t *left, uint8_t *right);
 bool remote_seat_rumble(unsigned seat, uint8_t *left, uint8_t *right);
 void remote_set_rumble(bool enabled);
 unsigned remote_seat_count(void);
+bool remote_seat_needs_account(void);
+void remote_seat_login(unsigned seat, const char *pin);
 bool remote_rest(void);
 void remote_set_delay(unsigned ms);
 void remote_stop(void);

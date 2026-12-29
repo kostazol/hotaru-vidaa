@@ -40,6 +40,8 @@ static int run(void) {
         m.notice = NO_STORE;
     } else {
         remote_storage_dir(vidaa_data_dir(), m.settings.paired ? &m.settings.pair : NULL);
+        m.route = m.draft_route = vidaa_load_route();
+        remote_set_route(m.route);
         m.console_count = remote_list_consoles(m.consoles, VIDAA_MAX_CONSOLES);
         for (size_t i = 0; i < m.console_count; ++i) {
             if (m.settings.paired && !memcmp(m.consoles[i].pair.mac, m.settings.pair.mac, 6) &&
@@ -90,6 +92,7 @@ static int run(void) {
             m.controller = pad_status();
             unsigned seats = vidaa_streaming(&m) ? remote_seat_count() : 0;
             m.pad_count = seats > 1 ? seats : pad_slot_count();
+            m.needs_second_account = vidaa_streaming(&m) && remote_seat_needs_account();
             display_input(&m, key);
             bool feedback = vidaa_streaming(&m) && playing && !m.stream_menu && !m.quit;
             remote_set_rumble(feedback && !m.settings.rumble_off);
@@ -127,6 +130,7 @@ static int run(void) {
             m.controller = pad_status();
             unsigned seats = vidaa_streaming(&m) ? remote_seat_count() : 0;
             m.pad_count = seats > 1 ? seats : pad_slot_count();
+            m.needs_second_account = vidaa_streaming(&m) && remote_seat_needs_account();
             pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             display_reset_input();
         }

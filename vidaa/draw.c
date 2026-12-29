@@ -240,7 +240,7 @@ static void quality_screen(const Model *m, bool english) {
     VideoQuality q = m->draft_quality;
     const char *labels[] = {TR("Разрешение", "Resolution"), TR("Частота кадров", "Frame rate"),
                             TR("Битрейт", "Bitrate"), TR("Сглаживание", "Smooth playback"),
-                            TR("Кодек", "Codec"), TR("Сетевой буфер", "Network buffer"),
+                            TR("Кодек", "Codec"), TR("Маршрут", "Route"),
                             TR("Профиль", "Preset")};
     char values[7][48];
     snprintf(values[0], sizeof values[0], "%up", quality_height(q));
@@ -250,7 +250,9 @@ static void quality_screen(const Model *m, bool english) {
     else if (quality_delay(q)) snprintf(values[3], sizeof values[3], TR("%u мс", "%u ms"), quality_delay(q));
     else snprintf(values[3], sizeof values[3], "%s", TR("Выкл.", "Off"));
     snprintf(values[4], sizeof values[4], "%s", quality_codec_name(q.codec));
-    snprintf(values[5], sizeof values[5], "%s", TR("Chiaki Core", "Chiaki Core"));
+    snprintf(values[5], sizeof values[5], "%s",
+             m->draft_route == ROUTE_AUTO ? TR("Авто (LAN -> WAN)", "Auto (LAN -> WAN)") :
+             m->draft_route == ROUTE_INTERNET ? TR("Интернет", "Internet") : TR("Только LAN", "LAN only"));
     if (m->preset) {
         VideoQuality preset = q;
         quality_set_preset(&preset, m->preset);
@@ -265,13 +267,13 @@ static void quality_screen(const Model *m, bool english) {
         int y = 179 + i*54;
         text(90, y+28, 490, LABEL, INK, labels[i], false);
         char choice[80];
-        snprintf(choice, sizeof choice, i == 5 ? "%.47s" : "<   %.47s   >", values[i]);
+        snprintf(choice, sizeof choice, "<   %.47s   >", values[i]);
         button(615, y, 560, 40, m->focus == i, choice);
     }
     button(615, 560, 560, 46, m->focus == 7, restart ?
            TR("Сохранить и переподключиться", "Save and reconnect") : TR("Сохранить", "Save"));
     text(90, 574, 510, BODY, MUTED, m->focus == 5 ?
-         TR("Буфер настраивает новое ядро.", "The new core manages this buffer.") :
+         TR("Для интернета нужен вход PSN (QR).", "Internet mode requires PSN sign-in (QR).") :
          m->focus == 6 ? TR("Профиль применяется при сохранении.", "Save to apply the selected preset.") :
          TR("Сглаживание добавляет задержку.", "Smoothing adds input latency."), false);
     text(90, 602, 510, BODY, q.codec != STREAM_AVC ? AMBER : MUTED,
@@ -505,7 +507,10 @@ static void controller_status(const Model *m, bool english) {
         text(x, 600, 20, BODY, enabled[i] ? BG : MUTED, enabled[i] ? "+" : "-", true);
         text(x+28, 601, 124, BODY, enabled[i] ? INK : MUTED, names[i], false);
     }
-    if (pad->ds.triggers || pad->ds.hd)
+    if (m->needs_second_account)
+        text(96, 627, 476, BODY, AMBER,
+             TR("Для 2+ игроков на PS5 нужен второй аккаунт", "PS5 needs a 2nd account for extra players"), false);
+    else if (pad->ds.triggers || pad->ds.hd)
         text(96, 627, 476, BODY, FOCUS,
              pad->ds.hd ? TR("Курки и HD отдача доступны", "Triggers + HD haptics available") :
                           TR("Адаптивные курки доступны", "Adaptive triggers available"), false);

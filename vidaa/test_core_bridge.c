@@ -44,6 +44,10 @@ static void check_persistent_stores(void) {
     memset(ps4.pair.registration, 'P', sizeof ps4.pair.registration);
     memset(ps4.pair.key, 0x42, sizeof ps4.pair.key);
     assert(core_save_console(dir, &ps4));
+    uint8_t acc2[8] = {9,8,7,6,5,4,3,2};
+    assert(core_save_home_user(dir, acc2, "Player 2"));
+    CoreUserEntry users[4];
+    assert(core_list_users(dir, users, 4) >= 2);
     CoreConsoleEntry listed[4] = {0};
     assert(core_list_consoles(dir, listed, 4) == 2);
     assert(!listed[0].ps4 && listed[1].ps4 && !strcmp(listed[1].name, "Bedroom PS4"));

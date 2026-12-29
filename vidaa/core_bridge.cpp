@@ -214,6 +214,10 @@ public:
         if (auto seat = refusal.seat(); seat && cb.seat_event)
             cb.seat_event(seat->index(), false, static_cast<int>(refusal.kind()) + 1, token);
     }
+    void on_seat_passcode_needed(controllers::SeatNumber seat, bool rejected) override {
+        if (cb.seat_event)
+            cb.seat_event(seat.index(), false, rejected ? -2 : -1, token);
+    }
     void on_seat_left(controllers::SeatNumber seat) override {
         if (cb.seat_event)
             cb.seat_event(seat.index(), false, 0, token);
@@ -401,6 +405,53 @@ CORE_EXPORT bool core_save_console(const char *dir, const CoreConsoleEntry *entr
         if (!name) name = ConsoleName::of(gen);
         return static_cast<bool>(consoles.save(SavedConsole{*id, Firmware::newest(gen), std::move(*name), *host})) &&
                static_cast<bool>(consoles.save(SavedPairing{account, *id, std::move(*keys)}));
+    } catch (...) { return false; }
+}
+
+CORE_EXPORT size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max) {
+    if (!out || !max) return 0;
+    std::string target = dir && *dir ? dir : current_data_dir();
+    if (target.empty()) return 0;
+    try {
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        auto signed_in = creds.load_saved_users();
+        auto home = creds.load_home_users();
+        if (!signed_in || !home) return 0;
+        size_t count = 0;
+        for (const auto& u : *signed_in) {
+            if (count >= max) break;
+            CoreUserEntry e{};
+            std::memcpy(e.account, u.account.bytes().data(), sizeof e.account);
+            e.signed_in = true;
+            std::snprintf(e.name, sizeof e.name, "%s", u.online_id.c_str());
+            out[count++] = e;
+        }
+        for (const auto& u : *home) {
+            if (count >= max) break;
+            bool dup = false;
+            for (size_t i = 0; i < count; ++i)
+                if (!std::memcmp(out[i].account, u.account.bytes().data(), sizeof out[i].account)) { dup = true; break; }
+            if (dup) continue;
+            CoreUserEntry e{};
+            std::memcpy(e.account, u.account.bytes().data(), sizeof e.account);
+            e.signed_in = false;
+            std::snprintf(e.name, sizeof e.name, "%s", u.name.c_str());
+            out[count++] = e;
+        }
+        return count;
+    } catch (...) { return 0; }
+}
+
+CORE_EXPORT bool core_save_home_user(const char *dir, const uint8_t account[8], const char *name) {
+    if (!account) return false;
+    std::string target = dir && *dir ? dir : current_data_dir();
+    if (target.empty()) return false;
+    try {
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        std::array<std::byte, 8> acc_arr{};
+        std::memcpy(acc_arr.data(), account, 8);
+        return static_cast<bool>(creds.save(users::SavedHomeUser{
+            AccountId::from_bytes(acc_arr), name && *name ? name : "Local player"}));
     } catch (...) { return false; }
 }
 
@@ -690,6 +741,16 @@ CORE_EXPORT bool core_seat_remove(unsigned seat) {
     auto s = active->session_handle();
     if (!target || !s) return false;
     try { return static_cast<bool>(s->seats().remove_player(*target)); } catch (...) { return false; }
+}
+CORE_EXPORT void core_seat_pin(unsigned seat, const char *pin) {
+    if (!active || !pin || seat == 0 || seat >= controllers::SeatNumber::count) return;
+    auto target = controllers::SeatNumber::create(seat);
+    auto s = active->session_handle();
+    if (!target || !s) return;
+    try {
+        if (auto code = AccessCode::parse(pin))
+            static_cast<void>(s->seats().enter_passcode(*target, std::move(*code)));
+    } catch (...) {}
 }
 CORE_EXPORT unsigned core_seat_count(void) {
     if (!active) return 0;

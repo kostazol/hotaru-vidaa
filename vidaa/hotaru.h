@@ -95,7 +95,8 @@ typedef struct {
     SavedConsoleInfo consoles[VIDAA_MAX_CONSOLES];
     size_t console_count, active_console;
     unsigned pad_count;
-    bool pair_ps4;
+    bool pair_ps4, needs_second_account;
+    RouteMode route, draft_route;
 } Model;
 
 static inline bool vidaa_streaming(const Model *m) {
@@ -119,6 +120,8 @@ void diagnostic_record(Model *m, const char *event);
 void diagnostic_tick(Model *m);
 void diagnostic_report(Model *m);
 bool vidaa_save(const Profile *profile);
+RouteMode vidaa_load_route(void);
+bool vidaa_save_route(RouteMode mode);
 size_t remote_list_consoles(SavedConsoleInfo *out, size_t max);
 bool remote_save_console(const Pair *pair, bool ps4, const char *name);
 bool remote_remove_console(const Pair *pair);

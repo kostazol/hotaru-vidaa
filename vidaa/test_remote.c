@@ -26,6 +26,18 @@ bool core_migrate_pair(const char *dir, const Pair *p) { (void)dir; (void)p; ret
 size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max) { (void)dir; (void)out; (void)max; return 0; }
 bool core_save_console(const char *dir, const CoreConsoleEntry *e) { (void)dir; (void)e; return true; }
 bool core_remove_console(const char *dir, const uint8_t a[8], const uint8_t m[6]) { (void)dir; (void)a; (void)m; return true; }
+static unsigned mock_user_count;
+static CoreUserEntry mock_users[4];
+size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max) {
+    (void)dir;
+    size_t n = mock_user_count < max ? mock_user_count : max;
+    for (size_t i = 0; i < n; ++i) out[i] = mock_users[i];
+    return n;
+}
+bool core_save_home_user(const char *dir, const uint8_t a[8], const char *name) {
+    (void)dir; (void)a; (void)name; return true;
+}
+void core_seat_pin(unsigned seat, const char *pin) { (void)seat; (void)pin; }
 bool core_pair_start(const Pair *p, uint32_t pin, const CoreCallbacks *cb, void *token) {
     assert(pin == 12345 && p->account[0] == 2 && p->account[1] == 1);
     Pair result = *p;

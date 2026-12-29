@@ -354,6 +354,7 @@ static void text_input(Model *m, VidaaKey key) {
 
 static void open_quality(Model *m) {
     m->draft_quality = m->settings.quality;
+    m->draft_route = m->route;
     m->preset = quality_preset(m->draft_quality);
     page(m, QUALITY, HINT);
 }
@@ -469,10 +470,16 @@ static void restart_stream(Model *m) {
 static void close_quality(Model *m, bool save) {
     bool restart = save && vidaa_needs_restart(m);
     bool delay = m->settings.quality.smoothing != m->draft_quality.smoothing;
+    bool route_changed = save && m->route != m->draft_route;
     bool saved = true;
-    if (save && (!m->stream_menu || restart || delay || m->settings_pending || m->dirty)) {
+    if (save && (!m->stream_menu || restart || delay || route_changed || m->settings_pending || m->dirty)) {
         m->settings.quality = m->draft_quality;
         saved = save_settings(m);
+        if (route_changed) {
+            m->route = m->draft_route;
+            remote_set_route(m->route);
+            (void)vidaa_save_route(m->route);
+        }
     }
     if (restart) restart_stream(m);
     else if (m->stream_menu) {
@@ -500,7 +507,7 @@ static void quality_key(Model *m, VidaaKey key) {
             case 2: q->bitrate = quality_step_bitrate(q->bitrate, step); break;
             case 3: q->smoothing = quality_step_delay(q->smoothing, step); break;
             case 4: q->codec = (q->codec + STREAM_CODEC_COUNT + step) % STREAM_CODEC_COUNT; break;
-            case 5: break;
+            case 5: m->draft_route = (RouteMode)(((int)m->draft_route + 3 + step) % 3); break;
             case 6: {
                 unsigned p = m->preset;
                 quality_set_preset(q, step > 0 ? (p == 3 ? 1 : p+1) : (p <= 1 ? 3 : p-1));

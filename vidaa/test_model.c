@@ -372,6 +372,7 @@ void remote_set_ps4(bool ps4) { mock_ps4 = ps4; }
 size_t remote_list_consoles(SavedConsoleInfo *out, size_t max) { (void)out; (void)max; return 0; }
 bool remote_save_console(const Pair *pair, bool ps4, const char *name) { (void)pair; (void)ps4; (void)name; return true; }
 bool remote_remove_console(const Pair *pair) { (void)pair; return true; }
+void remote_set_route(RouteMode mode) { (void)mode; }
 bool remote_link(const Pair *p, uint32_t pin) {
     assert(!closing && !active && !strcmp(p->ip, HOST) && !memcmp(p->account, paired.account, 8) && pin == 1234567);
     active = allow_link;
@@ -1766,6 +1767,9 @@ int main(void) {
     overlay_test(tmp);
     recovery_test(tmp);
     storage_test(tmp);
+    char route_path[128];
+    snprintf(route_path, sizeof route_path, "%s/hotaru.route", tmp);
+    (void)unlink(route_path);
     assert(!rmdir(tmp) && !unsetenv(STORAGE));
     volatile_test();
     assert(!close(server));
