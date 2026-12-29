@@ -40,6 +40,17 @@ static int run(void) {
         m.notice = NO_STORE;
     } else {
         remote_storage_dir(vidaa_data_dir(), m.settings.paired ? &m.settings.pair : NULL);
+        m.console_count = remote_list_consoles(m.consoles, VIDAA_MAX_CONSOLES);
+        for (size_t i = 0; i < m.console_count; ++i) {
+            if (m.settings.paired && !memcmp(m.consoles[i].pair.mac, m.settings.pair.mac, 6) &&
+                !memcmp(m.consoles[i].pair.account, m.settings.pair.account, 8)) {
+                m.active_console = i;
+                m.pair_ps4 = m.consoles[i].ps4;
+                search_set_ps4(m.pair_ps4);
+                remote_set_ps4(m.pair_ps4);
+                break;
+            }
+        }
     }
     diagnostic_record(&m, m.storage_error ? "store read failed" : "storage");
     static const char *const previous[] = {"", "prior focus lost", "prior foreground", "prior suspend", "prior exit"};
@@ -77,10 +88,13 @@ static int run(void) {
             VidaaKey key = pad_poll(mode, &pad);
             pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             m.controller = pad_status();
-            m.pad_count = pad_slot_count();
+            unsigned seats = vidaa_streaming(&m) ? remote_seat_count() : 0;
+            m.pad_count = seats > 1 ? seats : pad_slot_count();
             display_input(&m, key);
             bool feedback = vidaa_streaming(&m) && playing && !m.stream_menu && !m.quit;
-            dualsense_play(feedback, !m.settings.rumble_off);
+            remote_set_rumble(feedback && !m.settings.rumble_off);
+            for (unsigned s = 0; s < VIDAA_MAX_PADS; ++s)
+                dualsense_play_slot(s, feedback, !m.settings.rumble_off);
             if (vidaa_streaming(&m)) {
                 bool active = playing && !m.stream_menu && !m.quit;
                 if (m.settings.touch_off) {
@@ -92,20 +106,27 @@ static int run(void) {
                 if (remote_rumble(&left, &right) && active && !m.settings.rumble_off && !m.controller.ds.hd)
                     pad_rumble(left, right);
                 if (!active || m.settings.rumble_off || m.controller.ds.hd) pad_rumble(0, 0);
+                if (!active || m.settings.rumble_off)
+                    for (unsigned s = 1; s < VIDAA_MAX_PADS; ++s) pad_slot_rumble(s, 0, 0);
             } else if (playing) {
-                pad_rumble(0, 0);
+                for (unsigned s = 0; s < VIDAA_MAX_PADS; ++s) pad_slot_rumble(s, 0, 0);
             }
         } else if (focus) {
             if (m.logging == LOG_ACTIVE) vidaa_diag_mark(CHECKPOINT_FOCUS);
             diagnostic_record(&m, "focus lost");
             focus = false;
-            dualsense_play(false, false);
+            remote_set_rumble(false);
+            for (unsigned s = 0; s < VIDAA_MAX_PADS; ++s) {
+                dualsense_play_slot(s, false, false);
+                pad_slot_rumble(s, 0, 0);
+            }
             remote_pad(&(VidaaPad){0});
             pad_close();
             /* A TV volume or picture-settings overlay temporarily owns input.
              * Keep the video plane, network session and opted-in journal live. */
             m.controller = pad_status();
-            m.pad_count = pad_slot_count();
+            unsigned seats = vidaa_streaming(&m) ? remote_seat_count() : 0;
+            m.pad_count = seats > 1 ? seats : pad_slot_count();
             pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             display_reset_input();
         }

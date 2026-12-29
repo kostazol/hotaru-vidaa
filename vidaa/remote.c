@@ -1,5 +1,6 @@
 /* VIDAA media and session adapter for libchiaking 2.0. */
 #include "remote.h"
+#include "hotaru.h"
 #include "runtime.h"
 #include "media.h"
 #include "software.h"
@@ -283,12 +284,19 @@ static struct {
     bool active, joined;
     uint8_t left, right;
 } g_extra_seats[VIDAA_MAX_PADS - 1];
+static bool g_rumble_enabled = true;
+void remote_set_rumble(bool enabled) { g_rumble_enabled = enabled; }
 static void seat_event(unsigned seat, bool joined, int refusal, void *token) {
     (void)refusal;
     if (token != attempt_token() || seat == 0 || seat >= VIDAA_MAX_PADS) return;
     pthread_mutex_lock(&g_lock);
     g_extra_seats[seat - 1].joined = joined;
+    if (!joined) {
+        g_extra_seats[seat - 1].active = false;
+        g_extra_seats[seat - 1].left = g_extra_seats[seat - 1].right = 0;
+    }
     pthread_mutex_unlock(&g_lock);
+    if (!joined) dualsense_play_slot(seat, false, false);
 }
 static void seat_rumble(unsigned seat, uint8_t left, uint8_t right, void *token) {
     if (token != attempt_token() || atomic_load(&g_stopping)) return;
@@ -657,7 +665,7 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
         strcpy(g_close.snapshot.failure, "Decoder closing");
         return OUTPUT_BUSY;
     }
-    if (g_registering || g_active || !vidaa_private(p->ip) || !quality_valid(quality)) return IO_ERROR;
+    if (g_registering || g_active || (g_route != ROUTE_INTERNET && !vidaa_private(p->ip)) || !quality_valid(quality)) return IO_ERROR;
     if (memcmp(&quality, &g_requested_quality, sizeof quality)) g_retry_software = false;
     g_requested_quality = quality;
     /* PS4 Remote Play only supports H.264. Clamp before opening the decoder. */
@@ -805,7 +813,7 @@ static void sync_extra_seats(void) {
         if (connected && !active) {
             if (core_seat_add(seat, pad_slot_is_dualsense(seat), NULL)) {
                 g_extra_seats[seat - 1].active = true;
-                dualsense_play_slot(seat, true, true);
+                dualsense_play_slot(seat, true, g_rumble_enabled);
             }
         } else if (!connected && active) {
             core_seat_remove(seat);
@@ -817,8 +825,10 @@ static void sync_extra_seats(void) {
         }
         if (connected && g_extra_seats[seat - 1].active) {
             core_input_seat(seat, &extra_pad);
+            dualsense_play_slot(seat, true, g_rumble_enabled);
             uint8_t l = 0, r = 0;
-            if (remote_seat_rumble(seat, &l, &r)) pad_slot_rumble(seat, l, r);
+            if (g_rumble_enabled && remote_seat_rumble(seat, &l, &r)) pad_slot_rumble(seat, l, r);
+            else pad_slot_rumble(seat, 0, 0);
         }
     }
 }
@@ -844,6 +854,27 @@ bool remote_seat_rumble(unsigned seat, uint8_t *left, uint8_t *right) {
 unsigned remote_seat_count(void) {
     if (!g_active || g_headless_rest) return 0;
     return core_seat_count();
+}
+size_t remote_list_consoles(SavedConsoleInfo *out, size_t max) {
+    if (!out || !max) return 0;
+    CoreConsoleEntry entries[VIDAA_MAX_CONSOLES];
+    size_t limit = max < VIDAA_MAX_CONSOLES ? max : VIDAA_MAX_CONSOLES;
+    size_t n = core_list_consoles(NULL, entries, limit);
+    for (size_t i = 0; i < n; ++i) {
+        out[i].pair = entries[i].pair;
+        out[i].ps4 = entries[i].ps4;
+        snprintf(out[i].name, sizeof out[i].name, "%s", entries[i].name);
+    }
+    return n;
+}
+bool remote_save_console(const Pair *pair, bool ps4, const char *name) {
+    if (!pair) return false;
+    CoreConsoleEntry entry = {.pair = *pair, .ps4 = ps4};
+    if (name && *name) snprintf(entry.name, sizeof entry.name, "%s", name);
+    return core_save_console(NULL, &entry);
+}
+bool remote_remove_console(const Pair *pair) {
+    return pair && core_remove_console(NULL, pair->account, pair->mac);
 }
 
 bool remote_rest(void) { return g_active && g_live && core_rest(); }

@@ -298,6 +298,10 @@ const char *vidaa_data_dir(void) {
     if (!active_path) {
         const char *paths[] = {VIDAA_DATA_EXTERNAL, VIDAA_DATA_LOCAL};
         (void)find_existing(paths);
+        if (!active_path) {
+            int d = open_dir(VIDAA_DATA_EXTERNAL, false);
+            if (d >= 0) { close(d); return VIDAA_DATA_EXTERNAL; }
+        }
     }
     return active_path ? active_path : VIDAA_DATA_LOCAL;
 }

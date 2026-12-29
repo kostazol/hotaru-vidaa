@@ -615,16 +615,31 @@ void vidaa_key(Model *m, VidaaKey key) {
             if (key >= VIDAA_UP && key <= VIDAA_RIGHT) m->focus ^= 1;
         } else if (!m->focus) finish(m, HINT);
         else {
+            Pair previous = m->settings.pair;
             Profile empty = m->settings;
             empty.paired = false;
             memset(&empty.pair, 0, sizeof empty.pair);
             bool removed = save_profile(m, &empty);
             if (removed) {
-                m->settings = empty;
+                (void)remote_remove_console(&previous);
+                m->console_count = remote_list_consoles(m->consoles, VIDAA_MAX_CONSOLES);
+                if (m->console_count > 0) {
+                    m->active_console = 0;
+                    m->settings.pair = m->consoles[0].pair;
+                    m->settings.paired = true;
+                    m->pair_ps4 = m->consoles[0].ps4;
+                    search_set_ps4(m->pair_ps4);
+                    remote_set_ps4(m->pair_ps4);
+                    (void)save_profile(m, &m->settings);
+                    m->console_stale = true;
+                } else {
+                    m->settings = empty;
+                    m->active_console = 0;
+                    m->console_stale = false;
+                }
                 m->video = (VideoStatus){0};
                 m->console_state = CONSOLE_UNKNOWN;
                 m->console_checked_at = 0;
-                m->console_stale = false;
             }
             page(m, HOME, removed ? CLEARED : CANNOT_SAVE);
         }
@@ -1005,6 +1020,15 @@ void vidaa_tick(Model *m) {
             m->settings.paired = true;
             memset(&m->target, 0, sizeof m->target);
             save_profile(m, &m->settings);
+            (void)remote_save_console(&m->settings.pair, m->pair_ps4, NULL);
+            m->console_count = remote_list_consoles(m->consoles, VIDAA_MAX_CONSOLES);
+            for (size_t i = 0; i < m->console_count; ++i) {
+                if (!memcmp(m->consoles[i].pair.mac, m->settings.pair.mac, 6) &&
+                    !memcmp(m->consoles[i].pair.account, m->settings.pair.account, 8)) {
+                    m->active_console = i;
+                    break;
+                }
+            }
             m->video = (VideoStatus){0};
             m->console_state = CONSOLE_READY;
             m->console_checked_at = now;

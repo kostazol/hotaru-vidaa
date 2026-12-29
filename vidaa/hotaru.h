@@ -119,6 +119,9 @@ void diagnostic_record(Model *m, const char *event);
 void diagnostic_tick(Model *m);
 void diagnostic_report(Model *m);
 bool vidaa_save(const Profile *profile);
+size_t remote_list_consoles(SavedConsoleInfo *out, size_t max);
+bool remote_save_console(const Pair *pair, bool ps4, const char *name);
+bool remote_remove_console(const Pair *pair);
 static inline int vidaa_home_actions(const Model *m, HomeAction out[9]) {
     int n = 0;
     if (!m->settings.paired) {

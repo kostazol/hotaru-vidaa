@@ -449,6 +449,10 @@ int main(void) {
     unsigned wan_before = wan_starts;
     assert(remote_connect(&p,(VideoQuality){0})==WAIT && wan_starts == wan_before + 1);
     remote_set_route(ROUTE_LAN_ONLY);
+    remote_set_rumble(false);
+    assert(!g_rumble_enabled);
+    remote_set_rumble(true);
+    assert(g_rumble_enabled);
     stop_and_drain();
     unsigned rests_before = rests;
     int prior_quit = remote_video_status().quit;

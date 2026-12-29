@@ -95,6 +95,7 @@ void remote_pad(const VidaaPad *state);
 void remote_pad_seat(unsigned seat, const VidaaPad *state);
 bool remote_rumble(uint8_t *left, uint8_t *right);
 bool remote_seat_rumble(unsigned seat, uint8_t *left, uint8_t *right);
+void remote_set_rumble(bool enabled);
 unsigned remote_seat_count(void);
 bool remote_rest(void);
 void remote_set_delay(unsigned ms);

@@ -369,6 +369,9 @@ _Static_assert(sizeof(Pair) == 62, "unexpected saved pair layout");
 
 static bool mock_ps4;
 void remote_set_ps4(bool ps4) { mock_ps4 = ps4; }
+size_t remote_list_consoles(SavedConsoleInfo *out, size_t max) { (void)out; (void)max; return 0; }
+bool remote_save_console(const Pair *pair, bool ps4, const char *name) { (void)pair; (void)ps4; (void)name; return true; }
+bool remote_remove_console(const Pair *pair) { (void)pair; return true; }
 bool remote_link(const Pair *p, uint32_t pin) {
     assert(!closing && !active && !strcmp(p->ip, HOST) && !memcmp(p->account, paired.account, 8) && pin == 1234567);
     active = allow_link;
