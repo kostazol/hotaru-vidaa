@@ -162,6 +162,11 @@ static void close_window(uint32_t now, bool initial) {
 static const CoreCallbacks callbacks;
 
 bool remote_init(void) { return core_init(); }
+void remote_storage_dir(const char *dir, const Pair *legacy_pair) {
+    core_set_data_dir(dir);
+    if (dir && *dir && legacy_pair && vidaa_private(legacy_pair->ip))
+        (void)core_migrate_pair(dir, legacy_pair);
+}
 
 static void registered(const Pair *paired, void *token) {
     if (token != attempt_token()) return;

@@ -102,6 +102,7 @@ static inline bool vidaa_needs_restart(const Model *m) {
 
 bool vidaa_account(const char *decimal, uint8_t account[8]);
 bool vidaa_load(Profile *profile);
+const char *vidaa_data_dir(void);
 int vidaa_storage_error(void);
 void diagnostic_event(Model *m, Page next, Notice note);
 void diagnostic_record(Model *m, const char *event);

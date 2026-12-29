@@ -42,7 +42,15 @@ typedef struct {
     uint32_t audio_lane_mask, speaker_lane_units;
 } CoreStats;
 
+typedef struct {
+    bool available, corrupt;
+    uint32_t users, consoles, pairings;
+} CoreStoreInfo;
+
 bool core_init(void);
+void core_set_data_dir(const char *dir);
+CoreStoreInfo core_store_info(const char *dir);
+bool core_migrate_pair(const char *dir, const Pair *pair);
 bool core_pair_start(const Pair *, uint32_t, const CoreCallbacks *, void *);
 bool core_wake(const Pair *);
 Result core_start(const Pair *, unsigned height, unsigned fps, unsigned mbps,

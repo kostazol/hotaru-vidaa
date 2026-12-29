@@ -1,6 +1,8 @@
 #include "core_bridge.h"
+#include "core_stores.hpp"
 #include <libchiaking/chiaki_ng.hpp>
 #include <libchiaking/platform/default.hpp>
+#include <libchiaking/platform/storage/default.hpp>
 #include <libchiaking/testing/in_memory_console_store.hpp>
 #include <libchiaking/testing/in_memory_credential_store.hpp>
 #include <libchiaking/testing/in_memory_record_store.hpp>
@@ -9,6 +11,8 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <thread>
 
 #define CORE_EXPORT extern "C" __attribute__((visibility("default")))
@@ -27,17 +31,38 @@ public:
     auto save(catalog::ServiceGeneration, std::span<const DatacenterMeasurement>) -> Expected<void, Error> override { return {}; }
 };
 
+std::mutex data_dir_lock;
+std::string configured_data_dir;
+
+std::string current_data_dir() {
+    std::lock_guard<std::mutex> lock(data_dir_lock);
+    return configured_data_dir;
+}
+
 class Context {
 public:
     platform::DefaultPlatform platform;
-    libchiaking::testing::InMemoryCredentialStore credentials{platform.threading()};
-    libchiaking::testing::InMemoryConsoleStore consoles{platform.threading()};
-    libchiaking::testing::InMemoryRecordStore records{platform.threading()};
+    std::string data_dir;
+    std::unique_ptr<users::CredentialStore> credentials;
+    std::unique_ptr<consoles::ConsoleStore> consoles;
+    std::unique_ptr<platform::RecordStore> records;
     NoCloudStore datacenters;
     std::optional<ChiakiNg> core;
 
+    explicit Context(std::string dir = current_data_dir()) : data_dir(std::move(dir)) {
+        if (!data_dir.empty()) {
+            credentials = std::make_unique<hotaru_vidaa::stores::FileCredentialStore>(data_dir);
+            consoles = std::make_unique<hotaru_vidaa::stores::FileConsoleStore>(data_dir);
+            records = std::make_unique<platform::DefaultStorageProvider>(data_dir + "/core");
+        } else {
+            credentials = std::make_unique<libchiaking::testing::InMemoryCredentialStore>(platform.threading());
+            consoles = std::make_unique<libchiaking::testing::InMemoryConsoleStore>(platform.threading());
+            records = std::make_unique<libchiaking::testing::InMemoryRecordStore>(platform.threading());
+        }
+    }
+
     bool open() {
-        auto bound = ChiakiNg::open(platform.factory(), {credentials, consoles, datacenters, nullptr, records});
+        auto bound = ChiakiNg::open(platform.factory(), {*credentials, *consoles, datacenters, nullptr, *records});
         if (!bound) return false;
         core.emplace(std::move(*bound));
         return true;
@@ -55,8 +80,8 @@ public:
         auto keys = PairingKeys::create(std::as_bytes(std::span(p.registration)), std::as_bytes(std::span(p.key)), 0);
         if (!id || !host || !keys) return {};
         auto account = AccountId::from_bytes(std::as_bytes(std::span(p.account)));
-        if (!consoles.save(SavedConsole{*id, Firmware::newest(Generation::ps5), ConsoleName::of(Generation::ps5), *host}) ||
-            !consoles.save(SavedPairing{account, *id, std::move(*keys)})) return {};
+        if (!consoles->save(SavedConsole{*id, Firmware::newest(Generation::ps5), ConsoleName::of(Generation::ps5), *host}) ||
+            !consoles->save(SavedPairing{account, *id, std::move(*keys)})) return {};
         if (!core->consoles().remember_saved()) return {};
         return core->consoles().find(*id);
     }
@@ -260,6 +285,68 @@ CORE_EXPORT bool core_init(void) {
     try { Context context; return context.open(); } catch (...) { return false; }
 }
 
+CORE_EXPORT void core_set_data_dir(const char *dir) {
+    try {
+        std::lock_guard<std::mutex> lock(data_dir_lock);
+        configured_data_dir = dir && *dir ? dir : "";
+    } catch (...) {}
+}
+
+CORE_EXPORT CoreStoreInfo core_store_info(const char *dir) {
+    CoreStoreInfo info{};
+    std::string target = dir && *dir ? dir : current_data_dir();
+    if (target.empty()) return info;
+    try {
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        auto signed_in = creds.load_saved_users();
+        auto home = creds.load_home_users();
+        auto saved_consoles = consoles.load_saved_consoles();
+        if (!signed_in || !home || !saved_consoles) {
+            info.corrupt = true;
+            return info;
+        }
+        info.available = true;
+        info.users = static_cast<uint32_t>(signed_in->size() + home->size());
+        info.consoles = static_cast<uint32_t>(saved_consoles->consoles.size());
+        info.pairings = static_cast<uint32_t>(saved_consoles->pairings.size());
+    } catch (...) {
+        info.corrupt = true;
+    }
+    return info;
+}
+
+CORE_EXPORT bool core_migrate_pair(const char *dir, const Pair *pair) {
+    if (!pair) return false;
+    std::string target = dir && *dir ? dir : current_data_dir();
+    if (target.empty()) return false;
+    try {
+        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        auto home = creds.load_home_users();
+        auto saved = consoles.load_saved_consoles();
+        if (!home || !saved) return false;
+        auto id = HardwareId::from_bytes(std::as_bytes(std::span(pair->mac)));
+        auto host = Host::create(pair->ip, Generation::ps5);
+        auto keys = PairingKeys::create(std::as_bytes(std::span(pair->registration)),
+                                        std::as_bytes(std::span(pair->key)), 0);
+        if (!id || !host || !keys) return false;
+        auto account = AccountId::from_bytes(std::as_bytes(std::span(pair->account)));
+        bool has_user = false;
+        for (const auto& u : *home) if (u.account == account) { has_user = true; break; }
+        if (!has_user && !creds.save(users::SavedHomeUser{account, "Local player"})) return false;
+        bool has_console = false;
+        for (const auto& c : saved->consoles) if (c.hardware_id == *id) { has_console = true; break; }
+        if (!has_console && !consoles.save(SavedConsole{*id, Firmware::newest(Generation::ps5),
+                                                        ConsoleName::of(Generation::ps5), *host})) return false;
+        bool has_pairing = false;
+        for (const auto& p : saved->pairings)
+            if (p.account == account && p.console == *id) { has_pairing = true; break; }
+        if (!has_pairing && !consoles.save(SavedPairing{account, *id, std::move(*keys)})) return false;
+        return true;
+    } catch (...) { return false; }
+}
+
 CORE_EXPORT bool core_pair_start(const Pair *pair, uint32_t pin, const CoreCallbacks *cb, void *token) {
     if (active || !pair || !cb) return false;
     try {
@@ -277,12 +364,18 @@ CORE_EXPORT bool core_pair_start(const Pair *pair, uint32_t pin, const CoreCallb
                     auto result = a->context.core->consoles().pair_at_home(*player, *host, Generation::ps5, std::move(*code), a->cancel.token());
                     if (result) {
                         auto id = (*result)->hardware_id();
-                        auto saved = a->context.consoles.pairing(AccountId::from_bytes(std::as_bytes(std::span(target.account))), id);
-                        if (saved) {
-                            std::memcpy(target.mac, id.bytes().data(), sizeof target.mac);
-                            std::memcpy(target.registration, saved->keys.registration_key().data(), sizeof target.registration);
-                            std::memcpy(target.key, saved->keys.remote_play_key().data(), sizeof target.key);
-                            ok = true;
+                        auto acc = AccountId::from_bytes(std::as_bytes(std::span(target.account)));
+                        auto loaded = a->context.consoles->load_saved_consoles();
+                        if (loaded) {
+                            for (const auto& sp : loaded->pairings) {
+                                if (sp.account == acc && sp.console == id) {
+                                    std::memcpy(target.mac, id.bytes().data(), sizeof target.mac);
+                                    std::memcpy(target.registration, sp.keys.registration_key().data(), sizeof target.registration);
+                                    std::memcpy(target.key, sp.keys.remote_play_key().data(), sizeof target.key);
+                                    ok = true;
+                                    break;
+                                }
+                            }
                         }
                     }
                 }

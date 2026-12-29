@@ -17,7 +17,8 @@ if [[ ${CORE_COMPILE_ONLY:-0} == 1 ]]; then exit 0; fi
 [[ $(cat "$work/core-build-dir") == "$build" ]] || { echo 'Build the pinned core first' >&2; exit 1; }
 cat > "$work/core-exports.map" <<'EOF'
 {
-  global: core_init; core_pair_start; core_wake; core_start; core_rest_start; core_input;
+  global: core_init; core_set_data_dir; core_store_info; core_migrate_pair;
+          core_pair_start; core_wake; core_start; core_rest_start; core_input;
           core_pin; core_request_idr; core_video_presented; core_video_rejected; core_rest;
           core_connecting; core_stats; core_stop;
   local: *;

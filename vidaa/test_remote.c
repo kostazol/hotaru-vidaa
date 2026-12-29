@@ -19,6 +19,9 @@ static unsigned expected_codec = STREAM_AVC;
 static atomic_bool block_join, joining;
 
 bool core_init(void) { return true; }
+void core_set_data_dir(const char *dir) { (void)dir; }
+CoreStoreInfo core_store_info(const char *dir) { (void)dir; return (CoreStoreInfo){0}; }
+bool core_migrate_pair(const char *dir, const Pair *p) { (void)dir; (void)p; return true; }
 bool core_pair_start(const Pair *p, uint32_t pin, const CoreCallbacks *cb, void *token) {
     assert(pin == 12345 && p->account[0] == 2 && p->account[1] == 1);
     Pair result = *p;

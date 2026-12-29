@@ -66,6 +66,7 @@ bool search_matches(const uint8_t mac[6]);
 void search_end(void);
 
 bool remote_init(void);
+void remote_storage_dir(const char *dir, const Pair *legacy_pair);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
 Result remote_connect(const Pair *pair, VideoQuality quality);

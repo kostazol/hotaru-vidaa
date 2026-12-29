@@ -38,6 +38,8 @@ static int run(void) {
     if (m.storage_error) {
         m.storage_code = vidaa_storage_error();
         m.notice = NO_STORE;
+    } else {
+        remote_storage_dir(vidaa_data_dir(), m.settings.paired ? &m.settings.pair : NULL);
     }
     diagnostic_record(&m, m.storage_error ? "store read failed" : "storage");
     static const char *const previous[] = {"", "prior focus lost", "prior foreground", "prior suspend", "prior exit"};

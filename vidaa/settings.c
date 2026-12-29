@@ -292,6 +292,16 @@ bool vidaa_save(const Profile *p) {
     return ok;
 }
 
+const char *vidaa_data_dir(void) {
+    const char *override = getenv("HOTARU_DATA_DIR");
+    if (override && *override) return override;
+    if (!active_path) {
+        const char *paths[] = {VIDAA_DATA_EXTERNAL, VIDAA_DATA_LOCAL};
+        (void)find_existing(paths);
+    }
+    return active_path ? active_path : VIDAA_DATA_LOCAL;
+}
+
 /* A bounded, non-identifying breadcrumb for loss of the LAN connection.
  * The owner has to have opted in to diagnostics before the caller writes it. */
 static int checkpoint_file(bool create) {

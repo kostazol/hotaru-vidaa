@@ -1,14 +1,76 @@
-/* Exercise the actual new core and the C ABI without contacting a console. */
+/* Exercise the actual new core, persistent stores and C ABI without contacting a console. */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #include "core_bridge.h"
 #include <assert.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdatomic.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static atomic_uint completions;
 static void paired(const Pair *pair, void *token) {
     assert(!pair && token == &completions);
     atomic_fetch_add(&completions, 1);
+}
+
+static void check_persistent_stores(void) {
+    char tmpl[] = "/tmp/hotaru-store-test-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    assert(dir && chmod(dir, 0700) == 0);
+    Pair p = {.ip = "10.20.30.40", .mac = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab},
+              .account = {1, 2, 3, 4, 5, 6, 7, 8}};
+    memset(p.registration, 'R', sizeof p.registration);
+    memset(p.key, 0x5a, sizeof p.key);
+
+    /* Empty store starts clean. */
+    CoreStoreInfo info = core_store_info(dir);
+    assert(info.available && !info.corrupt && !info.users && !info.consoles && !info.pairings);
+
+    /* Migration is idempotent and creates owner-only dir/files. */
+    assert(core_migrate_pair(dir, &p));
+    assert(core_migrate_pair(dir, &p));
+    info = core_store_info(dir);
+    assert(info.available && !info.corrupt && info.users == 1 && info.consoles == 1 && info.pairings == 1);
+
+    char path[256];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/core", dir);
+    assert(stat(path, &st) == 0 && (st.st_mode & 0777) == 0700);
+    snprintf(path, sizeof path, "%s/core/consoles.bin", dir);
+    assert(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
+    snprintf(path, sizeof path, "%s/core/users.bin", dir);
+    assert(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
+
+    /* Corrupt file is reported and never overwritten by migration. */
+    snprintf(path, sizeof path, "%s/core/consoles.bin", dir);
+    int fd = open(path, O_WRONLY | O_TRUNC);
+    assert(fd >= 0 && write(fd, "BAD!", 4) == 4 && close(fd) == 0);
+    info = core_store_info(dir);
+    assert(!info.available && info.corrupt);
+    assert(!core_migrate_pair(dir, &p));
+    char check[8] = {0};
+    fd = open(path, O_RDONLY);
+    assert(fd >= 0 && read(fd, check, 4) == 4 && close(fd) == 0);
+    assert(!memcmp(check, "BAD!", 4));
+
+    /* Symlink is refused. */
+    assert(unlink(path) == 0);
+    assert(symlink("/etc/passwd", path) == 0);
+    info = core_store_info(dir);
+    assert(!info.available && info.corrupt);
+    assert(unlink(path) == 0);
+
+    /* Clean up temp dir. */
+    snprintf(path, sizeof path, "%s/core/users.bin", dir);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/core", dir);
+    rmdir(path);
+    rmdir(dir);
 }
 
 int main(void) {
@@ -30,6 +92,7 @@ int main(void) {
     core_video_presented();
     core_video_rejected(-1);
     assert(!core_stats().available);
-    puts("PASS: Chiaki-ng Core startup, actual input validation, asynchronous pairing cleanup and C ABI");
+    check_persistent_stores();
+    puts("PASS: Chiaki-ng Core startup, persistent stores, migration, corruption checks and C ABI");
     return 0;
 }
