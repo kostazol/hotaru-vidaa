@@ -77,6 +77,7 @@ static int run(void) {
             VidaaKey key = pad_poll(mode, &pad);
             pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             m.controller = pad_status();
+            m.pad_count = pad_slot_count();
             display_input(&m, key);
             bool feedback = vidaa_streaming(&m) && playing && !m.stream_menu && !m.quit;
             dualsense_play(feedback, !m.settings.rumble_off);
@@ -104,6 +105,7 @@ static int run(void) {
             /* A TV volume or picture-settings overlay temporarily owns input.
              * Keep the video plane, network session and opted-in journal live. */
             m.controller = pad_status();
+            m.pad_count = pad_slot_count();
             pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             display_reset_input();
         }

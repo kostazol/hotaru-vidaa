@@ -106,6 +106,9 @@ int main(void) {
         core_stop();
     }
     assert(!core_request_idr() && !core_rest());
+    assert(!core_seat_add(0, true, NULL) && !core_seat_add(1, true, NULL));
+    assert(!core_seat_remove(0) && !core_seat_remove(1));
+    assert(core_seat_count() == 0);
     core_video_presented();
     core_video_rejected(-1);
     assert(!core_stats().available);

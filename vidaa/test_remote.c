@@ -63,6 +63,33 @@ Result core_rest_start(const Pair *p, const CoreCallbacks *cb, void *token) {
     return fail_start ? IO_ERROR : WAIT;
 }
 void core_input(const VidaaPad *p) { input = *p; }
+static unsigned seat_adds, seat_removes;
+static VidaaPad seat_inputs[VIDAA_MAX_PADS];
+void core_input_seat(unsigned seat, const VidaaPad *p) {
+    if (seat == 0) input = *p;
+    if (seat < VIDAA_MAX_PADS) seat_inputs[seat] = *p;
+}
+bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account) {
+    (void)dualsense; (void)account;
+    if (seat == 0 || seat >= VIDAA_MAX_PADS) return false;
+    ++seat_adds;
+    return true;
+}
+bool core_seat_remove(unsigned seat) {
+    if (seat == 0 || seat >= VIDAA_MAX_PADS) return false;
+    ++seat_removes;
+    return true;
+}
+unsigned core_seat_count(void) { return 1 + (seat_adds > seat_removes ? seat_adds - seat_removes : 0); }
+static bool mock_extra_connected[VIDAA_MAX_PADS];
+static VidaaPad mock_extra_pad[VIDAA_MAX_PADS];
+bool pad_slot_poll(unsigned slot, VidaaPad *out) {
+    if (slot >= VIDAA_MAX_PADS || !mock_extra_connected[slot]) return false;
+    if (out) *out = mock_extra_pad[slot];
+    return true;
+}
+bool pad_slot_is_dualsense(unsigned slot) { return slot < VIDAA_MAX_PADS && mock_extra_connected[slot]; }
+void pad_slot_rumble(unsigned slot, uint8_t l, uint8_t r) { (void)slot; (void)l; (void)r; }
 void core_pin(const char *p) { memcpy(last_pin,p,4); last_pin[4] = 0; }
 static unsigned presented_calls, rejected_calls;
 bool core_request_idr(void) { ++requests; ++stats.keyframes; return true; }

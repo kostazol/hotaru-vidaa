@@ -482,8 +482,15 @@ static void stream_stats(const VideoWindow *v, bool english) {
 
 static void controller_status(const Model *m, bool english) {
     const PadStatus *pad = &m->controller;
-    text(96, 563, 400, BODY, INK, pad->connected ? TR("Геймпад подключён", "Controller connected") :
-         TR("Геймпад не подключён", "No controller connected"), false);
+    if (pad->connected && m->pad_count > 1) {
+        char line[64];
+        snprintf(line, sizeof line, TR("Геймпады подключены (%u/%u)", "Controllers connected (%u/%u)"),
+                 m->pad_count, (unsigned)VIDAA_MAX_PADS);
+        text(96, 563, 400, BODY, INK, line, false);
+    } else {
+        text(96, 563, 400, BODY, INK, pad->connected ? TR("Геймпад подключён", "Controller connected") :
+             TR("Геймпад не подключён", "No controller connected"), false);
+    }
     if (!pad->connected) return;
     if (pad->battery >= 0) {
         char battery[16];

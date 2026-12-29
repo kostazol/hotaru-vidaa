@@ -32,12 +32,19 @@ typedef struct {
     DualSenseStatus ds;
 } PadStatus;
 
+#define VIDAA_MAX_PADS 4
+
 /* Poll on the UI thread. Always fills state, neutral when disconnected.
  * The remote and the Share + Options chord can request the stream menu. */
 typedef enum { PAD_UI, PAD_PLAY, PAD_OVERLAY } PadMode;
 VidaaKey pad_poll(PadMode mode, VidaaPad *state);
 PadStatus pad_status(void);
 void pad_rumble(uint8_t left, uint8_t right);
+unsigned pad_slot_count(void);
+bool pad_slot_poll(unsigned slot, VidaaPad *state);
+bool pad_slot_is_dualsense(unsigned slot);
+PadStatus pad_slot_status(unsigned slot);
+void pad_slot_rumble(unsigned slot, uint8_t left, uint8_t right);
 void pad_close(void);
 void pad_capture_status(unsigned *grabbed, unsigned *failed);
 

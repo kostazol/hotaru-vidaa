@@ -34,7 +34,8 @@ enum {
 
 typedef struct {
     int fd;
-    bool active, gamepad, digits_only, auxiliary, grabbed;
+    bool active, gamepad, digits_only, auxiliary, grabbed, extra;
+    unsigned extra_slot;
     bool touch, motion, dropped;
     unsigned char axes[(ABS_CNT + 7) / 8];
     int slot;
@@ -66,11 +67,23 @@ typedef struct {
     struct { int raw[6], resolution[6]; uint32_t timestamp; bool dirty, timed; } sensor;
 } Controller;
 
+typedef struct {
+    bool attached, is_dualsense;
+    Layout layout;
+    int node, ff_fd, effect, battery;
+    uint64_t battery_at, buzz_at;
+    uint8_t left, right;
+    struct input_absinfo axes[ABS_RZ + 1];
+    VidaaPad state;
+    PadIdentity identity;
+} ExtraPad;
+
 static Device g_devices[NODE_LIMIT];
 static uint64_t g_next_scan, g_full_scan, g_retry, g_nodes, g_now;
 static bool g_streaming;
 static bool g_overlay;
 static Controller g_pad;
+static ExtraPad g_extra[VIDAA_MAX_PADS - 1];
 static uint32_t g_motion_seq;
 static uint32_t g_scan_us, g_gap_ms;
 
@@ -88,13 +101,22 @@ static PadIdentity identify_pad(int fd) {
     return identity;
 }
 
-static bool same_pad(PadIdentity candidate) {
-    const PadIdentity *id = &g_pad.identity;
-    if (!g_pad.attached || !id->valid || !candidate.valid ||
+static bool same_identity(const PadIdentity *id, PadIdentity candidate) {
+    if (!id->valid || !candidate.valid ||
         id->id.bustype != candidate.id.bustype || id->id.vendor != candidate.id.vendor ||
         id->id.product != candidate.id.product) return false;
     if (id->unique[0] && candidate.unique[0]) return !strcmp(id->unique, candidate.unique);
     return id->physical[0] && candidate.physical[0] && !strcmp(id->physical, candidate.physical);
+}
+
+static bool same_pad(PadIdentity candidate) {
+    return g_pad.attached && same_identity(&g_pad.identity, candidate);
+}
+
+static bool claimed_by_extra(PadIdentity candidate) {
+    for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s)
+        if (g_extra[s].attached && same_identity(&g_extra[s].identity, candidate)) return true;
+    return false;
 }
 
 static int priority(struct input_id id) {
@@ -227,8 +249,88 @@ void pad_rumble(uint8_t left, uint8_t right) {
     g_pad.buzz_at = g_now;
 }
 
+static void close_ff_extra(ExtraPad *p) {
+    if (!p->attached || p->ff_fd < 0) return;
+    if (p->effect >= 0) ioctl(p->ff_fd, EVIOCRMFF, (void *)(intptr_t)p->effect);
+    close(p->ff_fd);
+    p->ff_fd = -1;
+    p->effect = -1;
+}
+
+void pad_slot_rumble(unsigned slot, uint8_t left, uint8_t right) {
+    if (slot == 0) { pad_rumble(left, right); return; }
+    if (slot >= VIDAA_MAX_PADS) return;
+    ExtraPad *p = &g_extra[slot - 1];
+    if (!p->attached || p->ff_fd < 0) return;
+    bool on = left || right;
+    if (on && (!g_streaming || (left == p->left && right == p->right && g_now - p->buzz_at < 90))) return;
+    if (!on && !p->left && !p->right) return;
+    if (on) {
+        struct ff_effect e = {.type=FF_RUMBLE, .id=p->effect, .replay.length=300};
+        e.u.rumble.strong_magnitude = (uint16_t)left * 257;
+        e.u.rumble.weak_magnitude = (uint16_t)right * 257;
+        if (ioctl(p->ff_fd, EVIOCSFF, &e) < 0 || e.id < 0) { close_ff_extra(p); return; }
+        p->effect = e.id;
+    }
+    struct input_event ev = {.type=EV_FF, .code=p->effect, .value=on};
+    if (write(p->ff_fd, &ev, sizeof ev) != (ssize_t)sizeof ev) { close_ff_extra(p); return; }
+    p->left = left;
+    p->right = right;
+    p->buzz_at = g_now;
+}
+
+unsigned pad_slot_count(void) {
+    unsigned n = g_pad.attached ? 1 : 0;
+    for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s)
+        if (g_extra[s].attached) ++n;
+    return n;
+}
+
+bool pad_slot_poll(unsigned slot, VidaaPad *state) {
+    if (!state) return false;
+    if (slot == 0) { *state = g_pad.state; return g_pad.attached; }
+    if (slot >= VIDAA_MAX_PADS) { *state = (VidaaPad){0}; return false; }
+    ExtraPad *p = &g_extra[slot - 1];
+    if (!p->attached) { *state = (VidaaPad){0}; return false; }
+    *state = p->state;
+    return true;
+}
+
+bool pad_slot_is_dualsense(unsigned slot) {
+    if (slot == 0) return g_pad.attached && priority(g_pad.identity.id) == 3;
+    if (slot >= VIDAA_MAX_PADS) return false;
+    return g_extra[slot - 1].attached && g_extra[slot - 1].is_dualsense;
+}
+
+PadStatus pad_slot_status(unsigned slot) {
+    if (slot == 0) return pad_status();
+    if (slot >= VIDAA_MAX_PADS) return (PadStatus){.battery = -1};
+    ExtraPad *p = &g_extra[slot - 1];
+    if (!p->attached) return (PadStatus){.battery = -1};
+    return (PadStatus){
+        .connected = true,
+        .rumble = p->ff_fd >= 0,
+        .battery = p->battery,
+        .ds = dualsense_status_slot(slot),
+    };
+}
+
 static void detach(Device *dev) {
     if (!dev->active) return;
+    if (dev->extra) {
+        unsigned s = dev->extra_slot;
+        if (s < VIDAA_MAX_PADS - 1) {
+            dualsense_detach_slot(s + 1);
+            pad_slot_rumble(s + 1, 0, 0);
+            close_ff_extra(&g_extra[s]);
+            g_extra[s] = (ExtraPad){0};
+        }
+        if (dev->grabbed) ioctl(dev->fd, EVIOCGRAB, (void *)0);
+        close(dev->fd);
+        *dev = (Device){0};
+        g_full_scan = 0;
+        return;
+    }
     if (dev->gamepad) {
         dualsense_detach();
         pad_rumble(0, 0);
@@ -301,15 +403,13 @@ static VidaaKey remote_key(unsigned code) {
     return VIDAA_NONE;
 }
 
-static unsigned button_mask(unsigned code) {
-    /* HID order on generic Sony USB/Bluetooth drivers differs from hid-playstation. */
+static unsigned layout_button_mask(Layout layout, unsigned code) {
     static const unsigned standard[] = {
         CROSS, CIRCLE, 0, TRIANGLE, SQUARE, 0, L1, R1, L2, R2, SHARE, OPTIONS, PS, L3, R3
     };
     static const unsigned raw[] = {
         SQUARE, CROSS, CIRCLE, TRIANGLE, L1, R1, L2, R2, SHARE, OPTIONS, L3, R3, PS, TOUCH, 0
     };
-    /* Match only the observed layouts from Hotaru #14 and #32. */
     static const unsigned ds3[] = {
         SHARE, L3, R3, OPTIONS, UP, RIGHT, DOWN, LEFT, L2, R2, L1, R1, TRIANGLE, CIRCLE, CROSS, SQUARE
     };
@@ -317,15 +417,19 @@ static unsigned button_mask(unsigned code) {
         CIRCLE, CROSS, 0, TRIANGLE, SQUARE, SHARE, L1, R1, L2, R2, TOUCH, OPTIONS, PS, L3, R3
     };
     static const unsigned dpad[] = { UP, DOWN, LEFT, RIGHT };
-    if (g_pad.layout == SIXAXIS) {
+    if (layout == SIXAXIS) {
         if (code == 0x2c0) return PS;
         return code >= 0x120 && code <= 0x12f ? ds3[code - 0x120] : 0;
     }
     if (code >= BTN_SOUTH && code <= BTN_THUMBR) {
-        const unsigned *map = g_pad.layout == RAW_HID ? raw : g_pad.layout == SWITCH_PRO ? nintendo : standard;
+        const unsigned *map = layout == RAW_HID ? raw : layout == SWITCH_PRO ? nintendo : standard;
         return map[code - BTN_SOUTH];
     }
     return code >= BTN_DPAD_UP && code <= BTN_DPAD_RIGHT ? dpad[code - BTN_DPAD_UP] : 0;
+}
+
+static unsigned button_mask(unsigned code) {
+    return layout_button_mask(g_pad.layout, code);
 }
 
 static void latch(unsigned pressed) {
@@ -554,6 +658,112 @@ static uint64_t event_nodes(const char *path) {
     return mask;
 }
 
+static bool attach_extra(Device *dev, int fd, int node) {
+    if (!g_pad.attached) return false;
+    int slot = -1;
+    for (int s = 0; s < VIDAA_MAX_PADS - 1; ++s)
+        if (!g_extra[s].attached) { slot = s; break; }
+    if (slot < 0) return false;
+    PadIdentity identity = identify_pad(fd);
+    if (!identity.valid || same_pad(identity) || claimed_by_extra(identity)) return false;
+    struct input_id id = identity.id;
+    unsigned char keys[(KEY_CNT + 7) / 8] = {0}, axes[(ABS_CNT + 7) / 8] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0 ||
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) < 0) return false;
+    if (HAS(keys, KEY_A) || HAS(keys, KEY_Q) || HAS(keys, KEY_Z) ||
+        !(HAS(keys, BTN_SOUTH) && HAS(keys, BTN_EAST) && HAS(axes, ABS_X) && HAS(axes, ABS_Y))) return false;
+    Layout layout = STANDARD;
+    if (id.vendor == 0x054c && id.product == 0x0268 && HAS(keys, 0x12e) && HAS(keys, 0x12d) && HAS(keys, 0x2c0))
+        layout = SIXAXIS;
+    else if (id.vendor == 0x054c && (id.product == 0x0ce6 || id.product == 0x0df2 || id.product == 0x05c4 || id.product == 0x09cc) &&
+             HAS(keys, BTN_TL2) && HAS(axes, ABS_RX) && HAS(axes, ABS_RY) && !HAS(axes, ABS_Z) && !HAS(axes, ABS_RZ))
+        layout = RAW_HID;
+    else if (id.vendor == 0x057e && id.product == 0x2009 &&
+             HAS(axes, ABS_HAT0X) && HAS(axes, ABS_HAT0Y) &&
+             HAS(axes, ABS_RX) && HAS(axes, ABS_RY) && !HAS(axes, ABS_Z) && !HAS(axes, ABS_RZ))
+        layout = SWITCH_PRO;
+    if (!idle(fd, axes, layout)) { g_retry |= NODE_BIT(node); return false; }
+    bool grabbed = ioctl(fd, EVIOCGRAB, (void *)(uintptr_t)1) == 0;
+    if (!grabbed) { g_retry |= NODE_BIT(node); return false; }
+    ExtraPad *p = &g_extra[slot];
+    *p = (ExtraPad){.attached=true, .is_dualsense=(priority(id) == 3), .layout=layout,
+                    .identity=identity, .ff_fd=-1, .effect=-1, .battery=-1, .node=node};
+    *dev = (Device){.fd=fd, .active=true, .extra=true, .extra_slot=(unsigned)slot, .grabbed=true};
+    memcpy(dev->axes, axes, sizeof dev->axes);
+    for (unsigned i = ABS_X; i <= ABS_RZ; i++) {
+        unsigned code = physical_axis(layout, i);
+        if (HAS(axes, code)) ioctl(fd, EVIOCGABS(code), &p->axes[i]);
+    }
+    char path[40];
+    node_path(path, node);
+    p->ff_fd = open_ff(fd, path);
+    if (p->is_dualsense) {
+        DualSenseIdentity output = {.bus=id.bustype, .vendor=id.vendor, .product=id.product};
+        memcpy(output.unique, identity.unique, sizeof output.unique);
+        memcpy(output.physical, identity.physical, sizeof output.physical);
+        dualsense_attach_slot((unsigned)slot + 1, &output);
+    }
+    return true;
+}
+
+static void extra_axis(ExtraPad *p, unsigned physical, int value) {
+    VidaaPad *pad = &p->state;
+    if (physical == ABS_HAT0X || physical == ABS_HAT0Y) {
+        bool x = physical == ABS_HAT0X;
+        pad->buttons &= ~(x ? LEFT | RIGHT : UP | DOWN);
+        if (value < 0) pad->buttons |= x ? LEFT : UP;
+        else if (value > 0) pad->buttons |= x ? RIGHT : DOWN;
+        return;
+    }
+    unsigned a = ABS_CNT;
+    for (unsigned i = ABS_X; i <= ABS_RZ; ++i)
+        if (physical_axis(p->layout, i) == physical) { a = i; break; }
+    if (a > ABS_RZ) return;
+    struct input_absinfo *info = &p->axes[a];
+    if (info->maximum <= info->minimum) return;
+    int64_t span = (int64_t)info->maximum - info->minimum;
+    if (a == ABS_Z || a == ABS_RZ) {
+        int64_t v = ((int64_t)value - info->minimum) * 255 / span;
+        if (v < 0) v = 0;
+        if (v > 255) v = 255;
+        if (a == ABS_Z) pad->l2 = (uint8_t)v; else pad->r2 = (uint8_t)v;
+        return;
+    }
+    int64_t v = ((int64_t)value - info->minimum) * 65535 / span - 32768;
+    if (v < -32768) v = -32768;
+    if (v > 32767) v = 32767;
+    if (a == ABS_X) pad->lx = (int16_t)v;
+    else if (a == ABS_Y) pad->ly = (int16_t)v;
+    else if (a == ABS_RX) pad->rx = (int16_t)v;
+    else if (a == ABS_RY) pad->ry = (int16_t)v;
+}
+
+static void drain_extra(Device *dev, ExtraPad *p) {
+    for (int batch = 0; batch < 4; batch++) {
+        struct input_event events[64];
+        ssize_t bytes = read(dev->fd, events, sizeof(events));
+        if (bytes < 0 && (errno == EAGAIN || errno == EINTR)) break;
+        if (bytes <= 0 || bytes % sizeof(events[0])) { detach(dev); return; }
+        for (size_t i = 0; i < (size_t)bytes / sizeof(events[0]); i++) {
+            struct input_event e = events[i];
+            if (e.type == EV_KEY && e.value != 2) {
+                unsigned mask = layout_button_mask(p->layout, e.code);
+                if (mask == L2 || mask == R2) {
+                    int ax = mask == L2 ? ABS_Z : ABS_RZ;
+                    if (p->axes[ax].maximum == p->axes[ax].minimum) {
+                        uint8_t *lvl = mask == L2 ? &p->state.l2 : &p->state.r2;
+                        *lvl = e.value ? 255 : 0;
+                    }
+                } else if (mask) {
+                    p->state.buttons = e.value ? p->state.buttons | mask : p->state.buttons & ~mask;
+                }
+            } else if (e.type == EV_ABS) {
+                extra_axis(p, e.code, e.value);
+            }
+        }
+    }
+}
+
 static void scan(void) {
     if (g_now < g_next_scan) return;
     g_next_scan = g_now + RESCAN_MS;
@@ -607,8 +817,9 @@ static void scan(void) {
         }
         if (fd < 0) continue;
         if (g_pad.attached && same_pad(identify_pad(fd))) auxiliary(dev, fd, i);
+        else if (g_pad.attached && !(g_retry & NODE_BIT(i)) && attach_extra(dev, fd, i)) fd = -1;
         else if (!(g_retry & NODE_BIT(i))) remote(dev, fd);
-        if (!dev->active) close(fd);
+        if (fd >= 0 && !dev->active) close(fd);
     }
 }
 
@@ -809,7 +1020,7 @@ VidaaKey pad_poll(PadMode mode, VidaaPad *state) {
         g_pad.hide_r2 = streaming && g_pad.state.r2 > 25;
         memset(g_pad.chord, 0, sizeof g_pad.chord);
         navigate(true);
-        if (!streaming) pad_rumble(0, 0);
+        if (!streaming) for (unsigned s = 0; s < VIDAA_MAX_PADS; ++s) pad_slot_rumble(s, 0, 0);
         g_streaming = streaming;
         g_overlay = overlay;
     }
@@ -825,9 +1036,20 @@ VidaaKey pad_poll(PadMode mode, VidaaPad *state) {
     g_pad.presses = 0;
     for (int i = 0; i < NODE_LIMIT; i++) {
         Device *dev = &g_devices[i];
-        if (!dev->active || (key && !dev->gamepad && !dev->auxiliary)) continue;
+        if (!dev->active) continue;
+        if (dev->extra) {
+            if (dev->extra_slot < VIDAA_MAX_PADS - 1) drain_extra(dev, &g_extra[dev->extra_slot]);
+            continue;
+        }
+        if (key && !dev->gamepad && !dev->auxiliary) continue;
         VidaaKey next = drain(dev, streaming);
         if (!key) key = next;
+    }
+    for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s) {
+        if (g_extra[s].attached && g_now >= g_extra[s].battery_at) {
+            g_extra[s].battery = capacity(g_extra[s].node);
+            g_extra[s].battery_at = g_now + 30000;
+        }
     }
     if (g_pad.attached && g_now >= g_pad.battery_at) {
         g_pad.battery = capacity(g_pad.node);

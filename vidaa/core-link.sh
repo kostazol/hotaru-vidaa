@@ -20,7 +20,8 @@ cat > "$work/core-exports.map" <<'EOF'
   global: core_init; core_set_data_dir; core_set_ps4; core_store_info; core_migrate_pair;
           core_list_consoles; core_save_console; core_remove_console;
           core_pair_start; core_wake; core_start; core_start_wan; core_wan_ready;
-          core_nat_type; core_rest_start; core_input;
+          core_nat_type; core_rest_start; core_input; core_input_seat;
+          core_seat_add; core_seat_remove; core_seat_count;
           core_pin; core_request_idr; core_video_presented; core_video_rejected; core_rest;
           core_connecting; core_stats; core_stop;
   local: *;

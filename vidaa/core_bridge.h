@@ -23,6 +23,12 @@ typedef struct {
     void (*lightbar)(uint8_t, uint8_t, uint8_t, void *);
     void (*player_leds)(uint8_t, void *);
     void (*blocked)(bool, void *);
+    void (*seat_event)(unsigned seat, bool joined, int refusal, void *);
+    void (*seat_haptics)(unsigned seat, const uint8_t *, size_t, void *);
+    void (*seat_rumble)(unsigned seat, uint8_t, uint8_t, void *);
+    void (*seat_triggers)(unsigned seat, const TriggerEffects *, void *);
+    void (*seat_lightbar)(unsigned seat, uint8_t, uint8_t, uint8_t, void *);
+    void (*seat_player_leds)(unsigned seat, uint8_t, void *);
 } CoreCallbacks;
 
 typedef struct {
@@ -71,6 +77,10 @@ bool core_wan_ready(const char *dir, const uint8_t account[8], const uint8_t mac
 int core_nat_type(void);
 Result core_rest_start(const Pair *, const CoreCallbacks *, void *);
 void core_input(const VidaaPad *);
+void core_input_seat(unsigned seat, const VidaaPad *);
+bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account);
+bool core_seat_remove(unsigned seat);
+unsigned core_seat_count(void);
 void core_pin(const char *);
 bool core_request_idr(void);
 void core_video_presented(void);

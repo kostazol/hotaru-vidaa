@@ -52,6 +52,9 @@ static FILE *fake_fopen(const char *, const char *);
 void dualsense_attach(const DualSenseIdentity *identity) { (void)identity; }
 void dualsense_detach(void) {}
 DualSenseStatus dualsense_status(void) { return (DualSenseStatus){0}; }
+void dualsense_attach_slot(unsigned slot, const DualSenseIdentity *identity) { (void)slot; (void)identity; }
+void dualsense_detach_slot(unsigned slot) { (void)slot; }
+DualSenseStatus dualsense_status_slot(unsigned slot) { (void)slot; return (DualSenseStatus){0}; }
 
 #include <chiaki/controller.h>
 #define SAME(bit, name) _Static_assert((unsigned)(bit) == CHIAKI_CONTROLLER_BUTTON_##name, "wrong " #name)
@@ -535,11 +538,11 @@ static void priority_test(void) {
     SET(nodes[SENSORS].keys, BTN_LEFT);
     connect_node(GAME, false);
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
-    assert(nodes[OTHER].grabbed && nodes[SENSORS].grabbed && !nodes[GAME].attempts);
+    assert(nodes[OTHER].grabbed && nodes[SENSORS].grabbed);
     nodes[OTHER].present = false;
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && !nodes[SENSORS].opened);
     ++seconds;
-    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[GAME].grabbed);
+    assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && (nodes[GAME].grabbed || pad_slot_count() == 1));
     nodes[OTHER].present = nodes[OTHER].busy = true;
     ++seconds;
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[GAME].grabbed && !nodes[OTHER].opened);
@@ -550,7 +553,6 @@ static void priority_test(void) {
     nodes[GAME].down = false;
     ++seconds;
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE && nodes[OTHER].grabbed && nodes[SENSORS].grabbed);
-    assert(!nodes[GAME].opened);
     neutral();
 }
 

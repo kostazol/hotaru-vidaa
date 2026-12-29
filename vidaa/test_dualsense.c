@@ -46,28 +46,37 @@ int main(void) {
     assert(!memcmp(wave + 138, (uint8_t[]){0x41,0xb1,0xcf,0x41}, 4));
     dualsense_reset();
     dualsense_trigger(&e);
-    assert(ds.status.effects_received == 1 && ds.revision);
-    unsigned rev = ds.revision;
+    assert(g_ds[0].status.effects_received == 1 && g_ds[0].revision);
+    unsigned rev = g_ds[0].revision;
     dualsense_lightbar(16, 64, 255);
-    assert(ds.led.set_rgb && ds.led.blue == 255 && ds.revision == rev + 1);
+    assert(g_ds[0].led.set_rgb && g_ds[0].led.blue == 255 && g_ds[0].revision == rev + 1);
     dualsense_lightbar(16, 64, 255);
-    assert(ds.revision == rev + 1);
+    assert(g_ds[0].revision == rev + 1);
     dualsense_player_leds(1);
-    assert(ds.led.set_player && ds.led.player == 1 && ds.revision == rev + 2);
-    ds.status.hd = true;
+    assert(g_ds[0].led.set_player && g_ds[0].led.player == 1 && g_ds[0].revision == rev + 2);
+    g_ds[0].status.hd = true;
     dualsense_play(true, true);
     /* A recorded 100-111 ms Wi-Fi burst (~10 blocks, 320 frames) must stay
      * below the trim threshold, so no part of it is discarded. */
     for (unsigned i = 0; i < 10; ++i) dualsense_samples((const uint8_t *)pcm, sizeof pcm);
-    assert(ds.count == 320 && ds.count <= HIGH_WATER && !ds.status.dropped);
+    assert(g_ds[0].count == 320 && g_ds[0].count <= HIGH_WATER && !g_ds[0].status.dropped);
     for (unsigned i = 0; i < 10; ++i) dualsense_samples((const uint8_t *)pcm, sizeof pcm);
-    assert(ds.count == RING && ds.status.haptics_received == 20 && ds.status.dropped == 640-RING);
+    assert(g_ds[0].count == RING && g_ds[0].status.haptics_received == 20 && g_ds[0].status.dropped == 640-RING);
+    /* Multi-slot isolation: slot 1 state never leaks into slot 0. */
+    dualsense_reset_slot(1);
+    dualsense_lightbar_slot(1, 255, 0, 0);
+    dualsense_player_leds_slot(1, 2);
+    dualsense_trigger_slot(1, &e);
+    assert(g_ds[1].led.red == 255 && g_ds[1].led.player == 2 && g_ds[1].status.effects_received == 1);
+    assert(g_ds[0].led.blue == 255 && g_ds[0].led.player == 1 && g_ds[0].status.effects_received == 1);
+    dualsense_detach_slot(1);
+    assert(!g_ds[1].attached && !g_ds[1].status.hd);
     dualsense_play(false, false);
-    assert(!ds.count && !ds.active);
+    assert(!g_ds[0].count && !g_ds[0].active);
     dualsense_samples((const uint8_t *)pcm, sizeof pcm);
-    assert(!ds.count);
+    assert(!g_ds[0].count);
     dualsense_detach();
-    assert(!ds.status.hd && !ds.status.triggers);
+    assert(!g_ds[0].status.hd && !g_ds[0].status.triggers);
     puts("PASS: DualSense identity, descriptor gate, USB/BT triggers, BT CRC, haptic queue and release");
     return 0;
 }

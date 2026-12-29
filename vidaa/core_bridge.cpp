@@ -105,20 +105,24 @@ public:
     }
     platform::StopSource cancel;
     std::thread pairing;
-    std::atomic<bool> connecting{true}, reset_motion{false}, rest_requested{false};
-    std::atomic<bool> tilt{true}, deadband{true};
+    std::atomic<bool> connecting{true}, rest_requested{false};
     bool headless_rest{}, socket_present{};
     uint32_t socket_buffer{}, late_reads{}, longest_read_gap_us{};
     std::atomic<uint32_t> audio_lane_mask{0}, speaker_lane_units{0}, speaker_callback_units{0};
     std::atomic<uint16_t> last_frame_index{0};
-    controllers::MotionTracker motion;
-    controllers::ControllerInput input;
-    bool had_motion{}, had_touch{}, raw_audio{};
-    std::uint32_t motion_seq{};
-    /* The console's own strength settings. Factors match chiaki-ng-core's
-     * ControllerMap::scaled (off 0, strong 1, medium 0.5, weak 0.33). */
-    controllers::FeedbackIntensity haptic_level{controllers::FeedbackIntensity::strong};
-    controllers::FeedbackIntensity trigger_level{controllers::FeedbackIntensity::strong};
+    struct SeatSlot {
+        std::atomic<bool> reset_motion{false}, tilt{true}, deadband{true};
+        controllers::MotionTracker motion;
+        controllers::ControllerInput input;
+        bool had_motion{}, had_touch{};
+        std::uint32_t motion_seq{};
+        /* The console's own strength settings. Factors match chiaki-ng-core's
+         * ControllerMap::scaled (off 0, strong 1, medium 0.5, weak 0.33). */
+        controllers::FeedbackIntensity haptic_level{controllers::FeedbackIntensity::strong};
+        controllers::FeedbackIntensity trigger_level{controllers::FeedbackIntensity::strong};
+    };
+    SeatSlot seats[controllers::SeatNumber::count];
+    bool raw_audio{};
     static int gain_q8(controllers::FeedbackIntensity level) noexcept {
         switch (level) {
             case controllers::FeedbackIntensity::off: return 0;
@@ -200,28 +204,46 @@ public:
             return {AudioVerdict::failed, 0};
         return {};
     }
+    void on_seat_joined(controllers::SeatNumber seat, controllers::SeatLight light) override {
+        if (cb.seat_lightbar)
+            cb.seat_lightbar(seat.index(), light.red, light.green, light.blue, token);
+        if (cb.seat_event)
+            cb.seat_event(seat.index(), true, 0, token);
+    }
+    void on_seat_refused(const SeatRefusal& refusal) override {
+        if (auto seat = refusal.seat(); seat && cb.seat_event)
+            cb.seat_event(seat->index(), false, static_cast<int>(refusal.kind()) + 1, token);
+    }
+    void on_seat_left(controllers::SeatNumber seat) override {
+        if (cb.seat_event)
+            cb.seat_event(seat.index(), false, 0, token);
+    }
     void on_feedback(const controllers::ControllerFeedback& feedback) override {
-        if (headless_rest || feedback.seat.index() != 0) return;
+        const unsigned idx = feedback.seat.index();
+        if (headless_rest || idx >= controllers::SeatNumber::count) return;
+        SeatSlot& slot = seats[idx];
         if (const auto *hi = std::get_if<controllers::HapticIntensity>(&feedback.fact)) {
-            haptic_level = hi->level;
-            if (haptic_level == controllers::FeedbackIntensity::off && cb.rumble)
-                cb.rumble(0, 0, token);
-        }
-        if (const auto *ti = std::get_if<controllers::TriggerIntensity>(&feedback.fact)) {
-            trigger_level = ti->level;
-            if (trigger_level == controllers::FeedbackIntensity::off && cb.triggers) {
-                ::TriggerEffects off{};
-                off.left[0] = off.right[0] = 5;
-                cb.triggers(&off, token);
+            slot.haptic_level = hi->level;
+            if (slot.haptic_level == controllers::FeedbackIntensity::off) {
+                if (cb.seat_rumble) cb.seat_rumble(idx, 0, 0, token);
+                else if (idx == 0 && cb.rumble) cb.rumble(0, 0, token);
             }
         }
-        const int gain = gain_q8(haptic_level);
-        if (const auto *h = std::get_if<controllers::HapticAudio>(&feedback.fact); h && cb.haptics && gain) {
+        if (const auto *ti = std::get_if<controllers::TriggerIntensity>(&feedback.fact)) {
+            slot.trigger_level = ti->level;
+            if (slot.trigger_level == controllers::FeedbackIntensity::off) {
+                ::TriggerEffects off{};
+                off.left[0] = off.right[0] = 5;
+                if (cb.seat_triggers) cb.seat_triggers(idx, &off, token);
+                else if (idx == 0 && cb.triggers) cb.triggers(&off, token);
+            }
+        }
+        const int gain = gain_q8(slot.haptic_level);
+        if (const auto *h = std::get_if<controllers::HapticAudio>(&feedback.fact); h && gain && (cb.seat_haptics || (idx == 0 && cb.haptics))) {
             auto pcm = h->pcm;
-            if (gain == 256 || pcm.size() > controllers::HapticAudio::max_bytes || pcm.size() % 2) {
-                cb.haptics(reinterpret_cast<const uint8_t *>(pcm.data()), pcm.size(), token);
-            } else {
-                uint8_t scaled[controllers::HapticAudio::max_bytes];
+            const uint8_t *data = reinterpret_cast<const uint8_t *>(pcm.data());
+            uint8_t scaled[controllers::HapticAudio::max_bytes];
+            if (gain != 256 && pcm.size() <= controllers::HapticAudio::max_bytes && pcm.size() % 2 == 0) {
                 for (std::size_t i = 0; i + 1 < pcm.size(); i += 2) {
                     auto v = static_cast<int16_t>(static_cast<uint16_t>(std::to_integer<uint8_t>(pcm[i])) |
                                                   static_cast<uint16_t>(std::to_integer<uint8_t>(pcm[i + 1])) << 8);
@@ -229,53 +251,69 @@ public:
                     scaled[i] = static_cast<uint8_t>(s);
                     scaled[i + 1] = static_cast<uint8_t>(s >> 8);
                 }
-                cb.haptics(scaled, pcm.size(), token);
+                data = scaled;
             }
+            if (cb.seat_haptics) cb.seat_haptics(idx, data, pcm.size(), token);
+            else if (idx == 0 && cb.haptics) cb.haptics(data, pcm.size(), token);
         }
-        if (const auto *r = std::get_if<controllers::Rumble>(&feedback.fact); r && cb.rumble)
-            cb.rumble(static_cast<uint8_t>(r->left * gain / 256), static_cast<uint8_t>(r->right * gain / 256), token);
-        if (const auto *t = std::get_if<controllers::TriggerEffects>(&feedback.fact); t && cb.triggers &&
-            trigger_level != controllers::FeedbackIntensity::off) {
+        if (const auto *r = std::get_if<controllers::Rumble>(&feedback.fact); r) {
+            const auto l = static_cast<uint8_t>(r->left * gain / 256);
+            const auto rr = static_cast<uint8_t>(r->right * gain / 256);
+            if (cb.seat_rumble) cb.seat_rumble(idx, l, rr, token);
+            else if (idx == 0 && cb.rumble) cb.rumble(l, rr, token);
+        }
+        if (const auto *t = std::get_if<controllers::TriggerEffects>(&feedback.fact); t &&
+            slot.trigger_level != controllers::FeedbackIntensity::off) {
             auto packed = t->packed();
             ::TriggerEffects out{};
             std::memcpy(out.left, packed.data(), 11);
             std::memcpy(out.right, packed.data() + 11, 11);
-            cb.triggers(&out, token);
+            if (cb.seat_triggers) cb.seat_triggers(idx, &out, token);
+            else if (idx == 0 && cb.triggers) cb.triggers(&out, token);
         }
-        if (const auto *lb = std::get_if<controllers::Lightbar>(&feedback.fact); lb && cb.lightbar)
-            cb.lightbar(lb->colour.red, lb->colour.green, lb->colour.blue, token);
-        if (const auto *sc = std::get_if<controllers::SeatConfirmed>(&feedback.fact); sc && cb.lightbar)
-            cb.lightbar(sc->colour.red, sc->colour.green, sc->colour.blue, token);
-        if (const auto *pl = std::get_if<controllers::PlayerLeds>(&feedback.fact); pl && cb.player_leds)
-            cb.player_leds(pl->player, token);
-        if (std::holds_alternative<controllers::MotionReset>(feedback.fact)) reset_motion = true;
+        if (const auto *lb = std::get_if<controllers::Lightbar>(&feedback.fact); lb) {
+            if (cb.seat_lightbar) cb.seat_lightbar(idx, lb->colour.red, lb->colour.green, lb->colour.blue, token);
+            else if (idx == 0 && cb.lightbar) cb.lightbar(lb->colour.red, lb->colour.green, lb->colour.blue, token);
+        }
+        if (const auto *sc = std::get_if<controllers::SeatConfirmed>(&feedback.fact); sc) {
+            if (cb.seat_lightbar) cb.seat_lightbar(idx, sc->colour.red, sc->colour.green, sc->colour.blue, token);
+            else if (idx == 0 && cb.lightbar) cb.lightbar(sc->colour.red, sc->colour.green, sc->colour.blue, token);
+        }
+        if (const auto *pl = std::get_if<controllers::PlayerLeds>(&feedback.fact); pl) {
+            if (cb.seat_player_leds) cb.seat_player_leds(idx, pl->player, token);
+            else if (idx == 0 && cb.player_leds) cb.player_leds(pl->player, token);
+        }
+        if (std::holds_alternative<controllers::MotionReset>(feedback.fact)) slot.reset_motion = true;
         if (const auto *m = std::get_if<controllers::MotionSettings>(&feedback.fact)) {
-            tilt = m->tilt_correction != 0;
-            deadband = m->angular_velocity_deadband != 0;
+            slot.tilt = m->tilt_correction != 0;
+            slot.deadband = m->angular_velocity_deadband != 0;
         }
     }
-    void pad(const VidaaPad& p) {
+    void pad(unsigned idx, const VidaaPad& p) {
+        if (idx >= controllers::SeatNumber::count) return;
+        auto seat = controllers::SeatNumber::create(idx);
         auto s = session_handle();
-        if (!s) return;
-        auto& state = input.state();
+        if (!seat || !s) return;
+        SeatSlot& slot = seats[idx];
+        auto& state = slot.input.state();
         state.buttons = p.buttons & controllers::ControllerState::button_mask;
         state.left_x = p.lx; state.left_y = p.ly; state.right_x = p.rx; state.right_y = p.ry;
         state.l2 = p.l2; state.r2 = p.r2;
-        if (p.touch_down && !had_touch) state.touches[0].id = 0;
+        if (p.touch_down && !slot.had_touch) state.touches[0].id = 0;
         if (!p.touch_down) state.touches[0].id = -1;
         state.touches[0].x = p.touch_x; state.touches[0].y = p.touch_y;
-        had_touch = p.touch_down;
+        slot.had_touch = p.touch_down;
         if (p.motion) {
-            if (!had_motion || reset_motion.exchange(false)) motion = controllers::MotionTracker{};
-            motion.set_tilt_correction(tilt);
-            motion.set_angular_velocity_deadband(deadband);
-            if (!had_motion || motion_seq != p.motion_seq) {
+            if (!slot.had_motion || slot.reset_motion.exchange(false)) slot.motion = controllers::MotionTracker{};
+            slot.motion.set_tilt_correction(slot.tilt);
+            slot.motion.set_angular_velocity_deadband(slot.deadband);
+            if (!slot.had_motion || slot.motion_seq != p.motion_seq) {
                 const auto stamp = std::chrono::microseconds(p.motion_ts);
-                motion.accelerometer({p.accel_x, p.accel_y, p.accel_z}, stamp);
-                motion.gyroscope({p.gyro_x, p.gyro_y, p.gyro_z}, stamp);
-                motion_seq = p.motion_seq;
+                slot.motion.accelerometer({p.accel_x, p.accel_y, p.accel_z}, stamp);
+                slot.motion.gyroscope({p.gyro_x, p.gyro_y, p.gyro_z}, stamp);
+                slot.motion_seq = p.motion_seq;
             }
-            motion.apply(state);
+            slot.motion.apply(state);
         } else {
             controllers::ControllerState idle;
             state.gyro_x = idle.gyro_x; state.gyro_y = idle.gyro_y; state.gyro_z = idle.gyro_z;
@@ -283,8 +321,8 @@ public:
             state.orient_x = idle.orient_x; state.orient_y = idle.orient_y;
             state.orient_z = idle.orient_z; state.orient_w = idle.orient_w;
         }
-        had_motion = p.motion;
-        static_cast<void>(s->controllers().send(controllers::SeatNumber::first(), state));
+        slot.had_motion = p.motion;
+        static_cast<void>(s->controllers().send(*seat, state));
     }
 };
 
@@ -626,7 +664,43 @@ CORE_EXPORT Result core_rest_start(const Pair *pair, const CoreCallbacks *cb, vo
     } catch (...) { return IO_ERROR; }
 }
 
-CORE_EXPORT void core_input(const VidaaPad *pad) { if (active && pad) try { active->pad(*pad); } catch (...) {} }
+CORE_EXPORT void core_input(const VidaaPad *pad) { core_input_seat(0, pad); }
+CORE_EXPORT void core_input_seat(unsigned seat, const VidaaPad *pad) {
+    if (active && pad) try { active->pad(seat, *pad); } catch (...) {}
+}
+CORE_EXPORT bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account) {
+    if (!active || seat == 0 || seat >= controllers::SeatNumber::count) return false;
+    auto target = controllers::SeatNumber::create(seat);
+    auto s = active->session_handle();
+    if (!target || !s) return false;
+    try {
+        std::optional<AccountId> as;
+        if (account) {
+            std::array<std::byte, 8> bytes{};
+            std::memcpy(bytes.data(), account, 8);
+            as = AccountId::from_bytes(bytes);
+        }
+        const auto kind = dualsense ? controllers::ControllerKind::dualsense : controllers::ControllerKind::dualshock4;
+        return static_cast<bool>(s->seats().add_player(*target, kind, as));
+    } catch (...) { return false; }
+}
+CORE_EXPORT bool core_seat_remove(unsigned seat) {
+    if (!active || seat == 0 || seat >= controllers::SeatNumber::count) return false;
+    auto target = controllers::SeatNumber::create(seat);
+    auto s = active->session_handle();
+    if (!target || !s) return false;
+    try { return static_cast<bool>(s->seats().remove_player(*target)); } catch (...) { return false; }
+}
+CORE_EXPORT unsigned core_seat_count(void) {
+    if (!active) return 0;
+    auto s = active->session_handle();
+    if (!s) return 0;
+    try {
+        unsigned n = 0;
+        for (const auto& seat : s->seats().all()) if (!seat.is_empty()) ++n;
+        return n;
+    } catch (...) { return 0; }
+}
 CORE_EXPORT void core_pin(const char *pin) {
     if (!active || !pin) return;
     if (auto s = active->session_handle()) try {
