@@ -34,11 +34,22 @@ static inline char vidaa_letter(int index, bool uppercase) {
     return index >= 0 && index < 38 ? letters[index] : 0;
 }
 
+typedef enum {
+    CONSOLE_UNKNOWN, CONSOLE_CHECKING, CONSOLE_READY,
+    CONSOLE_STANDBY, CONSOLE_OFFLINE, CONSOLE_WRONG_HOST
+} ConsoleState;
+
+typedef enum {
+    HOME_PLAY, HOME_REST, HOME_CHECK, HOME_FIND, HOME_MANUAL_IP,
+    HOME_LANGUAGE, HOME_FORGET, HOME_PAIR_AGAIN, HOME_CHANGE_IP,
+    HOME_QUALITY, HOME_DIAGNOSTICS
+} HomeAction;
+
 typedef enum { HINT, NO_REPLY, ASLEEP, NETWORK, INVALID, FAILED, LINKED, OFFLINE, NO_VIDEO, NO_STORE,
                NO_DECODER, TRY_PIN, LINK_TEMP, CLEARED, FOUND, CANNOT_SAVE, AWAKE, WRONG_HOST, CHECK_PAIR, WOKE,
                BAD_NAME, NO_NAME, LOOKUP_FAILED, PHONE_FAILED, QR_EXPIRED, PHONE_RECEIVED, SIGNIN_FAILED, BAD_CODE,
                ADDRESS_UPDATED, WAKE_TIMEOUT, BUSY_CONSOLE, REFUSED, INCOMPATIBLE, TIMED_OUT,
-               REST_FAILED, REST_SENT, SUSPENDED, WAIT_DECODER } Notice;
+               REST_FAILED, REST_SENT, REST_CONFIRMED, REST_TIMEOUT, SUSPENDED, WAIT_DECODER } Notice;
 
 enum { VIDAA_PSN_CODE_MAX = 1024 };
 
@@ -69,14 +80,17 @@ typedef struct {
     char events[5][32], report[512];
     uint32_t started;
     unsigned searched;
-    uint32_t last_wake, last_probe;
+    uint32_t last_wake, last_probe, console_checked_at;
+    ConsoleState console_state;
     unsigned retries;
     bool changing_ip, relocated, saw_other, restarting;
-    bool redraw, quit, checking, waking, storage_error, dirty;
+    bool home_probing, console_stale, check_only, rest_from_home, rest_sent, rest_saw_ready;
+    bool redraw, quit, checking, storage_error, dirty;
 } Model;
 
 static inline bool vidaa_streaming(const Model *m) {
-    return m->page == PLAYING || m->page == RESTING || (m->page == QUALITY && m->stream_menu);
+    return m->page == PLAYING || (m->page == RESTING && !m->rest_from_home && !m->rest_sent) ||
+           (m->page == QUALITY && m->stream_menu);
 }
 
 /* Smoothing is the only quality control applied to a running session. */
@@ -94,6 +108,39 @@ void diagnostic_record(Model *m, const char *event);
 void diagnostic_tick(Model *m);
 void diagnostic_report(Model *m);
 bool vidaa_save(const Profile *profile);
+static inline int vidaa_home_actions(const Model *m, HomeAction out[8]) {
+    int n = 0;
+    if (!m->settings.paired) {
+        out[n++] = HOME_FIND;
+        out[n++] = HOME_MANUAL_IP;
+        out[n++] = HOME_LANGUAGE;
+        out[n++] = HOME_QUALITY;
+        out[n++] = HOME_DIAGNOSTICS;
+        return n;
+    }
+    out[n++] = HOME_PLAY;
+    /* Rest only when the console answers awake. Manual refresh is always
+     * available except in standby, where Play itself wakes the console. */
+    if (m->console_state == CONSOLE_READY) out[n++] = HOME_REST;
+    else if (m->console_state != CONSOLE_STANDBY) out[n++] = HOME_CHECK;
+    out[n++] = HOME_LANGUAGE;
+    out[n++] = HOME_FORGET;
+    out[n++] = HOME_PAIR_AGAIN;
+    out[n++] = HOME_CHANGE_IP;
+    out[n++] = HOME_QUALITY;
+    out[n++] = HOME_DIAGNOSTICS;
+    return n;
+}
+
+static inline int vidaa_home_index(const Model *m, HomeAction action) {
+    HomeAction actions[8];
+    int count = vidaa_home_actions(m, actions);
+    for (int i = 0; i < count; ++i)
+        if (actions[i] == action) return i;
+    return -1;
+}
+
+void vidaa_foreground(Model *model);
 void vidaa_key(Model *model, VidaaKey key);
 void vidaa_tick(Model *model);
 void vidaa_suspend(Model *model);

@@ -20,12 +20,26 @@ typedef struct {
     void (*haptics)(const uint8_t *, size_t, void *);
     void (*rumble)(uint8_t, uint8_t, void *);
     void (*triggers)(const TriggerEffects *, void *);
+    void (*lightbar)(uint8_t, uint8_t, uint8_t, void *);
+    void (*player_leds)(uint8_t, void *);
     void (*blocked)(bool, void *);
 } CoreCallbacks;
 
 typedef struct {
     uint64_t video_units, keyframes;
+    uint64_t assembled_video, fec_repaired, dropped_posts, reorder_skipped, reorder_dropped;
+    uint64_t loop_errors, audio_failures;
+    uint32_t controller_pending;
     bool available, connecting;
+    bool rtt_present;
+    uint32_t rtt_us, rtt_var_us, rtt_recent_max_us;
+    bool rx_present;
+    uint32_t rx_jitter_us, rx_received, rx_lost;
+    bool vm_present;
+    uint32_t vm_throughput_bps, vm_send_interval_us, vm_recv_interval_us, vm_transfer_time_us;
+    bool socket_present;
+    uint32_t socket_buffer, late_reads, longest_read_gap_us;
+    uint32_t audio_lane_mask, speaker_lane_units;
 } CoreStats;
 
 bool core_init(void);
@@ -33,6 +47,7 @@ bool core_pair_start(const Pair *, uint32_t, const CoreCallbacks *, void *);
 bool core_wake(const Pair *);
 Result core_start(const Pair *, unsigned height, unsigned fps, unsigned mbps,
                   unsigned codec, const CoreCallbacks *, void *);
+Result core_rest_start(const Pair *, const CoreCallbacks *, void *);
 void core_input(const VidaaPad *);
 void core_pin(const char *);
 bool core_request_idr(void);

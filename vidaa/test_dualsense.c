@@ -30,6 +30,15 @@ int main(void) {
     assert(!memcmp(report+74, (uint8_t[]){0x18,0x30,0x3f,0xc0}, 4));
     assert(dualsense_trigger_report(report, false, 0, &e) == 63);
     assert(report[0] == 2 && report[1] == 12 && !memcmp(report+11,e.right,11) && !memcmp(report+22,e.left,11));
+    DualSenseLed led = {.set_rgb = true, .set_player = true, .red = 0x10, .green = 0x40, .blue = 0xff, .player = 2};
+    assert(dualsense_output_report(report, true, 7, &e, &led) == 78);
+    assert(report[4] == 0x14 && report[41] == 0x02 && report[44] == 0x02);
+    assert(report[46] == 0x0a && report[47] == 0x10 && report[48] == 0x40 && report[49] == 0xff);
+    assert(dualsense_output_report(report, false, 0, &e, &led) == 63);
+    assert(report[2] == 0x14 && report[39] == 0x02 && report[42] == 0x02);
+    assert(report[44] == 0x0a && report[45] == 0x10 && report[46] == 0x40 && report[47] == 0xff);
+    assert(player_led_mask(1) == 0x04 && player_led_mask(2) == 0x0a &&
+           player_led_mask(3) == 0x15 && player_led_mask(4) == 0x1b && !player_led_mask(0));
     int16_t pcm[64] = {-32768,32767,-1,0};
     uint8_t wave[142];
     dualsense_haptic_report(wave, 7, 11, pcm);
@@ -38,10 +47,21 @@ int main(void) {
     dualsense_reset();
     dualsense_trigger(&e);
     assert(ds.status.effects_received == 1 && ds.revision);
+    unsigned rev = ds.revision;
+    dualsense_lightbar(16, 64, 255);
+    assert(ds.led.set_rgb && ds.led.blue == 255 && ds.revision == rev + 1);
+    dualsense_lightbar(16, 64, 255);
+    assert(ds.revision == rev + 1);
+    dualsense_player_leds(1);
+    assert(ds.led.set_player && ds.led.player == 1 && ds.revision == rev + 2);
     ds.status.hd = true;
     dualsense_play(true, true);
+    /* A recorded 100-111 ms Wi-Fi burst (~10 blocks, 320 frames) must stay
+     * below the trim threshold, so no part of it is discarded. */
     for (unsigned i = 0; i < 10; ++i) dualsense_samples((const uint8_t *)pcm, sizeof pcm);
-    assert(ds.count == RING && ds.status.haptics_received == 10 && ds.status.dropped == 320-RING);
+    assert(ds.count == 320 && ds.count <= HIGH_WATER && !ds.status.dropped);
+    for (unsigned i = 0; i < 10; ++i) dualsense_samples((const uint8_t *)pcm, sizeof pcm);
+    assert(ds.count == RING && ds.status.haptics_received == 20 && ds.status.dropped == 640-RING);
     dualsense_play(false, false);
     assert(!ds.count && !ds.active);
     dualsense_samples((const uint8_t *)pcm, sizeof pcm);

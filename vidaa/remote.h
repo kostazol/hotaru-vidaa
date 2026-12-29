@@ -44,6 +44,16 @@ typedef struct {
     VideoWindow window;
     MediaStats media;
     AnnexBInfo info;
+    struct {
+        bool available, rtt_present, rx_present, vm_present, socket_present;
+        uint32_t assembled_video, fec_repaired, dropped_posts, reorder_skipped, reorder_dropped;
+        uint32_t loop_errors, audio_failures, controller_pending;
+        uint32_t rtt_us, rtt_var_us, rtt_recent_max_us;
+        uint32_t rx_jitter_us, rx_received, rx_lost;
+        uint32_t vm_throughput_bps, vm_send_interval_us, vm_recv_interval_us, vm_transfer_time_us;
+        uint32_t socket_buffer, late_reads, longest_read_gap_us;
+        uint32_t audio_lane_mask, speaker_lane_units;
+    } core;
     int quit;
     char hardware[27], failure[20];
 } VideoStatus;
@@ -59,6 +69,8 @@ bool remote_init(void);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
 Result remote_connect(const Pair *pair, VideoQuality quality);
+/* Control-only session for putting a ready console into rest mode without opening MI/ALSA. */
+Result remote_rest_console(const Pair *pair);
 /* UI-thread snapshot. The last session's diagnostics survive remote_stop. */
 VideoStatus remote_video_status(void);
 /* UI thread, zero until the first window has closed in this attempt. */

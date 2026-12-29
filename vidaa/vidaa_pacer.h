@@ -1,14 +1,25 @@
 /* Bounded adaptive playout for the VIDAA adapter. The clock uses arrival
  * time, a nominal frame interval and a conservative late-arrival margin.
- * The upstream pacer remains available as a reference in its own tests. */
+ * The upstream pacer remains available as a reference in its own tests.
+ *
+ * Auto measures pure arrival jitter against an independent nominal clock
+ * (decoupled from playout rate slewing) and keeps a slowly decaying burst
+ * envelope. TV logs show recurring 99-111 ms Wi-Fi delivery bursts, so Auto
+ * stays above that envelope between bursts while gliding cleanly to 60 ms on
+ * smooth links. Gaps longer than cap (1.8-2.0 s radio dropouts) restart the
+ * clock without inflating the reserve. */
 #pragma once
 #include <stdbool.h>
 
 typedef struct {
-    double next, reserve, min_lead, adjustment, elapsed, delay;
-    unsigned restarts, forced;
+    double next, reserve, min_lead, nominal, max_jitter, adjustment, elapsed, delay;
+    unsigned restarts, forced, hold_windows;
     bool started;
+    double envelope;
+    unsigned outages;
 } VidaaPacer;
+
+enum { VIDAA_PACER_FLOOR = 60, VIDAA_PACER_DECAY = 5 };
 
 static inline double vidaa_pacer_schedule(VidaaPacer *p, double arrival,
                                            double period, unsigned cap, bool automatic) {
@@ -18,24 +29,41 @@ static inline double vidaa_pacer_schedule(VidaaPacer *p, double arrival,
         p->started = true;
         p->reserve = automatic && cap > 150 ? 150 : cap;
         p->next = arrival + p->reserve;
-        p->min_lead = p->reserve;
-        p->delay = p->reserve;
+        p->nominal = arrival;
+        p->min_lead = p->delay = p->reserve;
+        p->max_jitter = 0;
         return p->next;
     }
+    p->nominal += period * 1.0001;
+    double jitter = 0;
+    if (arrival <= p->nominal || arrival - p->nominal > cap) p->nominal = arrival;
+    else jitter = arrival - p->nominal;
+
     double next = p->next + period + p->adjustment;
     if (next < arrival) {
+        double shortfall = arrival - next;
         ++p->restarts;
-        if (automatic && p->reserve < cap) {
+        if (automatic && shortfall > cap) {
+            /* Unbufferable dropout: resume at the current reserve. */
+            ++p->outages;
+        } else if (automatic && p->reserve < cap) {
+            double needed = p->reserve + shortfall + margin;
             p->reserve += margin;
+            if (needed > p->reserve) p->reserve = needed;
             if (p->reserve > cap) p->reserve = cap;
+            if (p->reserve > p->envelope) p->envelope = p->reserve;
         } else p->reserve = cap;
-        p->adjustment = p->elapsed = 0;
+        /* Hold reserve briefly after a burst restart before shrinking again. */
+        if (automatic) p->hold_windows = 3;
+        p->adjustment = p->elapsed = p->max_jitter = 0;
         next = arrival + p->reserve;
+        p->nominal = arrival;
         p->min_lead = p->reserve;
     } else if (next > arrival + cap) {
         /* Bound latency without collapsing a burst into identical timestamps.
-         * A frame may exceed the cap by at most one nominal interval. */
-        double earliest = p->next + period;
+         * Preserve a negative adjustment so an above-cap lead can drain back. */
+        double step = p->adjustment < 0 ? period + p->adjustment : period;
+        double earliest = p->next + step;
         double limited = arrival + cap;
         if (limited < earliest) limited = earliest;
         if (limited > arrival + cap + period) {
@@ -47,20 +75,45 @@ static inline double vidaa_pacer_schedule(VidaaPacer *p, double arrival,
     p->next = next;
     double lead = next - arrival;
     p->delay += (lead - p->delay) * 0.05;
-    if (!p->elapsed || lead < p->min_lead) p->min_lead = lead;
+    if (!p->elapsed) {
+        p->min_lead = lead;
+        p->max_jitter = jitter;
+    } else {
+        if (lead < p->min_lead) p->min_lead = lead;
+        if (jitter > p->max_jitter) p->max_jitter = jitter;
+    }
     p->elapsed += period;
     /* A delayed burst is more expensive than a few milliseconds of
      * buffering. Grow quickly, shrink only after a stable 20s window. */
     if (p->elapsed >= 20000.0) {
+        double actual = p->next - p->nominal;
+        if (automatic) {
+            double needed = p->max_jitter + margin;
+            if (needed > p->envelope) p->envelope = needed;
+            else if (!p->hold_windows) p->envelope -= VIDAA_PACER_DECAY;
+            if (p->envelope > cap) p->envelope = cap;
+            if (p->envelope < 0) p->envelope = 0;
+        }
         double change = margin - p->min_lead;
-        double minimum = automatic ? 60.0 : cap * 0.85;
-        if (change < 0 && p->reserve + change < minimum) change = minimum - p->reserve;
+        double minimum = automatic ? VIDAA_PACER_FLOOR : cap * 0.85;
+        if (automatic && p->envelope > minimum) minimum = p->envelope;
+        if (change < 0) {
+            if (automatic && p->hold_windows) {
+                --p->hold_windows;
+                change = 0;
+            } else if (actual <= minimum) {
+                change = 0;
+            } else if (actual + change < minimum) {
+                change = minimum - actual;
+            }
+        }
         double max_slow = period * 0.02, max_fast = period * 0.005;
         double adjustment = change * period / p->elapsed;
         p->adjustment = adjustment < -max_fast ? -max_fast : adjustment > max_slow ? max_slow : adjustment;
-        p->reserve += p->adjustment * p->elapsed / period;
+        p->reserve = actual + p->adjustment * p->elapsed / period;
         if (p->reserve > cap) p->reserve = cap;
-        if (p->reserve < minimum) p->reserve = minimum;
+        if (automatic && p->reserve < VIDAA_PACER_FLOOR) p->reserve = VIDAA_PACER_FLOOR;
+        if (!automatic && p->reserve < cap * 0.85) p->reserve = cap * 0.85;
         p->elapsed = 0;
     }
     return next;

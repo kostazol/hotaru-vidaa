@@ -18,6 +18,7 @@ int main(void) {
     CoreCallbacks cb = {.paired = paired};
     assert(!core_wake(&invalid));
     assert(core_start(&invalid, 720, 60, 10, STREAM_AVC, &cb, &completions) != WAIT);
+    assert(core_rest_start(&invalid, &cb, &completions) != WAIT);
     for (unsigned i = 0; i < 2; ++i) {
         /* Missing account and host are rejected locally inside the real API. */
         assert(core_pair_start(&invalid, 12345, &cb, &completions));

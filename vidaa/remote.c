@@ -23,13 +23,13 @@
 static OpusDecoder *g_decoder;
 static bool g_raw_pcm;
 static VidaaMediaQueue *g_queue;
-static bool g_registering, g_active, g_live, g_wait_pin, g_stereo, g_releasing;
+static bool g_registering, g_active, g_live, g_wait_pin, g_stereo, g_releasing, g_headless_rest;
 /* The UI owns all transitions. During shutdown it only reads this snapshot,
  * never any of the resources being joined or released by the worker. */
 static struct {
     pthread_t thread;
     atomic_bool done;
-    bool started, registration;
+    bool started, registration, headless;
     VideoStatus snapshot;
 } g_close;
 static void *g_media_token;
@@ -75,7 +75,7 @@ VideoStatus remote_video_status(void) {
     pthread_mutex_lock(&g_lock);
     VideoStatus status = g_video;
     pthread_mutex_unlock(&g_lock);
-    if (g_active) {
+    if (g_active && !g_headless_rest) {
         queue_stats(&status);
         output_stats(&status);
     }
@@ -95,7 +95,43 @@ static void close_window(uint32_t now, bool initial) {
     queue_stats(&current);
     pthread_mutex_lock(&g_lock);
     g_video.drops_known = false;
-    if (stats.available) g_video.idr_requests = (uint32_t)stats.keyframes;
+    if (stats.available) {
+        g_video.idr_requests = (uint32_t)stats.keyframes;
+        g_video.core.available = true;
+        g_video.core.assembled_video = (uint32_t)(stats.assembled_video > UINT32_MAX ? UINT32_MAX : stats.assembled_video);
+        g_video.core.fec_repaired = (uint32_t)(stats.fec_repaired > UINT32_MAX ? UINT32_MAX : stats.fec_repaired);
+        g_video.core.dropped_posts = (uint32_t)(stats.dropped_posts > UINT32_MAX ? UINT32_MAX : stats.dropped_posts);
+        g_video.core.reorder_skipped = (uint32_t)(stats.reorder_skipped > UINT32_MAX ? UINT32_MAX : stats.reorder_skipped);
+        g_video.core.reorder_dropped = (uint32_t)(stats.reorder_dropped > UINT32_MAX ? UINT32_MAX : stats.reorder_dropped);
+        g_video.core.loop_errors = (uint32_t)(stats.loop_errors > UINT32_MAX ? UINT32_MAX : stats.loop_errors);
+        g_video.core.audio_failures = (uint32_t)(stats.audio_failures > UINT32_MAX ? UINT32_MAX : stats.audio_failures);
+        g_video.core.controller_pending = stats.controller_pending;
+        g_video.core.rtt_present = stats.rtt_present;
+        g_video.core.rtt_us = stats.rtt_us;
+        g_video.core.rtt_var_us = stats.rtt_var_us;
+        g_video.core.rtt_recent_max_us = stats.rtt_recent_max_us;
+        g_video.core.rx_present = stats.rx_present;
+        g_video.core.rx_jitter_us = stats.rx_jitter_us;
+        g_video.core.rx_received = stats.rx_received;
+        g_video.core.rx_lost = stats.rx_lost;
+        g_video.core.vm_present = stats.vm_present;
+        g_video.core.vm_throughput_bps = stats.vm_throughput_bps;
+        g_video.core.vm_send_interval_us = stats.vm_send_interval_us;
+        g_video.core.vm_recv_interval_us = stats.vm_recv_interval_us;
+        g_video.core.vm_transfer_time_us = stats.vm_transfer_time_us;
+    }
+    if (stats.socket_present) {
+        g_video.core.socket_present = true;
+        g_video.core.socket_buffer = stats.socket_buffer;
+        g_video.core.late_reads = stats.late_reads;
+        g_video.core.longest_read_gap_us = stats.longest_read_gap_us;
+        g_video.rcvbuf_after = stats.socket_buffer;
+    }
+    /* Speaker probe counters come from on_audio callbacks as well as the
+     * 5 s media_health journal record, so copy them on every window. */
+    g_video.core.audio_lane_mask |= stats.audio_lane_mask;
+    if (stats.speaker_lane_units > g_video.core.speaker_lane_units)
+        g_video.core.speaker_lane_units = stats.speaker_lane_units;
     g_video.queue_drops = current.queue_drops;
     g_video.audio_drops = current.audio_drops;
     if (!initial) {
@@ -193,7 +229,7 @@ bool remote_rumble(uint8_t *left, uint8_t *right) {
 
 static void event(Result result, int reason, void *token) {
     if (token != attempt_token() || atomic_load(&g_stopping)) return;
-    if (reason) {
+    if (reason && !g_headless_rest) {
         pthread_mutex_lock(&g_lock);
         if (!g_video.quit) g_video.quit = reason;
         pthread_mutex_unlock(&g_lock);
@@ -218,6 +254,12 @@ static void rumble(uint8_t left, uint8_t right, void *token) {
 }
 static void triggers(const TriggerEffects *effects, void *token) {
     if (token == attempt_token() && !atomic_load(&g_stopping)) dualsense_trigger(effects);
+}
+static void lightbar(uint8_t r, uint8_t g, uint8_t b, void *token) {
+    if (token == attempt_token() && !atomic_load(&g_stopping)) dualsense_lightbar(r, g, b);
+}
+static void player_leds(uint8_t player, void *token) {
+    if (token == attempt_token() && !atomic_load(&g_stopping)) dualsense_player_leds(player);
 }
 
 static unsigned g_pace_start, g_pace_delay;
@@ -587,7 +629,7 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
         g_retry_software = true;
         media_open_audio();
     }
-    g_stereo = g_live = g_wait_pin = g_raw_pcm = false;
+    g_stereo = g_live = g_wait_pin = g_raw_pcm = g_headless_rest = false;
     dualsense_reset();
     g_stopping = g_mismatch = g_blocked = false;
     g_drops = g_partial_kib = g_pace_delay = 0;
@@ -623,10 +665,34 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
     return WAIT;
 }
 
+Result remote_rest_console(const Pair *p) {
+    remote_cleanup();
+    if (g_releasing) return OUTPUT_BUSY;
+    if (g_registering || g_active || !vidaa_private(p->ip)) return IO_ERROR;
+    g_live = g_wait_pin = false;
+    g_headless_rest = true;
+    atomic_store(&g_stopping, false);
+    atomic_store(&g_blocked, false);
+    g_connect_at = vidaa_time();
+    void *token = begin_attempt();
+    g_media_token = token;
+    Result started = core_rest_start(p, &callbacks, token);
+    if (started != WAIT) {
+        g_headless_rest = false;
+        return started;
+    }
+    g_active = true;
+    return WAIT;
+}
+
 Result remote_poll(Pair *target) {
     Result r = next_result();
     uint32_t now = vidaa_time();
     if (r == PAIRED) *target = g_new;
+    if (r == LIVE && g_headless_rest) {
+        g_wait_pin = false;
+        return core_rest() ? WAIT : REQUEST_FAILED;
+    }
     if (r == LIVE) {
         g_live = true;
         g_wait_pin = false;
@@ -636,11 +702,12 @@ Result remote_poll(Pair *target) {
         close_window(now, true);
     } else if (r == LOGIN_PIN || r == BAD_LOGIN_PIN) {
         g_wait_pin = true;
-    } else if (r == VIDEO_FAIL) {
+    } else if (r == VIDEO_FAIL && !g_headless_rest) {
         if (atomic_load(&g_mismatch)) strcpy(g_video.failure, "codec mismatch");
         else if (g_video.software) strcpy(g_video.failure, "H.264 decode");
     }
     if (r != WAIT || !g_active) return r;
+    if (g_headless_rest) return !g_wait_pin && now - g_connect_at >= 15000 ? RP_TIMEOUT : WAIT;
     if (!g_live) return !g_wait_pin && now - g_connect_at >= 30000 ? RP_TIMEOUT : WAIT;
     if (core_connecting()) return WAIT;
     close_window(now, false);
@@ -655,7 +722,7 @@ Result remote_poll(Pair *target) {
     return WAIT;
 }
 
-void remote_pad(const VidaaPad *p) { if (g_active) core_input(p); }
+void remote_pad(const VidaaPad *p) { if (g_active && !g_headless_rest) core_input(p); }
 
 bool remote_rest(void) { return g_active && g_live && core_rest(); }
 
@@ -669,13 +736,14 @@ void remote_login(const char *pin) {
 static const CoreCallbacks callbacks = {
     .paired = registered, .event = event, .video = video_frame, .gap = gap,
     .format = audio_header, .audio = audio_frame, .haptics = haptics,
-    .rumble = rumble, .triggers = triggers, .blocked = display_changed,
+    .rumble = rumble, .triggers = triggers, .lightbar = lightbar,
+    .player_leds = player_leds, .blocked = display_changed,
 };
 
 static void *close_attempt(void *unused) {
     (void)unused;
     core_stop();
-    if (!g_close.registration) release_media();
+    if (!g_close.registration && !g_close.headless) release_media();
     memset(&g_new, 0, sizeof g_new);
     atomic_store(&g_close.done, true);
     return NULL;
@@ -703,9 +771,10 @@ void remote_stop(void) {
     dualsense_play(false, false);
     g_close.snapshot = remote_video_status();
     g_close.registration = g_registering;
+    g_close.headless = g_headless_rest;
     g_close.started = false;
     atomic_store(&g_close.done, false);
-    g_active = g_live = g_registering = false;
+    g_active = g_live = g_registering = g_headless_rest = false;
     g_releasing = true;
     remote_cleanup();
 }

@@ -39,6 +39,12 @@ Result core_start(const Pair *p, unsigned h, unsigned fps, unsigned mbps,
     stats = (CoreStats){.available=true,.connecting=true};
     return fail_start ? IO_ERROR : WAIT;
 }
+Result core_rest_start(const Pair *p, const CoreCallbacks *cb, void *token) {
+    assert(p && cb);
+    net = *cb; net_token = token;
+    stats = (CoreStats){.available=true,.connecting=true};
+    return fail_start ? IO_ERROR : WAIT;
+}
 void core_input(const VidaaPad *p) { input = *p; }
 void core_pin(const char *p) { memcpy(last_pin,p,4); last_pin[4] = 0; }
 bool core_request_idr(void) { ++requests; ++stats.keyframes; return true; }
@@ -180,6 +186,60 @@ static void check_vidaa_pacer(void) {
     unsigned restarts = auto_delay.restarts;
     assert(vidaa_pacer_schedule(&auto_delay, later, 1000.0 / 60, 200, true) >= later);
     assert(auto_delay.restarts == restarts + 1 && auto_delay.reserve <= 200);
+
+    /* Recorded TV pattern: 60 fps, a 100 ms delivery burst every 30 s for
+     * 6 minutes. After learning the burst, Auto must not decay back below
+     * it and stall on every later burst. */
+    VidaaPacer burst = {0};
+    double period = 1000.0 / 60;
+    unsigned late_restarts = 0;
+    for (unsigned i = 0; i < 60 * 360; ++i) {
+        double arrival = i * period + 1;
+        unsigned phase = i % 1800;
+        if (phase >= 900 && phase < 906) arrival = (i - phase + 906) * period + 1;
+        unsigned before = burst.restarts;
+        double due = vidaa_pacer_schedule(&burst, arrival, period, 200, true);
+        assert(due >= arrival && due <= arrival + 200 + period + 0.01);
+        if (i >= 60 * 90) late_restarts += burst.restarts - before;
+    }
+    assert(late_restarts == 0 && burst.envelope >= 90 && burst.reserve >= 90);
+
+    /* Sparse 100 ms bursts every 90 s: Auto must still measure the real
+     * burst depth (max_lead - min_lead) even after a post-burst clamp and
+     * must not decay back to 60 ms. */
+    VidaaPacer sparse = {0};
+    unsigned sparse_late = 0;
+    for (unsigned i = 0; i < 60 * 600; ++i) {
+        double a = i * period + 1;
+        unsigned phase = i % 5400;
+        if (phase >= 2700 && phase < 2706) a = (i - phase + 2706) * period + 1;
+        unsigned before = sparse.restarts;
+        double due = vidaa_pacer_schedule(&sparse, a, period, 200, true);
+        assert(due >= a && due <= a + 200 + period + 0.01);
+        if (i >= 60 * 90) sparse_late += sparse.restarts - before;
+    }
+    assert(sparse_late == 0 && sparse.envelope >= 90 && sparse.reserve >= 90 &&
+           sparse.next - (60 * 600 - 1) * period - 1 <= 150);
+
+    /* A smooth zero-jitter line must glide down to the 60 ms floor and stay
+     * there without mistaking its own clock slew for a network burst. */
+    VidaaPacer clean = {0};
+    for (unsigned i = 0; i < 60 * 120; ++i) {
+        double a = i * period + 1;
+        double due = vidaa_pacer_schedule(&clean, a, period, 200, true);
+        if (i >= 60 * 45) assert(due - a >= 59.5 && due - a <= 62.5);
+    }
+    assert(clean.restarts == 0 && clean.reserve <= 62.0 && clean.envelope <= 30.5);
+
+    /* An isolated 1.8 s dropout cannot be buffered: it restarts the clock
+     * once without inflating the reserve to the cap. */
+    VidaaPacer drop = {0};
+    double arrival = 1, reserve = 0;
+    for (unsigned i = 0; i < 600; ++i, arrival += period) vidaa_pacer_schedule(&drop, arrival, period, 200, true);
+    reserve = drop.reserve;
+    arrival += 1800;
+    vidaa_pacer_schedule(&drop, arrival, period, 200, true);
+    assert(drop.outages == 1 && drop.restarts == 1 && drop.reserve == reserve);
 }
 
 static void check_audio_clock(void) {
@@ -325,6 +385,15 @@ int main(void) {
     low_profile=true;
     assert(remote_connect(&p,(VideoQuality){.resolution=2,.fps=1,.bitrate=3,.smoothing=2})==WAIT);
     assert(remote_video_status().height==360 && remote_video_status().fps==30);
+    stop_and_drain();
+    unsigned rests_before = rests;
+    int prior_quit = remote_video_status().quit;
+    assert(remote_rest_console(&p) == WAIT && !opened && !cpu_open);
+    remote_pad(&(VidaaPad){.buttons=1});
+    net.event(LIVE, 0, net_token);
+    assert(remote_poll(&p) == WAIT && rests == rests_before + 1);
+    net.event(STANDBY, 7, net_token);
+    assert(remote_poll(&p) == STANDBY && remote_video_status().quit == prior_quit);
     stop_and_drain();
     check_pacing(115,60,40);
     check_pacing(115,100,40);

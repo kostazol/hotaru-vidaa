@@ -65,6 +65,7 @@ static int run(void) {
                 if (m.logging == LOG_ACTIVE) vidaa_diag_mark(CHECKPOINT_FOREGROUND);
                 diagnostic_record(&m, "foreground");
                 display_reset_input();
+                vidaa_foreground(&m);
                 m.redraw = true;
             }
             focus = true;

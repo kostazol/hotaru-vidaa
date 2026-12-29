@@ -258,13 +258,30 @@ int main(int argc, char **argv) {
             m.page = HOME;
             m.settings.paired = true;
             strcpy(m.settings.pair.ip, "192.168.254.254");
-            for (Notice n = HINT; n <= WAIT_DECODER; ++n) {
-                m.notice = n;
-                m.focus = (int)n % 8;
-                vidaa_draw(&m, pixels, w, h);
-                assert(pixels[((254+47*m.focus)*w/1280)*w + 101*w/1280] == 0xff81f5ce);
-                if (argc > 1 && n == HINT) dump(en ? "paired-en" : "paired-ru", pixels, w, h);
+            const ConsoleState states[] = {CONSOLE_UNKNOWN, CONSOLE_CHECKING, CONSOLE_READY,
+                                           CONSOLE_STANDBY, CONSOLE_OFFLINE, CONSOLE_WRONG_HOST};
+            for (size_t s = 0; s < sizeof states / sizeof states[0]; ++s) {
+                m.console_state = states[s];
+                HomeAction actions[8];
+                int count = vidaa_home_actions(&m, actions);
+                for (Notice n = HINT; n <= WAIT_DECODER; ++n) {
+                    m.notice = n;
+                    m.focus = (int)n % count;
+                    vidaa_draw(&m, pixels, w, h);
+                    assert(pixels[((254+47*m.focus)*w/1280)*w + 101*w/1280] == 0xff81f5ce);
+                    if (argc > 1 && s == 2 && n == HINT) dump(en ? "paired-en" : "paired-ru", pixels, w, h);
+                }
             }
+            m.console_state = CONSOLE_READY;
+            m.notice = HINT;
+            m.rest_confirm = true;
+            for (int i = 0; i < 2; ++i) {
+                m.focus = i;
+                vidaa_draw(&m, pixels, w, h);
+                assert(pixels[(406*w/1280)*w + (335+338*i)*w/1280] == 0xff81f5ce);
+                if (argc > 1 && i == 1) dump(en ? "home-rest-en" : "home-rest-ru", pixels, w, h);
+            }
+            m.rest_confirm = false;
             m.page = DIAGNOSTICS;
             m.video = (VideoStatus){.attempted=true, .software=true, .hardware="MM_Open 9", .samples=187,
                                    .height=540, .fps=30, .mbps=5, .delay=60, .received=190, .lost=3, .queue_peak=5};

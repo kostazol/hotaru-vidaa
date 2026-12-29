@@ -36,6 +36,8 @@ void diagnostic_event(Model *m, Page next, Notice note) {
         case TIMED_OUT: event = "timed out"; break;
         case REST_FAILED: event = "rest failed"; break;
         case REST_SENT: event = "rest requested"; break;
+        case REST_CONFIRMED: event = "rest confirmed"; break;
+        case REST_TIMEOUT: event = "rest unconfirmed"; break;
         case SUSPENDED: event = "suspended"; break;
         case WAIT_DECODER: event = "decoder closing"; break;
         case FOUND: event = "found"; break;
@@ -125,7 +127,7 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
     const MediaStats *d = &v->media;
     const AnnexBInfo *a = &v->info;
     int n = snprintf(out, LAN_REPORT_SIZE,
-        "%s\nT4 %u %u %u %u %u %u\n"
+        "%s\nT5 %u %u %u %u %u %u\n"
         "W %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "AV %u %u %u %u %u %u %u\n"
         "MI2 %u %u %u %u %u %u %u %u %u\n"
@@ -133,7 +135,8 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         "PAD %u %u %u %u %u %u\n"
         "RX4 %u %u %u %u\n"
         "OUT3 %u %u %u %u %u %u %u %u\n"
-        "DS3 %u %u %u %u %u %u %u %u",
+        "DS3 %u %u %u %u %u %u %u %u\n"
+        "CORE %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
         m->report, v->rcvbuf_before, v->rcvbuf_target, v->rcvbuf_after, (unsigned)v->rcvbuf_set,
         (unsigned)v->drops_known, v->socket_drops,
         w->number, w->ms, w->frames, w->kib, w->fps10, w->kbps, w->lost, w->fec, w->restarts,
@@ -151,7 +154,16 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         w->pacing_clamps, (unsigned)v->automatic, d->clock_valid,
         (unsigned)m->controller.ds.triggers, (unsigned)m->controller.ds.hd, m->controller.ds.effects_received,
         m->controller.ds.effects, m->controller.ds.haptics_received, m->controller.ds.haptic_reports,
-        m->controller.ds.errors, m->controller.ds.dropped);
+        m->controller.ds.errors, m->controller.ds.dropped,
+        (unsigned)v->core.available, (unsigned)v->core.rtt_present, (unsigned)v->core.rx_present,
+        (unsigned)v->core.vm_present, (unsigned)v->core.socket_present, v->core.assembled_video,
+        v->core.fec_repaired, v->core.dropped_posts, v->core.reorder_skipped, v->core.reorder_dropped,
+        v->core.loop_errors, v->core.audio_failures, v->core.controller_pending,
+        v->core.rtt_us, v->core.rtt_var_us, v->core.rtt_recent_max_us,
+        v->core.rx_jitter_us, v->core.rx_lost,
+        v->core.vm_throughput_bps, v->core.vm_send_interval_us, v->core.vm_recv_interval_us,
+        v->core.vm_transfer_time_us, v->core.late_reads, v->core.longest_read_gap_us,
+        v->core.audio_lane_mask, v->core.speaker_lane_units);
     return n > 0 && n < LAN_REPORT_SIZE;
 }
 

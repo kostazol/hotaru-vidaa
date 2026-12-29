@@ -6,6 +6,7 @@
 #include <libchiaking/testing/in_memory_record_store.hpp>
 #include <libchiaking/detail/controllers/motion.hpp>
 #include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <thread>
@@ -69,12 +70,28 @@ public:
     std::shared_ptr<Session> session;
     platform::StopSource cancel;
     std::thread pairing;
-    std::atomic<bool> connecting{true}, reset_motion{false};
+    std::atomic<bool> connecting{true}, reset_motion{false}, rest_requested{false};
     std::atomic<bool> tilt{true}, deadband{true};
+    bool headless_rest{}, socket_present{};
+    uint32_t socket_buffer{}, late_reads{}, longest_read_gap_us{};
+    std::atomic<uint32_t> audio_lane_mask{0}, speaker_lane_units{0}, speaker_callback_units{0};
     controllers::MotionTracker motion;
     controllers::ControllerInput input;
     bool had_motion{}, had_touch{}, raw_audio{};
     std::uint32_t motion_seq{};
+    /* The console's own strength settings. Factors match chiaki-ng-core's
+     * ControllerMap::scaled (off 0, strong 1, medium 0.5, weak 0.33). */
+    controllers::FeedbackIntensity haptic_level{controllers::FeedbackIntensity::strong};
+    controllers::FeedbackIntensity trigger_level{controllers::FeedbackIntensity::strong};
+    static int gain_q8(controllers::FeedbackIntensity level) noexcept {
+        switch (level) {
+            case controllers::FeedbackIntensity::off: return 0;
+            case controllers::FeedbackIntensity::medium: return 128;
+            case controllers::FeedbackIntensity::weak: return 84;
+            case controllers::FeedbackIntensity::strong: break;
+        }
+        return 256;
+    }
 
     Attempt(const CoreCallbacks& callbacks, void *user) : cb(callbacks), token(user) {}
     ~Attempt() override { if (pairing.joinable()) { cancel.request_stop(); pairing.join(); } }
@@ -86,7 +103,13 @@ public:
     void on_ended(const Outcome& outcome) override {
         Result result = DISCONNECTED;
         int detail = 0;
-        if (outcome.media_fault()) result = VIDEO_FAIL;
+        if (outcome.rest() == RestOutcome::sent) {
+            result = STANDBY;
+        } else if (outcome.media_fault()) {
+            result = VIDEO_FAIL;
+        } else if (headless_rest || rest_requested.load()) {
+            result = REQUEST_FAILED;
+        }
         if (auto reason = outcome.cause()) {
             detail = static_cast<int>(*reason) + 1;
             switch (*reason) {
@@ -107,13 +130,16 @@ public:
     void on_login_pin_needed(bool rejected) override {
         if (cb.event) cb.event(rejected ? BAD_LOGIN_PIN : LOGIN_PIN, 0, token);
     }
-    void on_picture_blocked(bool blocked) override { if (cb.blocked) cb.blocked(blocked, token); }
+    void on_picture_blocked(bool blocked) override { if (!headless_rest && cb.blocked) cb.blocked(blocked, token); }
     void audio_format(const AudioFormat& format, bool raw) {
         raw_audio = raw;
         if (cb.format) cb.format({format.channels, format.rate, format.frame_size, raw}, token);
     }
-    void on_stream_description(const StreamDescription& description) override { audio_format(description.audio, false); }
+    void on_stream_description(const StreamDescription& description) override {
+        if (!headless_rest) audio_format(description.audio, false);
+    }
     auto on_video(const VideoUnit& unit) -> VideoResult override {
+        if (headless_rest) return {VideoVerdict::accepted, 0};
         if (!cb.video) return {VideoVerdict::dropped, 0};
         const auto& frame = unit.frame();
         auto header = unit.profile_header();
@@ -124,9 +150,13 @@ public:
         return {cb.video(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), frame.frames_lost(), frame.recovered(), token)
             ? VideoVerdict::accepted : VideoVerdict::recover, 0};
     }
-    void on_video_gap() override { if (cb.gap) cb.gap(token); }
+    void on_video_gap() override { if (!headless_rest && cb.gap) cb.gap(token); }
     auto on_audio(const AudioUnit& unit) -> AudioResult override {
-        if (unit.voice || unit.controller_speaker) return {};
+        if (unit.controller_speaker) {
+            speaker_callback_units.fetch_add(1, std::memory_order_relaxed);
+            return {};
+        }
+        if (headless_rest || unit.voice) return {};
         if (unit.kind == AudioUnit::Kind::format || unit.raw_pcm != raw_audio) audio_format(unit.format, unit.raw_pcm);
         if (unit.kind == AudioUnit::Kind::format) return {};
         if (!cb.audio || !cb.audio(reinterpret_cast<const uint8_t *>(unit.bytes.data()), unit.bytes.size(), token))
@@ -134,17 +164,53 @@ public:
         return {};
     }
     void on_feedback(const controllers::ControllerFeedback& feedback) override {
-        if (feedback.seat.index() != 0) return;
-        if (const auto *h = std::get_if<controllers::HapticAudio>(&feedback.fact); h && cb.haptics)
-            cb.haptics(reinterpret_cast<const uint8_t *>(h->pcm.data()), h->pcm.size(), token);
-        if (const auto *r = std::get_if<controllers::Rumble>(&feedback.fact); r && cb.rumble) cb.rumble(r->left, r->right, token);
-        if (const auto *t = std::get_if<controllers::TriggerEffects>(&feedback.fact); t && cb.triggers) {
+        if (headless_rest || feedback.seat.index() != 0) return;
+        if (const auto *hi = std::get_if<controllers::HapticIntensity>(&feedback.fact)) {
+            haptic_level = hi->level;
+            if (haptic_level == controllers::FeedbackIntensity::off && cb.rumble)
+                cb.rumble(0, 0, token);
+        }
+        if (const auto *ti = std::get_if<controllers::TriggerIntensity>(&feedback.fact)) {
+            trigger_level = ti->level;
+            if (trigger_level == controllers::FeedbackIntensity::off && cb.triggers) {
+                ::TriggerEffects off{};
+                off.left[0] = off.right[0] = 5;
+                cb.triggers(&off, token);
+            }
+        }
+        const int gain = gain_q8(haptic_level);
+        if (const auto *h = std::get_if<controllers::HapticAudio>(&feedback.fact); h && cb.haptics && gain) {
+            auto pcm = h->pcm;
+            if (gain == 256 || pcm.size() > controllers::HapticAudio::max_bytes || pcm.size() % 2) {
+                cb.haptics(reinterpret_cast<const uint8_t *>(pcm.data()), pcm.size(), token);
+            } else {
+                uint8_t scaled[controllers::HapticAudio::max_bytes];
+                for (std::size_t i = 0; i + 1 < pcm.size(); i += 2) {
+                    auto v = static_cast<int16_t>(static_cast<uint16_t>(std::to_integer<uint8_t>(pcm[i])) |
+                                                  static_cast<uint16_t>(std::to_integer<uint8_t>(pcm[i + 1])) << 8);
+                    auto s = static_cast<uint16_t>(static_cast<int16_t>(v * gain / 256));
+                    scaled[i] = static_cast<uint8_t>(s);
+                    scaled[i + 1] = static_cast<uint8_t>(s >> 8);
+                }
+                cb.haptics(scaled, pcm.size(), token);
+            }
+        }
+        if (const auto *r = std::get_if<controllers::Rumble>(&feedback.fact); r && cb.rumble)
+            cb.rumble(static_cast<uint8_t>(r->left * gain / 256), static_cast<uint8_t>(r->right * gain / 256), token);
+        if (const auto *t = std::get_if<controllers::TriggerEffects>(&feedback.fact); t && cb.triggers &&
+            trigger_level != controllers::FeedbackIntensity::off) {
             auto packed = t->packed();
             ::TriggerEffects out{};
             std::memcpy(out.left, packed.data(), 11);
             std::memcpy(out.right, packed.data() + 11, 11);
             cb.triggers(&out, token);
         }
+        if (const auto *lb = std::get_if<controllers::Lightbar>(&feedback.fact); lb && cb.lightbar)
+            cb.lightbar(lb->colour.red, lb->colour.green, lb->colour.blue, token);
+        if (const auto *sc = std::get_if<controllers::SeatConfirmed>(&feedback.fact); sc && cb.lightbar)
+            cb.lightbar(sc->colour.red, sc->colour.green, sc->colour.blue, token);
+        if (const auto *pl = std::get_if<controllers::PlayerLeds>(&feedback.fact); pl && cb.player_leds)
+            cb.player_leds(pl->player, token);
         if (std::holds_alternative<controllers::MotionReset>(feedback.fact)) reset_motion = true;
         if (const auto *m = std::get_if<controllers::MotionSettings>(&feedback.fact)) {
             tilt = m->tilt_correction != 0;
@@ -262,6 +328,30 @@ CORE_EXPORT Result core_start(const Pair *pair, unsigned height, unsigned fps, u
     } catch (...) { return IO_ERROR; }
 }
 
+CORE_EXPORT Result core_rest_start(const Pair *pair, const CoreCallbacks *cb, void *token) {
+    if (active || !pair || !cb) return IO_ERROR;
+    try {
+        auto attempt = std::make_unique<Attempt>(*cb, token);
+        attempt->headless_rest = true;
+        if (!attempt->context.open()) return IO_ERROR;
+        auto player = attempt->context.player(*pair);
+        auto console = attempt->context.restore(*pair);
+        if (!player || !console) return REQUEST_FAILED;
+        auto picture = PictureRequest::create(360, 30, 2000, VideoCodec::h264);
+        if (!picture) return IO_ERROR;
+        Preferences preferences;
+        preferences.picture = *picture;
+        preferences.sound = SoundRequest::create(2)->with_audio_profiles(false);
+        preferences.output = *OutputRequest::create(640, false);
+        preferences.reconnect_after_drop = false;
+        auto started = attempt->context.core->play().start_on_console(player, console, preferences, *attempt, *attempt);
+        if (!started) return started.error().kind() == StartRefusal::Kind::busy ? RP_IN_USE : REQUEST_FAILED;
+        attempt->session = *started;
+        active = std::move(attempt);
+        return WAIT;
+    } catch (...) { return IO_ERROR; }
+}
+
 CORE_EXPORT void core_input(const VidaaPad *pad) { if (active && pad) try { active->pad(*pad); } catch (...) {} }
 CORE_EXPORT void core_pin(const char *pin) {
     if (active && active->session && pin) try {
@@ -272,14 +362,127 @@ CORE_EXPORT bool core_request_idr(void) {
     try { return active && active->session && active->session->request_keyframe(); } catch (...) { return false; }
 }
 CORE_EXPORT bool core_rest(void) {
-    try { return active && active->session && active->session->leave(Leave::rest_console); } catch (...) { return false; }
+    try {
+        if (!active || !active->session) return false;
+        active->rest_requested = true;
+        return active->session->leave(Leave::rest_console);
+    } catch (...) { return false; }
 }
 CORE_EXPORT bool core_connecting(void) { return active && active->connecting.load(); }
 CORE_EXPORT CoreStats core_stats(void) {
     CoreStats result{};
     if (active && active->session) try {
+        const auto& journal = active->session->journal();
+        auto clamp32 = [](std::uint64_t v) -> uint32_t {
+            return v > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(v);
+        };
+        auto parse_u32 = [&clamp32](std::string_view msg, std::string_view key, uint32_t& out) -> bool {
+            auto pos = msg.find(key);
+            if (pos == std::string_view::npos) return false;
+            pos += key.size();
+            if (pos >= msg.size() || msg[pos] < '0' || msg[pos] > '9') return false;
+            std::uint64_t v = 0;
+            while (pos < msg.size() && msg[pos] >= '0' && msg[pos] <= '9') {
+                unsigned d = static_cast<unsigned>(msg[pos++] - '0');
+                if (v > (UINT64_MAX - d) / 10u) v = UINT64_MAX;
+                else v = v * 10u + d;
+            }
+            out = clamp32(v);
+            return true;
+        };
+        if (journal) {
+            for (int i = 0; i < 256; ++i) {
+                auto entry = journal->read();
+                if (!entry) break;
+                auto msg = entry->message();
+                if (msg.find(" media_health ") == std::string_view::npos) continue;
+                uint32_t buf = 0, late = 0, gap = 0;
+                bool ok = parse_u32(msg, "socket_buffer=", buf);
+                ok = parse_u32(msg, "late_reads=", late) && ok;
+                ok = parse_u32(msg, "longest_read_gap_us=", gap) && ok;
+                if (ok) {
+                    active->socket_present = true;
+                    active->socket_buffer = buf;
+                    active->late_reads = late;
+                    active->longest_read_gap_us = gap;
+                }
+                auto lanes_pos = msg.find("audio_lanes=");
+                if (lanes_pos != std::string_view::npos) {
+                    lanes_pos += 12;
+                    uint32_t mask = 0, speaker_units = 0;
+                    if (msg.substr(lanes_pos, 4) != "none") {
+                        while (lanes_pos < msg.size() && msg[lanes_pos] >= '0' && msg[lanes_pos] <= '9') {
+                            unsigned tag = 0;
+                            while (lanes_pos < msg.size() && msg[lanes_pos] >= '0' && msg[lanes_pos] <= '9')
+                                tag = tag * 10u + static_cast<unsigned>(msg[lanes_pos++] - '0');
+                            if (lanes_pos >= msg.size() || msg[lanes_pos] != ':') break;
+                            ++lanes_pos;
+                            std::uint64_t units = 0;
+                            while (lanes_pos < msg.size() && msg[lanes_pos] >= '0' && msg[lanes_pos] <= '9') {
+                                unsigned d = static_cast<unsigned>(msg[lanes_pos++] - '0');
+                                units = units > (UINT64_MAX - d) / 10u ? UINT64_MAX : units * 10u + d;
+                            }
+                            if (units > 0 && tag < 32) {
+                                mask |= (1u << tag);
+                                if (tag >= 6 && tag < 10) {
+                                    uint32_t add = clamp32(units);
+                                    speaker_units = speaker_units > UINT32_MAX - add ? UINT32_MAX : speaker_units + add;
+                                }
+                            }
+                            if (lanes_pos < msg.size() && msg[lanes_pos] == ',') ++lanes_pos;
+                            else break;
+                        }
+                    }
+                    active->audio_lane_mask.store(mask, std::memory_order_relaxed);
+                    active->speaker_lane_units.store(speaker_units, std::memory_order_relaxed);
+                }
+            }
+        }
         auto stats = active->session->statistics();
-        result = {stats.link.video_units, stats.video.keyframe_requests, stats.link.available, active->connecting.load()};
+        result.video_units = stats.link.video_units;
+        result.keyframes = stats.video.keyframe_requests;
+        result.assembled_video = stats.link.assembled_video;
+        result.fec_repaired = stats.link.fec_repaired_frames;
+        result.dropped_posts = stats.link.dropped_posts;
+        result.reorder_skipped = stats.link.reorder_skipped;
+        result.reorder_dropped = stats.link.reorder_dropped;
+        result.loop_errors = stats.loop_errors;
+        result.audio_failures = stats.audio_failures;
+        result.controller_pending = clamp32(stats.controller_pending);
+        result.available = stats.link.available;
+        result.connecting = active->connecting.load();
+        if (stats.link.round_trip.present) {
+            result.rtt_present = true;
+            result.rtt_us = clamp32(stats.link.round_trip.smoothed_us);
+            result.rtt_var_us = clamp32(stats.link.round_trip.variation_us);
+            result.rtt_recent_max_us = clamp32(stats.link.round_trip.recent_max_us);
+        }
+        if (stats.link.reception.present) {
+            result.rx_present = true;
+            result.rx_jitter_us = clamp32(stats.link.reception.jitter_us);
+            result.rx_received = clamp32(stats.link.reception.received);
+            result.rx_lost = clamp32(stats.link.reception.lost);
+        }
+        if (stats.link.video_metrics.present) {
+            auto clamp_pos = [&clamp32](std::int32_t v) -> uint32_t {
+                return v > 0 ? clamp32(static_cast<std::uint64_t>(v)) : 0u;
+            };
+            result.vm_present = true;
+            result.vm_throughput_bps = clamp32(stats.link.video_metrics.throughput_bps);
+            result.vm_send_interval_us = clamp_pos(stats.link.video_metrics.send_interval_us);
+            result.vm_recv_interval_us = clamp_pos(stats.link.video_metrics.receive_interval_us);
+            result.vm_transfer_time_us = clamp_pos(stats.link.video_metrics.transfer_time_us);
+        }
+        if (active->socket_present) {
+            result.socket_present = true;
+            result.socket_buffer = active->socket_buffer;
+            result.late_reads = active->late_reads;
+            result.longest_read_gap_us = active->longest_read_gap_us;
+        }
+        result.audio_lane_mask = active->audio_lane_mask.load(std::memory_order_relaxed);
+        uint32_t spk = active->speaker_lane_units.load(std::memory_order_relaxed);
+        uint32_t spk_cb = active->speaker_callback_units.load(std::memory_order_relaxed);
+        result.speaker_lane_units = spk > spk_cb ? spk : spk_cb;
     } catch (...) {}
     return result;
 }

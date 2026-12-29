@@ -63,9 +63,19 @@
       "tests": ["test_model.c"], "tv": "pending"
     },
     {
-      "id": "wake", "status": "adapted", "behavior": "Wake, recheck, connect and cancel with a deadline",
+      "id": "wake", "status": "adapted", "behavior": "Play from standby wakes, rechecks, connects and cancels with a deadline",
       "source": ["src/app.c"], "adapters": ["model.c","core_bridge.cpp"],
       "tests": ["test_model.c","test_core_bridge.c"], "tv": "pending"
+    },
+    {
+      "id": "home-status", "status": "adapted", "behavior": "Asynchronous PS5 power status probe and dynamic actions on HOME with focus preservation",
+      "source": ["src/app.c"], "adapters": ["model.c","draw.c","search.c","main.c"],
+      "tests": ["test_model.c","test_draw.c"], "tv": "pending"
+    },
+    {
+      "id": "home-rest", "status": "adapted", "behavior": "Put a ready PS5 into rest mode from HOME via a control-only session with confirmation and standby check",
+      "source": ["src/app.c","src/ui/stream_menu.c"], "adapters": ["model.c","draw.c","remote.c","core_bridge.cpp"],
+      "tests": ["test_model.c","test_draw.c","test_remote.c","test_core_bridge.c"], "tv": "pending"
     },
     {
       "id": "reconnect", "status": "adapted", "behavior": "Bounded retry only for busy after intentional restart",
@@ -169,12 +179,12 @@
       "tests": ["test_lifecycle.cpp","test_model.c","test_display.c","test_lanlog.c"], "tv": "pending"
     },
     {
-      "id": "telemetry", "status": "adapted", "behavior": "Core aggregate video, frame, output and controller windows, opt-in T4 reports",
+      "id": "telemetry", "status": "adapted", "behavior": "Core aggregate video, frame, output, SessionJournal socket and controller windows, opt-in T5 reports",
       "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["diagnostics.c","lanlog.c","remote.c","media.c","core_bridge.cpp"],
       "tests": ["test_lanlog.c","test_remote.c","test_media.c"], "tv": "pending"
     },
     {
-      "id": "dualsense-output", "status": "adapted", "behavior": "Optional matched DualSense USB or Bluetooth trigger and waveform output",
+      "id": "dualsense-output", "status": "adapted", "behavior": "Optional matched DualSense USB or Bluetooth trigger, waveform, intensity, lightbar and player LED output",
       "source": ["chiaki-ng","src/input/gamepad.c","src/chiaki/session_real.c"], "adapters": ["dualsense.c","dualsense.h","pad.c","remote.c","main.c","core_bridge.cpp"],
       "tests": ["test_dualsense.c","test_remote.c","test_pad.c"], "tv": "pending"
     },
@@ -206,7 +216,20 @@
       "id": "wan", "status": "excluded", "behavior": "PS4, Internet play and saved PSN sessions",
       "source": ["src/chiaki/session_real.c","src/app.c"], "adapters": [],
       "tests": [], "tv": "n/a",
-      "reason": "This client targets one PS5 on the local network."
+      "reason": "0.2.0 Beta targets one PS5 on the local network; scheduled sequentially after TV acceptance via persistent core stores (Stage 3), multi-console/PS4 (Stage 4) and WAN routing (Stage 5)."
     }
-  ]
+  ],
+  "decisions": {
+    "cc0652a6f605d095f405eece65459bdadead5482": {
+      "recovery": {"decision": "Reviewed. On-console 30 fps bitrate cap of 100 Mbit/s; VIDAA quality_rates top out at 50 Mbit/s, so requested pictures are unchanged.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
+      "cancel": {"decision": "Reviewed. Bitrate cap only; start and cancellation paths are unchanged.", "test": "test_core_bridge.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
+      "prohibited": {"decision": "Reviewed. Bitrate cap only; picture-blocked events are unchanged.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
+      "loss": {"decision": "Reviewed. Bitrate cap only; loss accounting is unchanged.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
+      "redundancy": {"decision": "Reviewed. Bitrate cap only; FEC is unchanged.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
+      "psn": {"decision": "Reviewed. Bitrate cap only; account and pairing are unchanged.", "test": "test_psn.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
+      "telemetry": {"decision": "Reviewed. Bitrate cap only; statistics and journal are unchanged.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
+      "dualsense-output": {"decision": "Reviewed. Bitrate cap only; controller feedback is unchanged.", "test": "test_dualsense.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
+      "controller-speaker": {"decision": "Reviewed. Bitrate cap only; LAN speaker lanes stay cloud-only upstream.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"}
+    }
+  }
 }

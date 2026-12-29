@@ -135,8 +135,8 @@ bool lanlog_begin(const char *ip, uint32_t now) {
  * reject URLs, key/value input, control characters and extra lines. */
 static bool metrics(const char *line) {
     static const struct { const char *tag; unsigned fields; } rows[] = {
-        {"T4", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
-        {"RX4", 4}, {"OUT3", 8}, {"DS3", 8}
+        {"T5", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
+        {"RX4", 4}, {"OUT3", 8}, {"DS3", 8}, {"CORE", 26}
     };
     for (unsigned i = 0; i < sizeof rows / sizeof *rows; ++i) {
         if (i && *line++ != '\n') return false;

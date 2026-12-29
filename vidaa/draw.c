@@ -122,6 +122,8 @@ static const char *const notes[][2] = {
     [TIMED_OUT] = {"Время ожидания PS5 истекло. Проверьте сеть.", "PS5 timed out. Check your network."},
     [REST_FAILED] = {"Не удалось перевести PS5 в режим покоя.", "Could not put PS5 in rest mode."},
     [REST_SENT] = {"Отправлен запрос на переход в режим покоя.", "Rest mode requested."},
+    [REST_CONFIRMED] = {"PS5 переведена в режим покоя.", "PS5 is now in rest mode."},
+    [REST_TIMEOUT] = {"Режим покоя не подтверждён. Проверьте PS5.", "Rest mode not confirmed. Check your PS5."},
     [WAIT_DECODER] = {"Завершается прошлый сеанс. Повторите позже.", "Previous session is closing. Try again shortly."},
     [SUSPENDED] = {"Сеанс прерван при сворачивании приложения.", "Session interrupted while the app was in the background."}
 };
@@ -140,33 +142,74 @@ static void gamepad(void) {
 }
 
 #define TR(ru, en) (english ? (en) : (ru))
+static void rest_confirm_dialog(const Model *m, bool english) {
+    box(272, 202, 736, 300, 24, BG);
+    text(312, 280, 656, TITLE, INK, TR("Перевести PS5 в режим покоя?", "Put PS5 in rest mode?"), true);
+    text(312, 335, 656, LABEL, MUTED, m->page == HOME ?
+         TR("Несохранённый прогресс в играх может быть потерян.", "Unsaved game progress may be lost.") :
+         TR("Сеанс Remote Play завершится.", "The Remote Play session will end."), true);
+    button(314, 387, 314, 64, m->focus == 0, TR("Отмена", "Cancel"));
+    button(652, 387, 314, 64, m->focus == 1, TR("Режим покоя", "Rest mode"));
+}
+
+static const char *home_action_label(HomeAction action, ConsoleState state, bool english) {
+    switch (action) {
+        case HOME_PLAY:
+            return state == CONSOLE_STANDBY ? TR("Играть (разбудит PS5)", "Play (wakes PS5)") :
+                                              TR("Играть", "Play");
+        case HOME_REST: return TR("В режим покоя", "Rest mode");
+        case HOME_CHECK: return TR("Проверить снова", "Check again");
+        case HOME_FIND: return TR("Найти PS5", "Find PS5");
+        case HOME_MANUAL_IP: return TR("Ввести IP вручную", "Enter IP manually");
+        case HOME_LANGUAGE: return TR("Язык   /   English", "Language   /   Русский");
+        case HOME_FORGET: return TR("Забыть консоль", "Forget console");
+        case HOME_PAIR_AGAIN: return TR("Связать заново", "Pair again");
+        case HOME_CHANGE_IP: return TR("Сменить IP", "Change IP address");
+        case HOME_QUALITY: return TR("Качество игры", "Stream settings");
+        case HOME_DIAGNOSTICS: return TR("Диагностика (QR)", "Diagnostics (QR)");
+    }
+    return "";
+}
+
 static void home(const Model *m, bool english) {
     bool paired = m->settings.paired;
-    const char *controls[] = {
-        paired ? TR("Играть", "Play") : TR("Найти PS5", "Find PS5"),
-        paired ? TR("Разбудить PS5", "Wake PS5") : TR("Ввести IP вручную", "Enter IP manually"),
-        TR("Язык   /   English", "Language   /   Русский"),
-        TR("Забыть консоль", "Forget console"), TR("Связать заново", "Pair again"),
-        TR("Сменить IP", "Change IP address")};
     gamepad();
     text(80, paired ? 178 : 196, 570, HERO, INK, paired ? TR("Ваша PS5", "Your PS5") : TR("Подключить PS5", "Connect PS5"), false);
     const char *status = notes[m->notice][english];
     char summary[128];
-    if (paired && m->notice == HINT) {
-        snprintf(summary, sizeof summary, TR("%s   •   Кнопка \"Играть\" разбудит PS5", "%s   •   Play wakes PS5"), m->settings.pair.ip);
-        status = summary;
-    } else if (m->notice == NO_REPLY && m->searched) {
-        snprintf(summary, sizeof summary, TR("Нет ответа. Запросов по IP: %u", "No reply. Direct requests: %u"), m->searched);
-        status = summary;
+    if (paired) {
+        const char *power = m->console_state == CONSOLE_READY ? TR("PS5 включена", "PS5 is on") :
+                            m->console_state == CONSOLE_STANDBY ? TR("PS5 в режиме покоя", "PS5 is in rest mode") :
+                            m->console_state == CONSOLE_OFFLINE ? TR("PS5 не отвечает", "PS5 is unreachable") :
+                            m->console_state == CONSOLE_WRONG_HOST ? TR("Другая консоль по IP", "Different PS5 at IP") :
+                            TR("Проверяем PS5…", "Checking PS5…");
+        unsigned power_color = m->console_state == CONSOLE_READY ? FOCUS :
+                               m->console_state == CONSOLE_STANDBY ? MUTED :
+                               m->console_state == CONSOLE_OFFLINE || m->console_state == CONSOLE_WRONG_HOST ? AMBER : MUTED;
+        text(355, 172, 295, LABEL, power_color, power, false);
+        if (m->notice != HINT) {
+            text(80, 218, 577, BODY, m->notice == REST_CONFIRMED || m->notice == LINKED ? FOCUS : AMBER, status, false);
+        } else {
+            snprintf(summary, sizeof summary, "%s   •   %s", m->settings.pair.ip,
+                     m->console_state == CONSOLE_STANDBY ? TR("Играть разбудит PS5", "Play wakes PS5") :
+                     m->console_state == CONSOLE_READY ? TR("Готова к игре", "Ready to play") :
+                     TR("Проверка статуса", "Status check"));
+            text(80, 218, 577, BODY, MUTED, summary, false);
+        }
+    } else {
+        if (m->notice == NO_REPLY && m->searched) {
+            snprintf(summary, sizeof summary, TR("Нет ответа. Запросов по IP: %u", "No reply. Direct requests: %u"), m->searched);
+            status = summary;
+        }
+        text(80, 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
     }
-    if (paired && m->notice == ASLEEP) status = TR("PS5 в режиме покоя. Разбудите консоль.", "Your PS5 is in rest mode. Select Wake PS5.");
-    text(80, paired ? 218 : 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
-    int total = paired ? 8 : 5;
+    HomeAction actions[8];
+    int total = vidaa_home_actions(m, actions);
     for (int i = 0; i < total; i++) {
-        const char *label = i == total-1 ? TR("Диагностика (QR)", "Diagnostics (QR)") :
-            i == total-2 ? TR("Качество игры", "Stream settings") : controls[i];
-        button(82, paired ? 242+i*47 : 275+i*66, 480, paired ? 38 : 52, i == m->focus, label);
+        button(82, paired ? 242+i*47 : 275+i*66, 480, paired ? 38 : 52, i == m->focus,
+               home_action_label(actions[i], m->console_state, english));
     }
+    if (m->rest_confirm) rest_confirm_dialog(m, english);
     char mode[100];
     VideoQuality q = m->settings.quality;
     snprintf(mode, sizeof mode, TR("Профиль  /  %s  /  %up%u  /  %u Мбит/с", "Profile  /  %s  /  %up%u  /  %u Mbps"),
@@ -460,11 +503,7 @@ static void controller_status(const Model *m, bool english) {
 
 static void stream_panel(const Model *m, bool english) {
     if (m->rest_confirm) {
-        box(272, 202, 736, 300, 24, BG);
-        text(312, 280, 656, TITLE, INK, TR("Перевести PS5 в режим покоя?", "Put PS5 in rest mode?"), true);
-        text(312, 335, 656, LABEL, MUTED, TR("Сеанс Remote Play завершится.", "The Remote Play session will end."), true);
-        button(314, 387, 314, 64, m->focus == 0, TR("Отмена", "Cancel"));
-        button(652, 387, 314, 64, m->focus == 1, TR("Режим покоя", "Rest mode"));
+        rest_confirm_dialog(m, english);
         return;
     }
     box(64, 24, 540, 654, 24, BG);
@@ -584,7 +623,9 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
         const char *hint = m->page == CONNECTING && m->video.software ?
             TR("Резервный режим 540p 30 кадров/с", "Software fallback 540p 30 fps") : "";
         if (m->page == RESTING) {
-            hint = TR("Ожидаем ответ PS5 до 3 секунд.", "Waiting up to 3 seconds for PS5 to respond.");
+            hint = m->rest_sent ?
+                TR("Ожидаем подтверждение режима покоя до 25 секунд.", "Waiting up to 25 seconds for rest mode confirmation.") :
+                TR("Отправляем команду перехода в режим покоя…", "Sending rest mode command…");
         } else if (m->page == WAKING) {
             hint = TR("Ожидаем ответ PS5 до 25 секунд.", "Waiting up to 25 seconds for PS5 to respond.");
         } else if (closing) {
