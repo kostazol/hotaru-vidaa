@@ -75,6 +75,7 @@ public:
     bool headless_rest{}, socket_present{};
     uint32_t socket_buffer{}, late_reads{}, longest_read_gap_us{};
     std::atomic<uint32_t> audio_lane_mask{0}, speaker_lane_units{0}, speaker_callback_units{0};
+    std::atomic<uint16_t> last_frame_index{0};
     controllers::MotionTracker motion;
     controllers::ControllerInput input;
     bool had_motion{}, had_touch{}, raw_audio{};
@@ -142,6 +143,7 @@ public:
         if (headless_rest) return {VideoVerdict::accepted, 0};
         if (!cb.video) return {VideoVerdict::dropped, 0};
         const auto& frame = unit.frame();
+        last_frame_index.store(frame.frame_index(), std::memory_order_relaxed);
         auto header = unit.profile_header();
         if (!frame.profile_header() && !header.empty() &&
             !cb.video(reinterpret_cast<const uint8_t *>(header.data()), header.size(), 0, false, token))
@@ -360,6 +362,15 @@ CORE_EXPORT void core_pin(const char *pin) {
 }
 CORE_EXPORT bool core_request_idr(void) {
     try { return active && active->session && active->session->request_keyframe(); } catch (...) { return false; }
+}
+CORE_EXPORT void core_video_presented(void) {
+    if (active && active->session && !active->headless_rest)
+        static_cast<void>(active->session->video_presented());
+}
+CORE_EXPORT void core_video_rejected(int cause) {
+    if (active && active->session && !active->headless_rest) try {
+        active->session->video_rejected(active->last_frame_index.load(std::memory_order_relaxed), cause);
+    } catch (...) {}
 }
 CORE_EXPORT bool core_rest(void) {
     try {

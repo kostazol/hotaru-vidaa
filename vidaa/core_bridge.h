@@ -51,6 +51,8 @@ Result core_rest_start(const Pair *, const CoreCallbacks *, void *);
 void core_input(const VidaaPad *);
 void core_pin(const char *);
 bool core_request_idr(void);
+void core_video_presented(void);
+void core_video_rejected(int cause);
 bool core_rest(void);
 bool core_connecting(void);
 CoreStats core_stats(void);

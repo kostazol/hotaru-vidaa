@@ -27,6 +27,8 @@ int main(void) {
         core_stop();
     }
     assert(!core_request_idr() && !core_rest());
+    core_video_presented();
+    core_video_rejected(-1);
     assert(!core_stats().available);
     puts("PASS: Chiaki-ng Core startup, actual input validation, asynchronous pairing cleanup and C ABI");
     return 0;

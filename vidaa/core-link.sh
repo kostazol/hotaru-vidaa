@@ -18,7 +18,8 @@ if [[ ${CORE_COMPILE_ONLY:-0} == 1 ]]; then exit 0; fi
 cat > "$work/core-exports.map" <<'EOF'
 {
   global: core_init; core_pair_start; core_wake; core_start; core_rest_start; core_input;
-          core_pin; core_request_idr; core_rest; core_connecting; core_stats; core_stop;
+          core_pin; core_request_idr; core_video_presented; core_video_rejected; core_rest;
+          core_connecting; core_stats; core_stop;
   local: *;
 };
 EOF

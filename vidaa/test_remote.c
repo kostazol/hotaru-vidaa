@@ -47,7 +47,10 @@ Result core_rest_start(const Pair *p, const CoreCallbacks *cb, void *token) {
 }
 void core_input(const VidaaPad *p) { input = *p; }
 void core_pin(const char *p) { memcpy(last_pin,p,4); last_pin[4] = 0; }
+static unsigned presented_calls, rejected_calls;
 bool core_request_idr(void) { ++requests; ++stats.keyframes; return true; }
+void core_video_presented(void) { ++presented_calls; }
+void core_video_rejected(int cause) { (void)cause; ++rejected_calls; }
 bool core_rest(void) { ++rests; return true; }
 bool core_connecting(void) { return stats.connecting; }
 CoreStats core_stats(void) { return stats; }
@@ -371,8 +374,10 @@ int main(void) {
     assert(remote_connect(&p,(VideoQuality){0})==WAIT && cpu_open);
     connected(&p);
     send_media();
+    assert(remote_poll(&p) == WAIT);
     stop_and_drain();
     assert(!opened && !cpu_open && remote_video_status().audio==1);
+    assert(presented_calls > 0);
     expect_cpu=false; allow_media=true;
     fail_start=true;
     assert(remote_connect(&p,(VideoQuality){0})==IO_ERROR && !opened && !g_queue);
@@ -388,12 +393,14 @@ int main(void) {
     stop_and_drain();
     unsigned rests_before = rests;
     int prior_quit = remote_video_status().quit;
+    unsigned presented_before = presented_calls, rejected_before = rejected_calls;
     assert(remote_rest_console(&p) == WAIT && !opened && !cpu_open);
     remote_pad(&(VidaaPad){.buttons=1});
     net.event(LIVE, 0, net_token);
     assert(remote_poll(&p) == WAIT && rests == rests_before + 1);
     net.event(STANDBY, 7, net_token);
     assert(remote_poll(&p) == STANDBY && remote_video_status().quit == prior_quit);
+    assert(presented_calls == presented_before && rejected_calls == rejected_before);
     stop_and_drain();
     check_pacing(115,60,40);
     check_pacing(115,100,40);

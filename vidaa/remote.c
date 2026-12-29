@@ -394,6 +394,8 @@ static bool audio_frame(const uint8_t *buf, size_t len, void *token) {
 /* A rejection may happen on either side of the queue. An IDR already
  * queued before that failure cannot acknowledge recovery from it. */
 static atomic_uint g_requested_epoch, g_accepted_epoch;
+static atomic_uint g_presented_seq, g_rejected_seq;
+static unsigned g_reported_presented, g_reported_rejected;
 static uint32_t g_last_idr;
 static bool g_idr_attempted;
 static unsigned g_idr_epoch, g_idr_tries;
@@ -413,6 +415,19 @@ static void display_changed(bool blocked, void *token) {
 }
 
 bool remote_display_blocked(void) { return g_active && atomic_load(&g_blocked); }
+
+static void sync_video_feedback(void) {
+    unsigned presented = atomic_load(&g_presented_seq);
+    if (presented != g_reported_presented) {
+        g_reported_presented = presented;
+        core_video_presented();
+    }
+    unsigned rejected = atomic_load(&g_rejected_seq);
+    if (rejected != g_reported_rejected) {
+        g_reported_rejected = rejected;
+        core_video_rejected(-1);
+    }
+}
 
 static void retry_keyframe(uint32_t now) {
     unsigned requested = atomic_load(&g_requested_epoch);
@@ -560,10 +575,14 @@ static void play_video(const uint8_t *bytes, size_t len, uint32_t arrival, unsig
     pthread_mutex_unlock(&g_lock);
     if (result < 0) {
         if (header) remember_header(&g_output_header, bytes, len);
+        atomic_fetch_add(&g_rejected_seq, 1);
         recover();
         if (++g_drops >= 12) publish(g_media_token, VIDEO_FAIL);
     } else if (info.picture) {
-        if (result > 0) atomic_store(&g_last_video, end);
+        if (result > 0) {
+            atomic_store(&g_last_video, end);
+            atomic_fetch_add(&g_presented_seq, 1);
+        }
         if (info.idr) atomic_store(&g_accepted_epoch, epoch);
         g_drops = 0;
     }
@@ -638,6 +657,8 @@ Result remote_connect(const Pair *p, VideoQuality quality) {
     g_audio_clock = (AudioClock){0};
     g_rx_header.size = g_output_header.size = 0;
     g_requested_epoch = g_accepted_epoch = 0;
+    g_presented_seq = g_rejected_seq = 0;
+    g_reported_presented = g_reported_rejected = 0;
     g_idr_epoch = g_idr_tries = 0;
     g_delay = g_video.delay;
     g_av_delay = g_video.automatic ? 150u : g_video.delay;
@@ -712,6 +733,7 @@ Result remote_poll(Pair *target) {
     if (core_connecting()) return WAIT;
     close_window(now, false);
     if (remote_display_blocked()) return WAIT;
+    sync_video_feedback();
     retry_keyframe(now);
     /* A worker can publish a later timestamp while we are reading procfs. */
     uint32_t last = atomic_load(&g_last_video);
