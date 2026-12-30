@@ -4,6 +4,7 @@
 #define _DEFAULT_SOURCE
 #endif
 #include "dualsense.h"
+#include "../src/input/dstrigger.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -33,14 +34,17 @@ bool dualsense_same_identity(const DualSenseIdentity *a, const DualSenseIdentity
     return *a->physical && *b->physical && !strcmp(a->physical, b->physical);
 }
 static void append_crc(uint8_t *report, size_t n) {
-    uint32_t crc = UINT32_MAX;
-    for (size_t i = 0; i <= n - 4; ++i) {
-        crc ^= i ? report[i - 1] : 0xa2;
-        for (unsigned j = 0; j < 8; ++j)
-            crc = (crc >> 1) ^ ((crc & 1) ? UINT32_C(0xedb88320) : 0);
-    }
-    crc ^= UINT32_MAX;
+    const uint8_t seed = 0xa2;
+    uint32_t crc = ds_crc32(ds_crc32(0, &seed, 1), report, n - 4);
     for (unsigned i = 0; i < 4; ++i) report[n - 4 + i] = (uint8_t)(crc >> (8 * i));
+}
+static const TriggerEffects clear_effects = {.left = {DS_TRIGGER_OFF}, .right = {DS_TRIGGER_OFF}};
+static uint8_t trigger_power(DualSenseTriggerLevel level) {
+    switch (level) {
+        case DS_LEVEL_WEAK: return DS_POWER_WEAK;
+        case DS_LEVEL_MEDIUM: return DS_POWER_MEDIUM;
+        default: return DS_POWER_STRONG;
+    }
 }
 static uint8_t player_led_mask(uint8_t player) {
     /* Linux hid-playstation DualSense 5-LED indicator masks. */
@@ -53,15 +57,16 @@ static uint8_t player_led_mask(uint8_t player) {
     }
 }
 size_t dualsense_output_report(uint8_t out[78], bool bluetooth, unsigned seq,
-                               const TriggerEffects *effects, const DualSenseLed *led) {
-    size_t n = bluetooth ? 78 : 63;
-    memset(out, 0, n);
-    out[0] = bluetooth ? 0x31 : 0x02;
-    if (bluetooth) { out[1] = (seq & 15) << 4; out[2] = 0x10; }
+                               const TriggerEffects *effects, DualSenseTriggerLevel level, const DualSenseLed *led) {
+    _Static_assert(DS_REPORT_MAX == 78 && sizeof(ds_trigger_t) == sizeof effects->left, "Hotaru trigger layout");
+    if (level == DS_LEVEL_OFF) effects = &clear_effects;
+    ds_trigger_t left, right;
+    memcpy(&left, effects->left, sizeof left);
+    memcpy(&right, effects->right, sizeof right);
+    /* Hotaru clears all DS_REPORT_MAX bytes. VIDAA accepts the padded 63-byte
+     * USB descriptor only, even though its trigger fields fit in 48 bytes. */
+    size_t n = ds_trigger_report(out, bluetooth, seq, &left, &right, trigger_power(level));
     uint8_t *common = out + (bluetooth ? 3 : 1);
-    common[0] = 0x0c;
-    memcpy(common + 10, effects->right, 11);
-    memcpy(common + 21, effects->left, 11);
     if (led) {
         if (led->set_rgb) {
             common[1] |= 0x04;
@@ -76,8 +81,8 @@ size_t dualsense_output_report(uint8_t out[78], bool bluetooth, unsigned seq,
             common[43] = player_led_mask(led->player);
         }
     }
-    if (bluetooth) append_crc(out, n);
-    return n;
+    if (bluetooth && led) append_crc(out, n);
+    return bluetooth ? n : 63;
 }
 void dualsense_haptic_report(uint8_t out[142], unsigned seq, unsigned packet, const int16_t pcm[64]) {
     memset(out, 0, 142);
@@ -119,7 +124,6 @@ unsigned dualsense_output_bytes(const uint8_t *desc, size_t size, unsigned wante
  * whole burst plays out instead of being trimmed, and bound the ring at
  * ~170 ms so haptics never drift far behind the 100-150 ms video buffer. */
 enum { RING = 512, HIGH_WATER = 384, PERIOD_US = 10667 };
-static const TriggerEffects clear_effects = {.left = {5}, .right = {5}};
 typedef struct {
     pthread_mutex_t lock;
     bool worker, attached, active, waveform;
@@ -131,7 +135,7 @@ typedef struct {
     unsigned head, count;
     DualSenseStatus status;
 } DualSenseSlot;
-#define DS_INIT {.lock = PTHREAD_MUTEX_INITIALIZER, .effect = {.left = {5}, .right = {5}}}
+#define DS_INIT {.lock = PTHREAD_MUTEX_INITIALIZER, .effect = {.left = {DS_TRIGGER_OFF}, .right = {DS_TRIGGER_OFF}}}
 static DualSenseSlot g_ds[DUALSENSE_SLOTS] = {DS_INIT, DS_INIT, DS_INIT, DS_INIT};
 static void clear_ring(DualSenseSlot *s) { s->head = s->count = 0; }
 static uint64_t usec(void) {
@@ -153,17 +157,18 @@ typedef struct {
     int (*drop)(pcm_t *);
     int (*close_pcm)(pcm_t *);
 } Output;
-static bool send_effect(Output *out, const TriggerEffects *effect, const DualSenseLed *led) {
+static bool send_effect(Output *out, const TriggerEffects *effect, DualSenseTriggerLevel level, const DualSenseLed *led) {
     uint8_t report[78];
-    size_t n = dualsense_output_report(report, out->bt, out->seq++, effect, led);
+    size_t n = dualsense_output_report(report, out->bt, out->seq++, effect, level, led);
     return write(out->fd, report, n) == (ssize_t)n;
 }
-static bool prepare_wave(Output *out) {
+static bool prepare_wave(Output *out, DualSenseTriggerLevel level) {
     if (!out->bt) return true;
     uint8_t report[78] = {0x31, (out->seq++ & 15) << 4, 0x10};
-    /* Select the controller's audio haptics path. Preserve the trigger
-     * effect fields by leaving their validity bits unset. */
+    /* The HD path request also sets the power flag (0x40). A zero here
+     * would silently undo Weak or Medium whenever a waveform starts. */
     report[4] = 0x60;
+    report[3 + 36] = trigger_power(level);
     append_crc(report, sizeof report);
     return write(out->fd, report, sizeof report) == (ssize_t)sizeof report;
 }
@@ -226,7 +231,7 @@ static void usb_audio(Output *out) {
 }
 static void close_output(Output *out) {
     if (out->fd >= 0) {
-        (void)send_effect(out, &clear_effects, NULL);
+        (void)send_effect(out, &clear_effects, DS_LEVEL_OFF, NULL);
         if (out->wave && out->bt) {
             const int16_t silence[64] = {0};
             (void)send_wave(out, silence);
@@ -289,6 +294,7 @@ static void *output_worker(void *arg) {
         unsigned selected = s->generation, effect_revision = s->revision;
         DualSenseIdentity id = s->identity;
         TriggerEffects effects = s->effect;
+        DualSenseTriggerLevel level = s->status.trigger_level;
         DualSenseLed led = s->led;
         pthread_mutex_unlock(&s->lock);
         if (selected != generation) {
@@ -312,9 +318,10 @@ static void *output_worker(void *arg) {
         if (out.fd >= 0) {
             if (!active && was_active) {
                 DualSenseLed clear_led = {.set_rgb = led.set_rgb, .set_player = led.set_player};
-                failed = !send_effect(&out, &clear_effects, clear_led.set_rgb || clear_led.set_player ? &clear_led : NULL);
+                failed = !send_effect(&out, &clear_effects, DS_LEVEL_OFF,
+                                      clear_led.set_rgb || clear_led.set_player ? &clear_led : NULL);
             } else if (active && (!was_active || revision != effect_revision)) {
-                failed = !send_effect(&out, &effects, led.set_rgb || led.set_player ? &led : NULL);
+                failed = !send_effect(&out, &effects, level, led.set_rgb || led.set_player ? &led : NULL);
                 sent_effect = !failed;
                 revision = effect_revision;
             }
@@ -352,7 +359,7 @@ static void *output_worker(void *arg) {
                 pthread_mutex_unlock(&s->lock);
                 if (sent_wave) {
                     /* Restore the HD path when a new waveform begins. */
-                    failed = (start_wave && !prepare_wave(&out)) || !send_wave(&out, samples);
+                    failed = (start_wave && !prepare_wave(&out, level)) || !send_wave(&out, samples);
                     sent_wave = !failed;
                 }
             }
@@ -433,17 +440,33 @@ void dualsense_reset_slot(unsigned slot) {
     s->led = (DualSenseLed){0};
     ++s->revision;
     s->active = s->waveform = false;
-    s->status = (DualSenseStatus){0};
+    /* A player joining mid-stream inherits the current console setting. */
+    s->status = (DualSenseStatus){.trigger_level = s->status.trigger_level};
     clear_ring(s);
     pthread_mutex_unlock(&s->lock);
+}
+void dualsense_trigger_intensity(DualSenseTriggerLevel level) {
+    for (unsigned slot = 0; slot < DUALSENSE_SLOTS; ++slot) {
+        DualSenseSlot *s = &g_ds[slot];
+        pthread_mutex_lock(&s->lock);
+        if (s->status.trigger_level != level) {
+            s->status.trigger_level = level;
+            ++s->revision;
+        }
+        pthread_mutex_unlock(&s->lock);
+    }
 }
 void dualsense_trigger_slot(unsigned slot, const TriggerEffects *effects) {
     if (slot >= DUALSENSE_SLOTS || !effects) return;
     DualSenseSlot *s = &g_ds[slot];
     pthread_mutex_lock(&s->lock);
     ++s->status.effects_received;
-    s->effect = *effects;
-    ++s->revision;
+    /* Remember the game's latest request even while disabled or unplugged.
+     * Enabling triggers again replays each seat's own effect. */
+    if (memcmp(&s->effect, effects, sizeof *effects)) {
+        s->effect = *effects;
+        if (s->status.trigger_level != DS_LEVEL_OFF) ++s->revision;
+    }
     pthread_mutex_unlock(&s->lock);
 }
 void dualsense_lightbar_slot(unsigned slot, uint8_t red, uint8_t green, uint8_t blue) {

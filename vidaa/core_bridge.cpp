@@ -186,7 +186,6 @@ public:
         /* The console's own strength settings. Factors match chiaki-ng-core's
          * ControllerMap::scaled (off 0, strong 1, medium 0.5, weak 0.33). */
         controllers::FeedbackIntensity haptic_level{controllers::FeedbackIntensity::strong};
-        controllers::FeedbackIntensity trigger_level{controllers::FeedbackIntensity::strong};
     };
     SeatSlot seats[controllers::SeatNumber::count];
     hotaru_vidaa::DeliveredFrames delivered_frames;
@@ -298,12 +297,14 @@ public:
             if (slot.haptic_level == controllers::FeedbackIntensity::off && cb.seat_rumble)
                 cb.seat_rumble(idx, 0, 0, token);
         }
-        if (const auto *ti = std::get_if<controllers::TriggerIntensity>(&feedback.fact)) {
-            slot.trigger_level = ti->level;
-            if (slot.trigger_level == controllers::FeedbackIntensity::off && cb.seat_triggers) {
-                ::TriggerEffects off{};
-                off.left[0] = off.right[0] = 5;
-                cb.seat_triggers(idx, &off, token);
+        if (const auto *ti = std::get_if<controllers::TriggerIntensity>(&feedback.fact);
+            ti && cb.trigger_intensity) {
+            // Like Core's FeedbackInbox, apply the single PadInfo setting to all seats.
+            switch (ti->level) {
+                case controllers::FeedbackIntensity::strong: cb.trigger_intensity(DS_LEVEL_STRONG, token); break;
+                case controllers::FeedbackIntensity::medium: cb.trigger_intensity(DS_LEVEL_MEDIUM, token); break;
+                case controllers::FeedbackIntensity::weak: cb.trigger_intensity(DS_LEVEL_WEAK, token); break;
+                case controllers::FeedbackIntensity::off: cb.trigger_intensity(DS_LEVEL_OFF, token); break;
             }
         }
         const int gain = gain_q8(slot.haptic_level);
@@ -329,8 +330,7 @@ public:
             const auto rr = static_cast<uint8_t>(r->right * gain / 256);
             cb.seat_rumble(idx, l, rr, token);
         }
-        if (const auto *t = std::get_if<controllers::TriggerEffects>(&feedback.fact); t &&
-            cb.seat_triggers && slot.trigger_level != controllers::FeedbackIntensity::off) {
+        if (const auto *t = std::get_if<controllers::TriggerEffects>(&feedback.fact); t && cb.seat_triggers) {
             auto packed = t->packed();
             ::TriggerEffects out{};
             std::memcpy(out.left, packed.data(), 11);

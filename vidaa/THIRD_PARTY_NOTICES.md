@@ -1,6 +1,7 @@
 # PS Remote Play for VIDAA
 
-This client uses the threaded media queues, pacing and haptics converter from [Hotaru](https://github.com/renjfk/hotaru-webos) and the [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core) library at d15662dce2b301b822911422d3f6dec84da98232.
+This client uses the threaded media queues, haptics converter and DualSense report writer from [Hotaru](https://github.com/renjfk/hotaru-webos) and the [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core) library at d15662dce2b301b822911422d3f6dec84da98232.
+The low-battery policy is adapted from Hotaru #41 (a93e8c6). The trigger reports and CRC use Hotaru #33 (9968d42). The LAN account-ID fallback retains Hotaru's built-in OAuth configuration. Frame scheduling is implemented in the VIDAA port.
 The new C++23 library ships as libhotaru-core.so with its source and runtime notices collected in core-notices.txt and packaged as licenses/chiaki-ng-core.txt. Its source is pinned by the chiaki-ng-core gitlink. Rebuild with vidaa/core-build.sh and vidaa/core-link.sh using the ARM32 compatibility patch under vidaa/patches/core.
 Core supplies nanopb, Jerasure and GF-Complete. Their notices are included in chiaki-ng-core.txt.
 The VIDAA frontend, controller drawing, launcher and packaging are specific to this port.

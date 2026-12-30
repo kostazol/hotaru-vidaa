@@ -539,10 +539,15 @@ static void check_audio_reserve(Pair *p) {
 static void check_seat_feedback(void) {
     /* Seat 1 is waiting for its PIN. Exercise the primary and seat 2
      * through the same callbacks without touching the pending seat. */
-    assert(net.seat_haptics && net.seat_rumble && net.seat_triggers &&
+    assert(net.seat_haptics && net.seat_rumble && net.seat_triggers && net.trigger_intensity &&
            net.seat_lightbar && net.seat_player_leds);
+    assert(dualsense_status_slot(0).trigger_level == DS_LEVEL_STRONG);
+    net.trigger_intensity(DS_LEVEL_MEDIUM, net_token);
+    net.trigger_intensity(DS_LEVEL_OFF, &net);
+    for (unsigned i = 0; i < VIDAA_MAX_PADS; ++i)
+        assert(dualsense_status_slot(i).trigger_level == DS_LEVEL_MEDIUM);
     const uint8_t primary[] = {0, 64, 0, 0}, extra[] = {0, 32, 0, 0};
-    const TriggerEffects effects = {.left = {5}, .right = {5}};
+    const TriggerEffects effects = {.left = {0x21, 3, 4}, .right = {5}};
     DualSenseStatus before[3];
     for (unsigned i = 0; i < 3; ++i) before[i] = dualsense_status_slot(i);
     for (unsigned i = 0; i < HAPTIC_FRAMES; ++i) {

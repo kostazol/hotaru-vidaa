@@ -374,6 +374,9 @@ static void seat_rumble(unsigned seat, uint8_t left, uint8_t right, void *token)
     }
     pthread_mutex_unlock(&g_lock);
 }
+static void trigger_intensity(DualSenseTriggerLevel level, void *token) {
+    if (token == attempt_token() && !atomic_load(&g_stopping)) dualsense_trigger_intensity(level);
+}
 static void seat_triggers(unsigned seat, const TriggerEffects *effects, void *token) {
     if (token == attempt_token() && !atomic_load(&g_stopping)) dualsense_trigger_slot(seat, effects);
 }
@@ -841,6 +844,7 @@ static Result connect_impl(const Pair *p, VideoQuality quality, bool force_wan) 
     }
     g_stereo = g_live = g_wait_pin = g_raw_pcm = g_headless_rest = false;
     for (unsigned s = 0; s < VIDAA_MAX_PADS; ++s) dualsense_reset_slot(s);
+    dualsense_trigger_intensity(DS_LEVEL_STRONG);
     reset_extra_seats();
     g_stopping = g_mismatch = g_blocked = false;
     g_drops = g_partial_kib = g_pace_delay = 0;
@@ -1262,6 +1266,7 @@ static const CoreCallbacks callbacks = {
     .paired = registered, .event = event, .video = video_frame, .gap = gap,
     .format = audio_header, .audio = audio_frame, .blocked = display_changed,
     .seat_event = seat_event, .seat_haptics = seat_haptics, .seat_rumble = seat_rumble,
+    .trigger_intensity = trigger_intensity,
     .seat_triggers = seat_triggers, .seat_lightbar = seat_lightbar, .seat_player_leds = seat_player_leds,
 };
 

@@ -22,6 +22,8 @@ typedef struct {
     /* Seat zero is the primary controller for every feedback channel. */
     void (*seat_haptics)(unsigned seat, const uint8_t *, size_t, void *);
     void (*seat_rumble)(unsigned seat, uint8_t, uint8_t, void *);
+    /* Stream-wide setting. The actual effects are addressed to individual seats. */
+    void (*trigger_intensity)(DualSenseTriggerLevel, void *);
     void (*seat_triggers)(unsigned seat, const TriggerEffects *, void *);
     void (*seat_lightbar)(unsigned seat, uint8_t, uint8_t, uint8_t, void *);
     void (*seat_player_leds)(unsigned seat, uint8_t, void *);

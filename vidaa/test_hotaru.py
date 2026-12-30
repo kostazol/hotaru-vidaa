@@ -36,6 +36,7 @@ class AdapterTests(unittest.TestCase):
                 if "src/" in name:
                     self.assertIn((path.name, name), {("hotaru_queue.c", "../src/media/feeder.h"),
                                                      ("remote.c", "../src/input/haptic.h"),
+                                                     ("dualsense.c", "../src/input/dstrigger.h"),
                                                      ("draw.c", "../src/vendor/qrcodegen.h")})
                 self.assertNotIn("chiaki/", name, path.name)
                 self.assertNotEqual(Path(name).name, "SDL.h", path.name)

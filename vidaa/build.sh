@@ -28,7 +28,8 @@ flags=(-Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -fvisibilit
 "$CC" -std=c11 "${flags[@]}" -Ividaa/compat -c src/media/feeder.c -o "$out/feeder.o"
 "$CC" -std=c11 "${flags[@]}" -c src/vendor/qrcodegen.c -o "$out/qrcodegen.o"
 "$CC" -std=c11 "${flags[@]}" -c src/input/haptic.c -o "$out/haptic.o"
-objects=("$out/feeder.o" "$out/qrcodegen.o" "$out/haptic.o")
+"$CC" -std=c11 "${flags[@]}" -c src/input/dstrigger.c -o "$out/dstrigger.o"
+objects=("$out/feeder.o" "$out/qrcodegen.o" "$out/haptic.o" "$out/dstrigger.o")
 for src in vidaa/{main,panel,display,model,draw,diagnostics,lanlog,settings,pad,dualsense,search,remote,media,software,hotaru_queue,http,lookup,phone,psn}.c; do
     obj="$out/$(basename "$src" .c).o"
     "$CC" -std=gnu11 "$src" -c -o "$obj" "${flags[@]}" -I"$out" -include "$out/version.h" -isystem "$deps/include"
