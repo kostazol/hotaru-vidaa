@@ -35,11 +35,11 @@ typedef struct {
 } VideoWindow;
 
 typedef struct {
-    bool attempted, software, busy, automatic;
+    bool attempted, software, automatic;
     uint32_t samples, errors, audio;
     unsigned height, fps, mbps, delay;
     unsigned codec, stream;
-    uint32_t kib, fec_failures, idr_pending;
+    uint32_t kib, fec_failures;
     uint32_t received, lost, repaired, queue_drops, queue_peak, gap_ms, push_ms, shown, paced_restarts;
     bool drops_known;
     uint32_t socket_drops, queue_ms, delay_ms, audio_drops, audio_peak, audio_skips, audio_errors, idr_requests;

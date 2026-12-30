@@ -62,7 +62,6 @@ enum {
     MI_FRAME_READY = 0x13,
     MI_FRAME_SHOWN = 0x15,
     MI_FRAME_CHANGED = 0x16,
-    MI_OPEN_BUSY = 9,
     START_TIMEOUT_MS = 2500,
     PCM_PLAYBACK = 0,
     PCM_NONBLOCK = 1,
@@ -123,12 +122,10 @@ static struct {
 } g_session;
 
 /* Kept outside the session so cleanup cannot erase a diagnostic. Only the
- * opening thread or, while feeding, the video worker writes these fields. */
+ * opening thread or, while feeding, the video worker writes this buffer. */
 static char g_error[27];
-static bool g_busy;
 
 const char *media_error(void) { return g_error; }
-bool media_busy(void) { return g_busy; }
 
 static bool problem(const char *step) {
     snprintf(g_error, sizeof g_error, "%.26s", step);
@@ -347,11 +344,8 @@ static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned
     } request = { "Hotaru", 2 };
     handle_t decoder = 0;
     status_t rc = g_mi.open(&request, &decoder);
-    if (!accepted(rc)) {
-        /* An error may still return a handle belonging to another player. */
-        g_busy = rc == MI_OPEN_BUSY;
-        return problem_code("MM_Open", rc);
-    }
+    /* An error may still return a handle belonging to another player. */
+    if (!accepted(rc)) return problem_code("MM_Open", rc);
     if (!decoder) return problem("MM_Open null");
     g_session.decoder = decoder;
     atomic_store(&g_terminal, UINT32_MAX);
@@ -398,7 +392,6 @@ static bool start_video(bool use_aout, unsigned width, unsigned height, unsigned
 bool media_open(unsigned width, unsigned height, unsigned fps, bool hevc) {
     if (g_session.initialized || g_session.pcm) return false;
     reset_metrics();
-    g_busy = false;
     g_error[0] = 0;
     if (!load_video()) return false;
     status_t rc = g_mi.system_init(NULL);

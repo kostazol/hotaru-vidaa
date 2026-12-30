@@ -716,13 +716,14 @@ int main(int argc, char **argv) {
             for (int j = 0; j < 2; ++j) {
                 m.focus = j;
                 if (j) m.video = (VideoStatus){.attempted=true, .height=1080, .fps=60, .mbps=50,
-                    .codec=STREAM_HDR, .stream=VIDEO_MAIN10, .kib=123456, .fec_failures=34, .idr_pending=21};
+                    .codec=STREAM_HDR, .stream=VIDEO_MAIN10, .kib=123456, .fec_failures=34, .idr_requests=21};
                 diagnostic_report(&m);
                 assert(*m.qr_url && !strstr(m.qr_url, m.settings.pair.ip));
                 unsigned lines = 1;
                 for (const char *p = m.report; *p; ++p) if (*p == '\n') ++lines;
                 assert(lines == 12 && strstr(m.report, "\nC ") && strstr(m.report, "user exit"));
-                if (j) assert(strstr(m.report, "\nC HDR/Main10 KB 123456 F 34 I 21\n"));
+                assert(!strstr(m.report, " I ") && !strstr(m.qr_url, " I ") && !strstr(m.qr_url, "+I+"));
+                if (j) assert(strstr(m.report, "\nC HDR/Main10 KB 123456 F 34\n"));
                 vidaa_draw(&m, pixels, w, h);
                 check_qr(m.qr_url, pixels, w);
                 check_report(pixels, w);

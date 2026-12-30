@@ -183,7 +183,6 @@ int software_decode(const uint8_t *buf, size_t n) {
     atomic_fetch_add(&video_frames, 1);
     return 1;
 }
-bool media_busy(void) { return !allow_media; }
 const char *media_error(void) { return output_error ? "MM_Event 2" : allow_media ? "" : "MM_Open 9"; }
 bool media_open_audio(void) { assert(cpu_open && !opened); return opened = true; }
 static atomic_uint mock_shown;

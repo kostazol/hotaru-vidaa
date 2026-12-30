@@ -30,12 +30,15 @@ static CURLcode result;
 static unsigned pumps;
 static const char report[] = VIDAA_VERSION "  VIDAA\nStore 0  Paired 1  MI 720p60 10M 60ms\nMI OK  \n"
                              "V 50  Err 0  PCM 2  Quit 0\nRX 50 L 0 R 0 Q 0/1\nG 20 P 2 S 50 Re 0 Grab 2/0\n"
-                             "C HDR/Main10 KB 1024 F 2 I 1\n\n\n\n\n3s  connected"
+                             "C HDR/Main10 KB 1024 F 2 I 0\n\n\n\n\n3s  connected"
 #include "test_metrics.inc"
 ;
 
 static void schema(void) {
-    Model m = {.pad_mask=3, .last_report=10004, .panel_hdr={.state=1,.flags=7}, .video = {
+    Model m = {.settings.paired=true, .events={[4]="3s  connected"}, .pad_grabbed=2,
+        .pad_mask=3, .last_report=10004, .panel_hdr={.state=1,.flags=7}, .video = {
+        .attempted=true,.height=720,.fps=60,.mbps=10,.delay=60,.codec=STREAM_HDR,.stream=VIDEO_MAIN10,
+        .samples=50,.audio=2,.received=50,.queue_peak=1,.gap_ms=20,.push_ms=2,.shown=50,.kib=1024,
         .core={.available=true,.socket_present=true,.socket_buffer=8388608},
         .drops_known=true, .socket_drops=3,
         .window={.number=42,.ms=1001,.frames=60,.kib=1960,.fps10=599,.kbps=16040,.lost=1,.restarts=2,
@@ -50,18 +53,18 @@ static void schema(void) {
                       .headers=1590,.clock_count=1,.clocks={{9470,105000,7,1,1250,112,102500}},
                       .assembled=60,.assembly_us=107000,.assembly_at=9471,.matched=60,.delivery_us=1200,.delivery_at=9472},
                  .drops_known=true,.drops=3,.gap_ms=107,.gap50=2,.gap100=1,.queue_ms=8,.push_ms=3},
-        .queue_ms=20,.delay_ms=57,.audio_peak=2,.audio_skips=1,.idr_requests=3,
+        .queue_ms=20,.delay_ms=57,.audio_peak=2,.audio_skips=1,.fec_failures=2,.idr_requests=3,
         .media={.ready=19,.ready_ms=43,.resumed=1,.clock_samples=7,.clock_advances=6,.lag_ms=23,
                 .pcm_samples=30,.pcm_ms=18,.pcm_peak_ms=42,.pcm_underruns=1},
         .seats={.joined=3,.inputs={4,2}},
         .info={.width=1920,.height=1080,.profile=2,.sps=true,.vui=true,.pq=true,.bt2020=true,.sei137=true}
     }, .controller={.connected=true,.touch=true,.rumble=true,.scan_us=120,.gap_ms=7}};
     char wire[LAN_REPORT_SIZE];
+    diagnostic_report(&m);
+    assert(strstr(m.report, " KB 1024 F 2\n") && !strcmp(m.report, m.qr_url));
     assert(wire_report(&m, wire) && is_report(wire) && !is_report(m.report));
-    const char expected[] =
-#include "test_metrics.inc"
-    ;
-    assert(!strcmp(wire + strlen(m.report), expected));
+    assert(!strcmp(wire, report)); /* T11 keeps I 0 even when AV has three keyframe requests. */
+    assert(!strcmp(m.report, m.qr_url)); /* LAN snapshots must not replace the visible QR text. */
     m.video.core.rx_received = 123456;
     m.video.recovery = (RecoveryStats){7,35,3,14,2,6,9};
     assert(wire_report(&m, wire) && is_report(wire));
@@ -140,7 +143,7 @@ static void schema(void) {
     strcpy(full.video.hardware, "MI_MM_UnRegisterCallback");
     strcpy(full.video.failure, "Decoder closing");
     full.video.height = 1080; full.video.fps = 60; full.video.mbps = 50; full.video.delay = 200;
-    full.video.gap_ms = full.video.push_ms = full.video.fec_failures = full.video.idr_pending = UINT32_MAX;
+    full.video.gap_ms = full.video.push_ms = full.video.fec_failures = UINT32_MAX;
     full.video.samples = full.video.audio = full.video.received = full.video.shown = full.video.kib = UINT32_MAX;
     full.video.errors = full.video.lost = full.video.repaired = full.video.queue_drops = full.video.queue_peak = UINT32_MAX;
     full.video.window.number = full.video.window.ms = full.video.window.frames = full.video.window.kib = UINT32_MAX;

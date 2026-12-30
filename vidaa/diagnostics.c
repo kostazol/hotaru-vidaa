@@ -91,28 +91,29 @@ static bool issue_link(char *out, size_t capacity, const char *report) {
     return true;
 }
 
-static int format_report(Model *m) {
+static int format_report(const Model *m, char *out, size_t capacity, bool lan) {
     const VideoStatus *v = &m->video;
     static const char *const requests[] = {"H264", "H265", "HDR"};
     char mode[64] = "idle";
     if (v->attempted) snprintf(mode, sizeof mode, "%s %up%u %uM %ums",
         v->software ? "CPU" : "MI", v->height, v->fps, v->mbps, v->delay);
     /* Only locally produced stage names, status codes and counts enter the QR. */
-    int count = snprintf(m->report, sizeof m->report,
+    int count = snprintf(out, capacity,
         VIDAA_VERSION "  VIDAA\nStore %d  Paired %u  %s\nMI %s  %s\n"
         "V %u  Err %u  PCM %u  Quit %d\n"
         "RX %u L %u R %u Q %u/%u\nG %u P %u S %u Re %u Grab %u/%u\n"
-        "C %s/%s KB %u F %u I %u\n%s\n%s\n%s\n%s\n%s",
+        "C %s/%s KB %u F %u%s\n%s\n%s\n%s\n%s\n%s",
         m->storage_code, (unsigned)m->settings.paired, mode,
         *v->hardware ? v->hardware : v->attempted ? "OK" : "-", v->failure,
         v->samples, v->errors, v->audio, v->quit,
         v->received, v->lost, v->repaired, v->queue_drops, v->queue_peak,
         v->gap_ms, v->push_ms, v->shown, v->paced_restarts, m->pad_grabbed, m->pad_failed,
         requests[v->codec < STREAM_CODEC_COUNT ? v->codec : STREAM_AVC], video_stream_name(v->stream),
-        v->kib, v->fec_failures, v->idr_pending,
+        /* T11 reserves the old I field. Core's independent AV count has different semantics. */
+        v->kib, v->fec_failures, lan ? " I 0" : "",
         m->events[0], m->events[1], m->events[2], m->events[3], m->events[4]);
-    if (count < 0 || (size_t)count >= sizeof m->report) {
-        m->report[0] = 0;
+    if (count < 0 || (size_t)count >= capacity) {
+        out[0] = 0;
         return 0;
     }
     return count;
@@ -120,9 +121,10 @@ static int format_report(Model *m) {
 
 /* Keep the on-screen QR small. The wire extension contains fixed numeric
  * fields only, all from the same observation as the compact report. */
-static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
+static bool wire_report(const Model *m, char out[LAN_REPORT_SIZE]) {
     _Static_assert(VIDAA_MAX_PADS == 4, "Change the telemetry schema before adding controller slots");
-    if (!format_report(m)) return false;
+    int header = format_report(m, out, LAN_REPORT_SIZE, true);
+    if (!header) return false;
     const VideoStatus *v = &m->video;
     const VideoWindow *w = &v->window;
     const MediaStats *d = &v->media;
@@ -139,9 +141,9 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         if (len < 0 || (size_t)len >= sizeof gaps - used) return false;
         used += len;
     }
-    int n = snprintf(out, LAN_REPORT_SIZE,
+    int n = snprintf(out + header, LAN_REPORT_SIZE - header,
         /* Preserve the three legacy tuning fields. Core owns the socket. */
-        "%s\nT11 0 0 %u 0 %u %u\n"
+        "\nT11 0 0 %u 0 %u %u\n"
         "W %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "AV %u %u %u %u %u %u %u\n"
         "MI2 %u %u %u %u %u %u %u %u %u\n"
@@ -159,7 +161,7 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         "CLOCK %u %u\n%s\n"
         "PLAY %u %u %u %u %u %u %u %u %u %u\n"
         "HDRCAP %u %u",
-        m->report, v->core.socket_buffer,
+        v->core.socket_buffer,
         (unsigned)v->drops_known, v->socket_drops,
         w->number, w->ms, w->frames, w->kib, w->fps10, w->kbps, w->lost, w->fec, w->restarts,
         (unsigned)w->drops_known, w->drops, w->gap_ms, w->gap50, w->gap100, w->queue_ms,
@@ -200,7 +202,7 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         m->pad_mask, v->seats.joined, v->seats.pin, v->seats.missing, v->seats.refused,
         d->pcm_underruns, v->seats.inputs[0], v->seats.inputs[1], v->seats.inputs[2], v->seats.inputs[3],
         (unsigned)m->panel_hdr.state, (unsigned)m->panel_hdr.flags);
-    return n > 0 && n < LAN_REPORT_SIZE;
+    return n > 0 && n < LAN_REPORT_SIZE - header;
 }
 
 static void snapshot(Model *m) {
@@ -232,7 +234,7 @@ void diagnostic_tick(Model *m) {
 }
 
 void diagnostic_report(Model *m) {
-    int count = format_report(m);
+    int count = format_report(m, m->report, sizeof m->report, false);
     if (!count) { m->qr_url[0] = 0; return; }
     if (!m->focus) memcpy(m->qr_url, m->report, (size_t)count + 1);
     else if (!issue_link(m->qr_url, sizeof m->qr_url, m->report)) m->qr_url[0] = 0;

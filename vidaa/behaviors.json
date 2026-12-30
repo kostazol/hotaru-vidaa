@@ -42,9 +42,9 @@
       "tests": ["test_remote.c","test_hotaru_queue.c","test_display.c","test_core_bridge.c","test_core_recovery.cpp"], "tv": "pending"
     },
     {
-      "id": "cpu", "status": "adapted", "behavior": "AVC fallback through temporary busy state without changing HEVC",
-      "source": ["src/chiaki/session_real.c"], "adapters": ["software.c","remote.c"],
-      "tests": ["test_remote.c","test_software.c"], "tv": "pending"
+      "id": "cpu", "status": "adapted", "behavior": "Preserve MM_Open error codes, AVC fallback and HEVC refusal, wait for the previous decoder to close",
+      "source": ["src/chiaki/session_real.c"], "adapters": ["software.c","media.c","remote.c"],
+      "tests": ["test_remote.c","test_software.c","test_media.c"], "tv": "pending"
     },
     {
       "id": "menu", "status": "adapted", "behavior": "Separate Profiles and Consoles, edit names from the player picker, switch profiles on Play and after disconnect, use the same header and remote hints on all full screens, open the transparent game menu, change pacing, select live statistics in any corner, restart or request rest",
@@ -178,7 +178,7 @@
       "tests": ["test_lifecycle.cpp","test_model.c","test_display.c","test_lanlog.c","test_remote.c","test_pad.c"], "tv": "pending"
     },
     {
-      "id": "telemetry", "status": "adapted", "behavior": "Keep the 12-row QR and T11 socket field order, export sender intervals, recovery counters and a bounded one-second context on each side of a local output stall",
+      "id": "telemetry", "status": "adapted", "behavior": "Keep the 12-row QR without the obsolete I counter, preserve I 0 and socket field order on T11, export sender intervals, recovery counters and a bounded one-second context on each side of a local output stall",
       "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["draw.c","diagnostics.c","lanlog.c","lanlog.h","remote.c","remote.h","media.c","core_bridge.cpp","core_bridge.h","core_network_health.hpp","main.c","pad.c","panel.c","panel.h","rx_timing.hpp","recovery.h","freeze.h"],
       "tests": ["test_draw.c","test_lanlog.c","test_metrics.inc","test_remote.c","test_core_network.cpp","test_rx.cpp","test_media.c","test_pad.c","test_panel.c"], "tv": "pending"
     },

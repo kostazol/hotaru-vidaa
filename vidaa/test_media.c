@@ -24,7 +24,7 @@ enum { DECODER = 48, DISPLAY = 89, AUDIO_ROUTE = 69 };
 static const uint8_t g_unit[] = { 0, 0, 0, 1, 0x65, 0x88 };
 static const int16_t g_samples[] = { 1, -1, 2, -2, 3, -3, 4, -4 };
 static struct {
-    bool hevc, denied, no_lib, no_client, no_resume, busy, subscription_failure, display_owned, start_failure;
+    bool hevc, denied, no_lib, no_client, no_resume, subscription_failure, display_owned, start_failure;
     bool resume_failure, push_failure, show_failure, display_failure, invalid_decoder, error_at_start;
     bool no_helpers, hint_failure, route_failure, route_init_failure, format_failure;
     status_t sys_rc, mm_rc, open_rc;
@@ -101,7 +101,7 @@ static status_t open_decoder(const void *request, handle_t *decoder) {
     memcpy(&name, request, sizeof(name));
     assert(strcmp(name, "Hotaru") == 0);
     *decoder = g_test.invalid_decoder ? 0 : DECODER;
-    return g_test.busy ? 9 : g_test.open_rc;
+    return g_test.open_rc;
 }
 
 static status_t close_decoder(handle_t decoder) {
@@ -358,17 +358,17 @@ static void open_errors(void) {
     g_test.no_resume = true;
     assert(!media_open(1280,720,60,false) && g_test.init == 0 && !strcmp(media_error(), "MI_MM_Resume"));
     g_test.no_resume = false;
-    g_test.busy = true;
+    g_test.open_rc = 9;
     assert(!media_open(1280,720,60,false) && !g_test.closed && g_test.deinit == 1);
-    assert(media_busy() && !strcmp(media_error(), "MM_Open 9"));
+    assert(!strcmp(media_error(), "MM_Open 9"));
     assert(media_open_audio() && media_open_audio() && media_audio(g_samples, 4));
     media_close();
     assert(g_test.pcm_close == 1 && g_test.pcm_drop == 1 && !g_test.closed && !g_test.stopped);
-    assert(media_busy() && !strcmp(media_error(), "MM_Open 9"));
-    g_test.busy = false;
+    assert(!strcmp(media_error(), "MM_Open 9"));
+    g_test.open_rc = 0;
     g_test.subscription_failure = true;
     assert(!media_open(1280,720,60,false) && !g_test.unsubscribed && g_test.closed == 1);
-    assert(!media_busy() && !strcmp(media_error(), "MM_Callback 3"));
+    assert(!strcmp(media_error(), "MM_Callback 3"));
     g_test.subscription_failure = false;
     g_test.display_owned = true;
     g_test.start_failure = true;
@@ -387,13 +387,13 @@ static void stage_errors(void) {
     assert(!media_open(1280,720,60,false) && !strcmp(media_error(), "MM_Init 5") && !g_test.deinit);
     g_test.mm_rc = 0;
     g_test.open_rc = UINT32_MAX;
-    assert(!media_open(1280,720,60,false) && !strcmp(media_error(), "MM_Open 4294967295") && !media_busy());
+    assert(!media_open(1280,720,60,false) && !strcmp(media_error(), "MM_Open 4294967295"));
     g_test.open_rc = 0;
     g_test.invalid_decoder = true;
     assert(!media_open(1280,720,60,false) && !strcmp(media_error(), "MM_Open null") && !g_test.closed);
     g_test.invalid_decoder = false;
     g_test.display_failure = g_test.display_owned = true;
-    assert(!media_open(1280,720,60,false) && !strcmp(media_error(), "DISP_Open 9") && !media_busy() && !g_test.display_closed);
+    assert(!media_open(1280,720,60,false) && !strcmp(media_error(), "DISP_Open 9") && !g_test.display_closed);
     g_test.display_failure = false;
     g_test.format_failure = true;
     assert(!media_open(1280,720,60,false) && !strcmp(media_error(), "MM_Format 7") && !g_test.started && !g_test.hints);
@@ -411,7 +411,7 @@ static void optional_features(void) {
     media_close();
     assert(g_test.route_close == 1 && !media_error()[0]);
     g_test.route_failure = true;
-    assert(media_open(1280,720,60,false) && !media_error()[0] && !media_busy());
+    assert(media_open(1280,720,60,false) && !media_error()[0]);
     media_close();
     assert(g_test.route_open == 2 && g_test.route_close == 1);
     g_test.route_init_failure = true;

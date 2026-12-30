@@ -31,9 +31,8 @@ int media_pcm_delay(void);
 bool media_open_audio(void);
 
 /* Read before starting workers or after joining them. The diagnostic (up to 26
- * ASCII characters) and the MM_Open busy flag survive close until media_open(). */
+ * ASCII characters) survives close until media_open(). */
 const char *media_error(void);
-bool media_busy(void);
 
 /* Both calls below borrow their input until return. Use one worker per track,
  * never the network thread. A false result means that the buffer was not accepted. */

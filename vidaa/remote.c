@@ -813,7 +813,6 @@ static Result connect_impl(const Pair *p, VideoQuality quality, bool force_wan) 
     } else {
         g_video = (VideoStatus){.attempted=true};
         if (!media_open(height*16/9, height, fps, quality.codec != STREAM_AVC)) {
-            g_video.busy = media_busy();
             snprintf(g_video.hardware, sizeof g_video.hardware, "%.26s", media_error());
             if (quality.codec == STREAM_AVC) g_video.software = true;
             else strcpy(g_video.failure, "HEVC needs MI");
