@@ -1,6 +1,6 @@
 # PS Remote Play for VIDAA
 
-Version 0.2.7 uses [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core). The maintained release is `tv.kraster.hotaru` (AppId 99010404) on `vidaa-platform`. The separate Beta has been retired. On startup, the app imports an existing PS5 pairing from its own private storage. Former Beta users need to pair again if they only registered the console in Beta. Saving settings writes a new format that 0.1.10 cannot read.
+Version 0.2.8 uses [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core). The maintained release is `tv.kraster.hotaru` (AppId 99010404) on `vidaa-platform`. The separate Beta has been retired. On startup, the app imports an existing PS5 pairing from its own private storage. Former Beta users need to pair again if they only registered the console in Beta. Saving settings writes a new format that 0.1.10 cannot read.
 
 An independent, experimental PS5 and PS4 Remote Play client for Hisense VIDAA TVs. Local play is the default. Internet play requires a PSN session for the paired account. The project is unaffiliated with Sony Interactive Entertainment and Hisense.
 

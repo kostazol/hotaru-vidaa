@@ -1,5 +1,6 @@
 #include "core_bridge.h"
 #include "core_network_health.hpp"
+#include "delivered_frames.hpp"
 #include "rx_timing.hpp"
 #include "core_stores.hpp"
 #include <libchiaking/chiaki_ng.hpp>
@@ -187,6 +188,7 @@ public:
         controllers::FeedbackIntensity trigger_level{controllers::FeedbackIntensity::strong};
     };
     SeatSlot seats[controllers::SeatNumber::count];
+    hotaru_vidaa::DeliveredFrames delivered_frames;
     bool raw_audio{};
     static int gain_q8(controllers::FeedbackIntensity level) noexcept {
         switch (level) {
@@ -242,6 +244,7 @@ public:
         if (cb.format) cb.format({format.channels, format.rate, format.frame_size, raw}, token);
     }
     void on_stream_description(const StreamDescription& description) override {
+        delivered_frames.reset();
         if (!headless_rest) audio_format(description.audio, false);
     }
     auto on_video(const VideoUnit& unit) -> VideoResult override {
@@ -254,7 +257,8 @@ public:
             !cb.video(reinterpret_cast<const uint8_t *>(header.data()), header.size(), 0, false, frame.frame_index(), token))
             return {VideoVerdict::recover, 0};
         auto bytes = frame.bytes();
-        return {cb.video(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), frame.frames_lost(), frame.recovered(), frame.frame_index(), token)
+        const auto lost = delivered_frames.observe(frame.frame_index(), frame.frames_lost(), frame.profile_header());
+        return {cb.video(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), lost, frame.recovered(), frame.frame_index(), token)
             ? VideoVerdict::accepted : VideoVerdict::recover, 0};
     }
     void on_video_gap() override { if (!headless_rest && cb.gap) cb.gap(token); }

@@ -3,16 +3,20 @@
 #pragma once
 #include <stdbool.h>
 
+enum { VIDAA_AUTO_HISTORY = 5 }; /* plus the current 20 s window */
+
 typedef struct {
     double next, reserve, delay, adjustment;
     double elapsed, earliest, latest, reference, drift;
     double envelope, peak, observation, last_rx, batch_step;
+    double prior_peaks[VIDAA_AUTO_HISTORY];
     unsigned restarts, forced, outages;
     bool started;
 } VidaaPacer;
 
 enum {
     VIDAA_PACER_FLOOR = 60, VIDAA_PACER_DECAY = 5,
+    VIDAA_AUTO_INITIAL = 150, VIDAA_AUTO_EXTRA_MARGIN = 10, VIDAA_AUTO_MAX_DECAY = 30,
     VIDAA_TRACK_MS = 500, VIDAA_OBSERVE_MS = 20000
 };
 
@@ -20,9 +24,10 @@ enum {
  * The video worker owns the clock and the audio worker follows actual lead. */
 static inline void vidaa_pacer_retarget(VidaaPacer *p, unsigned cap, bool automatic) {
     if (p->envelope > cap) p->envelope = cap;
-    p->reserve = automatic && cap > 150 ? 150 : cap;
+    p->reserve = automatic && cap > VIDAA_AUTO_INITIAL ? VIDAA_AUTO_INITIAL : cap;
     if (p->envelope > p->reserve) p->reserve = p->envelope;
     p->observation = p->peak = 0;
+    for (unsigned i = 0; i < VIDAA_AUTO_HISTORY; ++i) p->prior_peaks[i] = cap;
 }
 
 /* Measure arrival phase against the source cadence, never against our own
@@ -45,7 +50,23 @@ static inline void vidaa_pacer_track(VidaaPacer *p, double arrival, double perio
     if (p->envelope > p->reserve) p->reserve = p->envelope;
     p->observation += p->elapsed;
     if (p->observation + 0.01 >= VIDAA_OBSERVE_MS) {
-        p->envelope -= VIDAA_PACER_DECAY;
+        /* Look back over two full minutes before treating a spike as
+         * isolated. A single quiet window is common between recurring
+         * holds. Old peaks may slow decay, but never raise the reserve.
+         * The phase controller below still limits catch-up to 0.5%. */
+        double decay = VIDAA_PACER_DECAY;
+        if (automatic) {
+            double recent = p->peak;
+            for (unsigned i = VIDAA_AUTO_HISTORY; i > 0; --i) {
+                if (p->prior_peaks[i - 1] > recent) recent = p->prior_peaks[i - 1];
+                if (i > 1) p->prior_peaks[i - 1] = p->prior_peaks[i - 2];
+            }
+            p->prior_peaks[0] = p->peak;
+            double excess = p->envelope - recent - VIDAA_AUTO_EXTRA_MARGIN;
+            if (recent <= VIDAA_AUTO_INITIAL && excess > decay)
+                decay = excess < VIDAA_AUTO_MAX_DECAY ? excess : VIDAA_AUTO_MAX_DECAY;
+        }
+        p->envelope -= decay;
         if (p->envelope < p->peak) p->envelope = p->peak;
         double floor_ms = automatic ? VIDAA_PACER_FLOOR : cap * 0.85;
         p->reserve = p->envelope > floor_ms ? p->envelope : floor_ms;

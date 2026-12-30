@@ -96,9 +96,41 @@ static void check_stacked_holds(void) {
     assert(p.restarts == 2 && !p.forced);
 }
 
+/* A single large burst used to cost about five minutes of extra reserve.
+ * Feed the tracker independently of playback: each half-second has the
+ * same 90 ms phase spread, except for a single burst or recurring peaks. */
+static void check_auto_decay(unsigned fps) {
+    const double period = 1000.0 / fps;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        VidaaPacer p = {0};
+        bool automatic = mode != 2;
+        vidaa_pacer_retarget(&p, 200, automatic);
+        for (unsigned i = 0; i < fps * 200; ++i) {
+            unsigned block = i / (fps / 2);
+            unsigned pos = i % (fps / 2);
+            bool spike = block == 42 || (mode == 1 && block > 42 && (block - 42) % 140 == 0);
+            double time = (i + 1) * period;
+            double wait = (spike ? 190.0 : 90.0) - pos * period;
+            vidaa_pacer_track(&p, time + (wait > 0 ? wait : 0), period, 200, automatic);
+            if (i < fps * 19) assert(p.reserve == (automatic ? 150 : 200));
+            if (i == fps * 22) assert(p.reserve == 200);
+            if (i >= fps * 22) {
+                assert(p.reserve >= 119.99 && p.reserve <= 200);
+                if (mode == 1) assert(p.reserve >= 185);
+            }
+            if (mode == 0 && i == fps * 101) assert(p.reserve == 185);
+            if (mode == 0 && i == fps * 141) assert(p.reserve == 175);
+            if (mode == 0 && i == fps * 181) assert(p.reserve <= 131);
+        }
+        if (mode == 0) assert(p.reserve < 131);
+        if (mode == 2) assert(p.reserve == 170);
+    }
+}
+
 int main(void) {
     const unsigned caps[] = {100, 120, 150, 200};
     for (unsigned fps = 30; fps <= 60; fps += 30) {
+        check_auto_decay(fps);
         for (unsigned scale = 1000; scale <= 1001; ++scale) {
             check_stream(fps, scale, 200, true);
             for (unsigned i = 0; i < sizeof caps / sizeof *caps; ++i)

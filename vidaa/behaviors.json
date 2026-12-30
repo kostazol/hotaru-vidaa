@@ -7,7 +7,7 @@
       "tests": ["test_hotaru_queue.c"], "tv": "pending"
     },
     {
-      "id": "pacing", "status": "adapted", "behavior": "Live buffer increases, automatic reserve, 30/60 and fractional rate drift, burst pacing and recovery after missed deadlines",
+      "id": "pacing", "status": "adapted", "behavior": "Live buffer increases, automatic reserve with faster decay after two minutes of stable arrivals, 30/60 and fractional rate drift, burst pacing and recovery after missed deadlines",
       "source": ["src/media/pacer.c","src/media/pacer.h"], "adapters": ["remote.c","vidaa_pacer.h","quality.h"],
       "tests": ["test_pacer.c","test_remote.c","test_model.c","test_storage.c"], "tv": "pending"
     },
@@ -37,8 +37,8 @@
       "tests": ["test_annexb.c","test_media.c","test_model.c","test_panel.c","test_panel_edid.c","test_lanlog.c"], "tv": "pending"
     },
     {
-      "id": "recovery", "status": "adapted", "behavior": "Retry rejected headers, report rejected frames and presentation in order, trace FEC failures and keyframe recovery without changing policy",
-      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","core_bridge.cpp","hotaru_queue.c","display.c","recovery.h","patches/core/03-recovery.patch"],
+      "id": "recovery", "status": "adapted", "behavior": "Retry rejected headers, report rejected frames and presentation in order, count missing picture indices across recovery, trace FEC failures and keyframe recovery without changing policy",
+      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","core_bridge.cpp","hotaru_queue.c","display.c","recovery.h","delivered_frames.hpp","patches/core/03-recovery.patch"],
       "tests": ["test_remote.c","test_hotaru_queue.c","test_display.c","test_core_bridge.c","test_core_recovery.cpp"], "tv": "pending"
     },
     {
