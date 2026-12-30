@@ -83,9 +83,9 @@ public:
         if (pairing || data_dir.empty())
             credentials = std::make_unique<libchiaking::testing::InMemoryCredentialStore>(platform.threading());
         else
-            credentials = std::make_unique<hotaru_vidaa::stores::FileCredentialStore>(data_dir);
+            credentials = std::make_unique<hotaru::stores::FileCredentialStore>(data_dir);
         if (!data_dir.empty()) {
-            consoles = std::make_unique<hotaru_vidaa::stores::FileConsoleStore>(data_dir);
+            consoles = std::make_unique<hotaru::stores::FileConsoleStore>(data_dir);
             records = std::make_unique<platform::DefaultStorageProvider>(data_dir + "/core");
         } else {
             consoles = std::make_unique<libchiaking::testing::InMemoryConsoleStore>(platform.threading());
@@ -409,10 +409,10 @@ CORE_EXPORT size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, si
     std::string target = dir && *dir ? dir : current_data_dir();
     if (target.empty()) return 0;
     try {
-        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        hotaru::stores::FileConsoleStore consoles(target);
         auto saved = consoles.load_saved_consoles();
         if (!saved) return 0;
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru::stores::FileCredentialStore creds(target);
         auto users = creds.load_saved_users();
         auto home = creds.load_home_users();
         size_t count = 0;
@@ -459,7 +459,7 @@ CORE_EXPORT bool core_update_console_address(const Pair *pair, bool ps4) {
         auto host = Host::create(pair->ip, gen);
         if (!id || !host) return false;
         auto account = AccountId::from_bytes(std::as_bytes(std::span(pair->account)));
-        hotaru_vidaa::stores::FileConsoleStore consoles(dir);
+        hotaru::stores::FileConsoleStore consoles(dir);
         auto saved = consoles.load_saved_consoles();
         if (!saved || std::none_of(saved->pairings.begin(), saved->pairings.end(),
             [&](const SavedPairing& sp) { return sp.account == account && sp.console == *id; })) return false;
@@ -477,7 +477,7 @@ CORE_EXPORT size_t core_list_users(const char *dir, CoreUserEntry *out, size_t m
     std::string target = dir && *dir ? dir : current_data_dir();
     if (target.empty()) return 0;
     try {
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru::stores::FileCredentialStore creds(target);
         auto signed_in = creds.load_saved_users();
         auto home = creds.load_home_users();
         if (!signed_in || !home) return 0;
@@ -511,7 +511,7 @@ CORE_EXPORT bool core_sign_out_all(const char *dir) {
         std::string target = dir && *dir ? dir : current_data_dir();
         if (target.empty()) return false;
         core_psn_qr_cancel();
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru::stores::FileCredentialStore creds(target);
         return static_cast<bool>(creds.sign_out_all());
     } catch (...) { return false; }
 }
@@ -520,7 +520,7 @@ CORE_EXPORT bool core_has_psn_session(const char *dir) {
     try {
         std::string target = dir && *dir ? dir : current_data_dir();
         if (target.empty()) return false;
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru::stores::FileCredentialStore creds(target);
         auto users = creds.load_saved_users();
         return users && !users->empty();
     } catch (...) { return false; }
@@ -531,7 +531,7 @@ CORE_EXPORT bool core_save_home_user(const char *dir, const uint8_t account[8], 
     std::string target = dir && *dir ? dir : current_data_dir();
     if (target.empty()) return false;
     try {
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
+        hotaru::stores::FileCredentialStore creds(target);
         std::array<std::byte, 8> acc_arr{};
         std::memcpy(acc_arr.data(), account, 8);
         return static_cast<bool>(creds.save(users::SavedHomeUser{
@@ -653,7 +653,7 @@ CORE_EXPORT bool core_remove_console(const char *dir, const uint8_t account[8], 
     std::string target = dir && *dir ? dir : current_data_dir();
     if (target.empty()) return false;
     try {
-        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        hotaru::stores::FileConsoleStore consoles(target);
         std::array<std::byte, 8> acc_arr{};
         std::array<std::byte, HardwareId::size> mac_arr{};
         std::memcpy(acc_arr.data(), account, 8);
@@ -669,8 +669,8 @@ CORE_EXPORT bool core_migrate_pair(const char *dir, const Pair *pair) {
     std::string target = dir && *dir ? dir : current_data_dir();
     if (target.empty()) return false;
     try {
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
-        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        hotaru::stores::FileCredentialStore creds(target);
+        hotaru::stores::FileConsoleStore consoles(target);
         auto home = creds.load_home_users();
         auto saved = consoles.load_saved_consoles();
         if (!home || !saved) return false;
@@ -830,8 +830,8 @@ CORE_EXPORT bool core_wan_ready(const char *dir, const uint8_t account[8], const
     std::string target = dir && *dir ? dir : current_data_dir();
     if (target.empty()) return false;
     try {
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
-        hotaru_vidaa::stores::FileConsoleStore consoles(target);
+        hotaru::stores::FileCredentialStore creds(target);
+        hotaru::stores::FileConsoleStore consoles(target);
         auto signed_in = creds.load_saved_users();
         auto saved = consoles.load_saved_consoles();
         if (!signed_in || !saved) return false;

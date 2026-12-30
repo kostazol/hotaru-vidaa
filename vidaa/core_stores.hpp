@@ -24,7 +24,7 @@
 #include <unistd.h>
 #include <vector>
 
-namespace hotaru_vidaa::stores {
+namespace hotaru::stores {
 
 using namespace libchiaking;
 using namespace libchiaking::consoles;
@@ -40,14 +40,16 @@ inline void wipe(void *ptr, std::size_t n) noexcept {
 }
 
 class SafeBytes {
-public:
+  public:
     std::vector<std::byte> data;
-    ~SafeBytes() { if (!data.empty()) wipe(data.data(), data.size()); }
+    ~SafeBytes() {
+        if (!data.empty()) wipe(data.data(), data.size());
+    }
     SafeBytes() = default;
-    SafeBytes(const SafeBytes&) = delete;
-    SafeBytes& operator=(const SafeBytes&) = delete;
-    SafeBytes(SafeBytes&& o) noexcept : data(std::move(o.data)) {}
-    SafeBytes& operator=(SafeBytes&& o) noexcept {
+    SafeBytes(const SafeBytes &) = delete;
+    SafeBytes &operator=(const SafeBytes &) = delete;
+    SafeBytes(SafeBytes &&o) noexcept : data(std::move(o.data)) {}
+    SafeBytes &operator=(SafeBytes &&o) noexcept {
         if (this != &o) {
             if (!data.empty()) wipe(data.data(), data.size());
             data = std::move(o.data);
@@ -57,9 +59,9 @@ public:
 };
 
 class Writer {
-public:
+  public:
     SafeBytes buf;
-    void u8(uint8_t v) { buf.data.push_back(std::byte{v}); }
+    void u8(uint8_t v) { buf.data.push_back(std::byte{ v }); }
     void u32(uint32_t v) {
         for (int i = 0; i < 4; ++i) u8(static_cast<uint8_t>(v >> (8 * i)));
     }
@@ -67,9 +69,7 @@ public:
         uint64_t u = static_cast<uint64_t>(v);
         for (int i = 0; i < 8; ++i) u8(static_cast<uint8_t>(u >> (8 * i)));
     }
-    void raw(std::span<const std::byte> s) {
-        buf.data.insert(buf.data.end(), s.begin(), s.end());
-    }
+    void raw(std::span<const std::byte> s) { buf.data.insert(buf.data.end(), s.begin(), s.end()); }
     void str(std::string_view s) {
         u32(static_cast<uint32_t>(s.size()));
         for (char c : s) u8(static_cast<uint8_t>(c));
@@ -78,43 +78,42 @@ public:
         auto us = std::chrono::duration_cast<std::chrono::microseconds>(tp.time_since_epoch()).count();
         i64(static_cast<int64_t>(us));
     }
-    void opt_time(const std::optional<std::chrono::system_clock::time_point>& tp) {
+    void opt_time(const std::optional<std::chrono::system_clock::time_point> &tp) {
         u8(tp ? 1 : 0);
         if (tp) time(*tp);
     }
 };
 
 class Reader {
-public:
+  public:
     std::span<const std::byte> rem;
     explicit Reader(std::span<const std::byte> data) : rem(data) {}
-    bool take(std::size_t n, std::span<const std::byte>& out) {
+    bool take(std::size_t n, std::span<const std::byte> &out) {
         if (n > rem.size()) return false;
         out = rem.subspan(0, n);
         rem = rem.subspan(n);
         return true;
     }
-    template <std::size_t N>
-    bool take_array(std::array<std::byte, N>& out) {
+    template <std::size_t N> bool take_array(std::array<std::byte, N> &out) {
         std::span<const std::byte> s;
         if (!take(N, s)) return false;
         std::memcpy(out.data(), s.data(), N);
         return true;
     }
-    bool u8(uint8_t& out) {
+    bool u8(uint8_t &out) {
         std::span<const std::byte> s;
         if (!take(1, s)) return false;
         out = std::to_integer<uint8_t>(s[0]);
         return true;
     }
-    bool u32(uint32_t& out) {
+    bool u32(uint32_t &out) {
         std::span<const std::byte> s;
         if (!take(4, s)) return false;
         out = 0;
         for (int i = 0; i < 4; ++i) out |= static_cast<uint32_t>(std::to_integer<uint8_t>(s[i])) << (8 * i);
         return true;
     }
-    bool i64(int64_t& out) {
+    bool i64(int64_t &out) {
         std::span<const std::byte> s;
         if (!take(8, s)) return false;
         uint64_t u = 0;
@@ -122,7 +121,7 @@ public:
         out = static_cast<int64_t>(u);
         return true;
     }
-    bool str(std::string& out, std::size_t limit) {
+    bool str(std::string &out, std::size_t limit) {
         uint32_t len = 0;
         if (!u32(len) || len > limit) return false;
         std::span<const std::byte> s;
@@ -130,16 +129,19 @@ public:
         out.assign(reinterpret_cast<const char *>(s.data()), s.size());
         return true;
     }
-    bool time(std::chrono::system_clock::time_point& out) {
+    bool time(std::chrono::system_clock::time_point &out) {
         int64_t us = 0;
         if (!i64(us)) return false;
-        out = std::chrono::system_clock::time_point{std::chrono::microseconds{us}};
+        out = std::chrono::system_clock::time_point{ std::chrono::microseconds{ us } };
         return true;
     }
-    bool opt_time(std::optional<std::chrono::system_clock::time_point>& out) {
+    bool opt_time(std::optional<std::chrono::system_clock::time_point> &out) {
         uint8_t present = 0;
         if (!u8(present) || present > 1) return false;
-        if (!present) { out.reset(); return true; }
+        if (!present) {
+            out.reset();
+            return true;
+        }
         std::chrono::system_clock::time_point tp;
         if (!time(tp)) return false;
         out = tp;
@@ -147,14 +149,14 @@ public:
     }
 };
 
-inline int open_private_dir(const std::string& path, bool create) {
+inline int open_private_dir(const std::string &path, bool create) {
     if (path.empty() || path.front() != '/' || path.size() >= PATH_MAX) return -1;
-    if (path.find("/../") != std::string::npos || path.ends_with("/..") ||
-        path.find("/./") != std::string::npos || path.ends_with("/.")) return -1;
+    if (path.find("/../") != std::string::npos || path.ends_with("/..") || path.find("/./") != std::string::npos ||
+        path.ends_with("/."))
+        return -1;
     const int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
     int d = ::open(path.c_str(), flags);
-    if (d < 0 && errno == ENOENT && create &&
-        (!::mkdir(path.c_str(), 0700) || errno == EEXIST))
+    if (d < 0 && errno == ENOENT && create && (!::mkdir(path.c_str(), 0700) || errno == EEXIST))
         d = ::open(path.c_str(), flags);
     if (d < 0) return -1;
     struct stat s{};
@@ -165,13 +167,12 @@ inline int open_private_dir(const std::string& path, bool create) {
     return d;
 }
 
-inline int open_core_subdir(const std::string& data_dir, bool create) {
+inline int open_core_subdir(const std::string &data_dir, bool create) {
     int parent = open_private_dir(data_dir, create);
     if (parent < 0) return -1;
     const int flags = O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW | O_RDONLY;
     int sub = ::openat(parent, "core", flags);
-    if (sub < 0 && errno == ENOENT && create &&
-        (!::mkdirat(parent, "core", 0700) || errno == EEXIST))
+    if (sub < 0 && errno == ENOENT && create && (!::mkdirat(parent, "core", 0700) || errno == EEXIST))
         sub = ::openat(parent, "core", flags);
     ::close(parent);
     if (sub < 0) return -1;
@@ -185,7 +186,7 @@ inline int open_core_subdir(const std::string& data_dir, bool create) {
 
 enum class ReadStatus { ok, missing, error };
 
-inline ReadStatus safe_read_file(const std::string& data_dir, const char *name, SafeBytes& out) {
+inline ReadStatus safe_read_file(const std::string &data_dir, const char *name, SafeBytes &out) {
     out.data.clear();
     int d = open_core_subdir(data_dir, false);
     if (d < 0) return errno == ENOENT ? ReadStatus::missing : ReadStatus::error;
@@ -194,16 +195,18 @@ inline ReadStatus safe_read_file(const std::string& data_dir, const char *name, 
     ::close(d);
     if (fd < 0) return open_err == ENOENT ? ReadStatus::missing : ReadStatus::error;
     struct stat s{};
-    bool ok = ::fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_uid == ::geteuid() &&
-              (s.st_mode & 0777) == 0600 && s.st_nlink == 1 &&
-              s.st_size >= 0 && static_cast<std::size_t>(s.st_size) <= max_store_bytes;
+    bool ok = ::fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_uid == ::geteuid() && (s.st_mode & 0777) == 0600 &&
+              s.st_nlink == 1 && s.st_size >= 0 && static_cast<std::size_t>(s.st_size) <= max_store_bytes;
     if (ok) {
         out.data.resize(static_cast<std::size_t>(s.st_size));
         std::size_t done = 0;
         while (done < out.data.size()) {
             ssize_t n = ::read(fd, out.data.data() + done, out.data.size() - done);
             if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) { ok = false; break; }
+            if (n <= 0) {
+                ok = false;
+                break;
+            }
             done += static_cast<std::size_t>(n);
         }
     }
@@ -216,15 +219,18 @@ inline ReadStatus safe_read_file(const std::string& data_dir, const char *name, 
     return ReadStatus::ok;
 }
 
-inline bool atomic_write_file(const std::string& data_dir, const char *name, std::span<const std::byte> bytes) {
+inline bool atomic_write_file(const std::string &data_dir, const char *name, std::span<const std::byte> bytes) {
     if (bytes.size() > max_store_bytes) return false;
     int d = open_core_subdir(data_dir, true);
     if (d < 0) return false;
-    static std::atomic<uint32_t> seq{0};
+    static std::atomic<uint32_t> seq{ 0 };
     char tmp[64];
     std::snprintf(tmp, sizeof tmp, ".tmp-%ld-%u", static_cast<long>(::getpid()), seq.fetch_add(1) + 1u);
     int fd = ::openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) { ::close(d); return false; }
+    if (fd < 0) {
+        ::close(d);
+        return false;
+    }
     std::size_t done = 0;
     bool ok = true;
     while (ok && done < bytes.size()) {
@@ -244,21 +250,20 @@ inline bool atomic_write_file(const std::string& data_dir, const char *name, std
 }
 
 class FileConsoleStore final : public ConsoleStore {
-public:
+  public:
     explicit FileConsoleStore(std::string data_dir) : dir_(std::move(data_dir)) {}
 
     auto load_saved_consoles() -> Expected<Saved, Error> override {
         std::lock_guard<std::mutex> lock(mutex_);
         return load_locked();
     }
-    auto save(const SavedConsole& console) -> Expected<void, Error> override {
+    auto save(const SavedConsole &console) -> Expected<void, Error> override {
         std::lock_guard<std::mutex> lock(mutex_);
         auto loaded = load_locked();
         if (!loaded) return unexpected(loaded.error());
-        auto& list = loaded->consoles;
-        auto it = std::find_if(list.begin(), list.end(), [&](const SavedConsole& c) {
-            return c.hardware_id == console.hardware_id;
-        });
+        auto &list = loaded->consoles;
+        auto it = std::find_if(list.begin(), list.end(),
+                               [&](const SavedConsole &c) { return c.hardware_id == console.hardware_id; });
         if (it != list.end()) *it = console;
         else {
             if (list.size() >= max_entries) return unexpected(Error::unavailable);
@@ -266,12 +271,12 @@ public:
         }
         return save_locked(*loaded);
     }
-    auto save(const SavedPairing& pairing) -> Expected<void, Error> override {
+    auto save(const SavedPairing &pairing) -> Expected<void, Error> override {
         std::lock_guard<std::mutex> lock(mutex_);
         auto loaded = load_locked();
         if (!loaded) return unexpected(loaded.error());
-        auto& list = loaded->pairings;
-        auto it = std::find_if(list.begin(), list.end(), [&](const SavedPairing& p) {
+        auto &list = loaded->pairings;
+        auto it = std::find_if(list.begin(), list.end(), [&](const SavedPairing &p) {
             return p.account == pairing.account && p.console == pairing.console;
         });
         if (it != list.end()) *it = pairing.clone();
@@ -285,31 +290,29 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         auto loaded = load_locked();
         if (!loaded) return unexpected(loaded.error());
-        auto& list = loaded->pairings;
-        list.erase(std::remove_if(list.begin(), list.end(), [&](const SavedPairing& p) {
-            return p.account == account && p.console == console;
-        }), list.end());
+        auto &list = loaded->pairings;
+        list.erase(std::remove_if(list.begin(), list.end(),
+                                  [&](const SavedPairing &p) { return p.account == account && p.console == console; }),
+                   list.end());
         return save_locked(*loaded);
     }
     auto remove_console(HardwareId console) -> Expected<void, Error> override {
         std::lock_guard<std::mutex> lock(mutex_);
         auto loaded = load_locked();
         if (!loaded) return unexpected(loaded.error());
-        auto& cl = loaded->consoles;
-        cl.erase(std::remove_if(cl.begin(), cl.end(), [&](const SavedConsole& c) {
-            return c.hardware_id == console;
-        }), cl.end());
-        auto& pl = loaded->pairings;
-        pl.erase(std::remove_if(pl.begin(), pl.end(), [&](const SavedPairing& p) {
-            return p.console == console;
-        }), pl.end());
+        auto &cl = loaded->consoles;
+        cl.erase(std::remove_if(cl.begin(), cl.end(), [&](const SavedConsole &c) { return c.hardware_id == console; }),
+                 cl.end());
+        auto &pl = loaded->pairings;
+        pl.erase(std::remove_if(pl.begin(), pl.end(), [&](const SavedPairing &p) { return p.console == console; }),
+                 pl.end());
         return save_locked(*loaded);
     }
 
-private:
+  private:
     static constexpr const char *kFile = "consoles.bin";
-    static constexpr std::array<std::byte, 4> kMagic{
-        std::byte{'H'}, std::byte{'C'}, std::byte{'0'}, std::byte{'1'}};
+    static constexpr std::array<std::byte, 4> kMagic{ std::byte{ 'H' }, std::byte{ 'C' }, std::byte{ '0' },
+                                                      std::byte{ '1' } };
     std::string dir_;
     std::mutex mutex_;
 
@@ -329,8 +332,8 @@ private:
             std::array<std::byte, HardwareId::size> hw{};
             uint8_t fam = 0, src = 0, has_addr = 0;
             std::string name_text, addr_text;
-            if (!r.take_array(hw) || !r.u8(fam) || !r.u8(src) ||
-                !r.str(name_text, ConsoleName::limit) || !r.u8(has_addr) || has_addr > 1)
+            if (!r.take_array(hw) || !r.u8(fam) || !r.u8(src) || !r.str(name_text, ConsoleName::limit) ||
+                !r.u8(has_addr) || has_addr > 1)
                 return unexpected(Error::unavailable);
             if (has_addr && !r.str(addr_text, Host::limit)) return unexpected(Error::unavailable);
             auto id = HardwareId::from_bytes(hw);
@@ -344,8 +347,8 @@ private:
                 default: return unexpected(Error::unavailable);
             }
             auto name = src == static_cast<uint8_t>(ConsoleName::Source::generation)
-                ? std::optional<ConsoleName>(ConsoleName::of(fw.generation()))
-                : ConsoleName::create(std::move(name_text), static_cast<ConsoleName::Source>(src));
+                            ? std::optional<ConsoleName>(ConsoleName::of(fw.generation()))
+                            : ConsoleName::create(std::move(name_text), static_cast<ConsoleName::Source>(src));
             if (!name) return unexpected(Error::unavailable);
             std::optional<Host> host;
             if (has_addr) {
@@ -353,7 +356,7 @@ private:
                 if (!h) return unexpected(Error::unavailable);
                 host = std::move(*h);
             }
-            out.consoles.push_back(SavedConsole{*id, fw, std::move(*name), std::move(host)});
+            out.consoles.push_back(SavedConsole{ *id, fw, std::move(*name), std::move(host) });
         }
         if (!r.u32(pairing_count) || pairing_count > max_entries) return unexpected(Error::unavailable);
         for (uint32_t i = 0; i < pairing_count; ++i) {
@@ -363,8 +366,7 @@ private:
             std::array<std::byte, PairingKeys::remote_play_key_size> key{};
             uint32_t key_type = 0;
             uint8_t has_uid = 0;
-            if (!r.take_array(acc_arr) || !r.take_array(hw) ||
-                !r.take_array(reg) || !r.take_array(key) ||
+            if (!r.take_array(acc_arr) || !r.take_array(hw) || !r.take_array(reg) || !r.take_array(key) ||
                 !r.u32(key_type) || !r.u8(has_uid) || has_uid > 1)
                 return unexpected(Error::unavailable);
             std::optional<DeviceUid> uid;
@@ -379,17 +381,17 @@ private:
             wipe(reg.data(), reg.size());
             wipe(key.data(), key.size());
             if (!id || !keys) return unexpected(Error::unavailable);
-            out.pairings.push_back(SavedPairing{AccountId::from_bytes(acc_arr), *id, std::move(*keys), uid});
+            out.pairings.push_back(SavedPairing{ AccountId::from_bytes(acc_arr), *id, std::move(*keys), uid });
         }
         if (!r.rem.empty()) return unexpected(Error::unavailable);
         return out;
     }
 
-    auto save_locked(const Saved& s) -> Expected<void, Error> {
+    auto save_locked(const Saved &s) -> Expected<void, Error> {
         Writer w;
         w.raw(kMagic);
         w.u32(static_cast<uint32_t>(s.consoles.size()));
-        for (const auto& c : s.consoles) {
+        for (const auto &c : s.consoles) {
             w.raw(c.hardware_id.bytes());
             uint8_t fam = 3;
             switch (c.firmware.family()) {
@@ -405,7 +407,7 @@ private:
             if (c.last_address) w.str(c.last_address->text());
         }
         w.u32(static_cast<uint32_t>(s.pairings.size()));
-        for (const auto& p : s.pairings) {
+        for (const auto &p : s.pairings) {
             w.raw(p.account.bytes());
             w.raw(p.console.bytes());
             w.raw(p.keys.registration_key());
@@ -420,7 +422,7 @@ private:
 };
 
 class FileCredentialStore final : public CredentialStore {
-public:
+  public:
     explicit FileCredentialStore(std::string data_dir) : dir_(std::move(data_dir)) {}
 
     auto load_saved_users() -> Expected<std::vector<SavedSignIn>, Error> override {
@@ -435,14 +437,13 @@ public:
         if (!loaded) return unexpected(loaded.error());
         return std::move(loaded->home);
     }
-    auto save(const SavedSignIn& user) -> Expected<void, Error> override {
+    auto save(const SavedSignIn &user) -> Expected<void, Error> override {
         std::lock_guard<std::mutex> lock(mutex_);
         auto loaded = load_locked();
         if (!loaded) return unexpected(loaded.error());
-        auto& list = loaded->signed_in;
-        auto it = std::find_if(list.begin(), list.end(), [&](const SavedSignIn& u) {
-            return u.account == user.account;
-        });
+        auto &list = loaded->signed_in;
+        auto it =
+            std::find_if(list.begin(), list.end(), [&](const SavedSignIn &u) { return u.account == user.account; });
         if (it != list.end()) *it = user.clone();
         else {
             if (list.size() >= max_entries) return unexpected(Error::unavailable);
@@ -450,14 +451,13 @@ public:
         }
         return save_locked(*loaded);
     }
-    auto save(const SavedHomeUser& user) -> Expected<void, Error> override {
+    auto save(const SavedHomeUser &user) -> Expected<void, Error> override {
         std::lock_guard<std::mutex> lock(mutex_);
         auto loaded = load_locked();
         if (!loaded) return unexpected(loaded.error());
-        auto& list = loaded->home;
-        auto it = std::find_if(list.begin(), list.end(), [&](const SavedHomeUser& u) {
-            return u.account == user.account;
-        });
+        auto &list = loaded->home;
+        auto it =
+            std::find_if(list.begin(), list.end(), [&](const SavedHomeUser &u) { return u.account == user.account; });
         if (it != list.end()) *it = user;
         else {
             if (list.size() >= max_entries) return unexpected(Error::unavailable);
@@ -470,9 +470,11 @@ public:
         auto loaded = load_locked();
         if (!loaded) return unexpected(loaded.error());
         loaded->signed_in.erase(std::remove_if(loaded->signed_in.begin(), loaded->signed_in.end(),
-            [&](const SavedSignIn& u) { return u.account == account; }), loaded->signed_in.end());
+                                               [&](const SavedSignIn &u) { return u.account == account; }),
+                                loaded->signed_in.end());
         loaded->home.erase(std::remove_if(loaded->home.begin(), loaded->home.end(),
-            [&](const SavedHomeUser& u) { return u.account == account; }), loaded->home.end());
+                                          [&](const SavedHomeUser &u) { return u.account == account; }),
+                           loaded->home.end());
         return save_locked(*loaded);
     }
     auto sign_out_all() -> Expected<void, Error> {
@@ -484,14 +486,14 @@ public:
         return save_locked(*loaded);
     }
 
-private:
+  private:
     struct All {
         std::vector<SavedHomeUser> home;
         std::vector<SavedSignIn> signed_in;
     };
     static constexpr const char *kFile = "users.bin";
-    static constexpr std::array<std::byte, 4> kMagic{
-        std::byte{'H'}, std::byte{'U'}, std::byte{'0'}, std::byte{'1'}};
+    static constexpr std::array<std::byte, 4> kMagic{ std::byte{ 'H' }, std::byte{ 'U' }, std::byte{ '0' },
+                                                      std::byte{ '1' } };
     std::string dir_;
     std::mutex mutex_;
 
@@ -511,49 +513,59 @@ private:
             std::array<std::byte, account_bytes> acc_arr{};
             std::string name;
             if (!r.take_array(acc_arr) || !r.str(name, 255)) return unexpected(Error::unavailable);
-            out.home.push_back(SavedHomeUser{AccountId::from_bytes(acc_arr), std::move(name)});
+            out.home.push_back(SavedHomeUser{ AccountId::from_bytes(acc_arr), std::move(name) });
         }
         if (!r.u32(sign_in_count) || sign_in_count > max_entries) return unexpected(Error::unavailable);
         for (uint32_t i = 0; i < sign_in_count; ++i) {
             std::array<std::byte, account_bytes> acc_arr{};
             std::string online_id, npsso_s;
-            if (!r.take_array(acc_arr) || !r.str(online_id, 64) ||
-                !r.str(npsso_s, NpssoKind::maximum_bytes) || npsso_s.empty())
+            if (!r.take_array(acc_arr) || !r.str(online_id, 64) || !r.str(npsso_s, NpssoKind::maximum_bytes) ||
+                npsso_s.empty())
                 return unexpected(Error::unavailable);
             Npsso npsso(npsso_s);
             wipe(npsso_s.data(), npsso_s.size());
-            SavedSignIn row{AccountId::from_bytes(acc_arr), std::move(online_id), std::move(npsso)};
+            SavedSignIn row{ AccountId::from_bytes(acc_arr), std::move(online_id), std::move(npsso) };
             uint8_t flag = 0;
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
             if (flag) {
-                std::string tok; SavedSignIn::Time exp; std::optional<SavedSignIn::Time> obt;
+                std::string tok;
+                SavedSignIn::Time exp;
+                std::optional<SavedSignIn::Time> obt;
                 if (!r.str(tok, token_maximum_bytes) || !r.time(exp) || !r.opt_time(obt))
                     return unexpected(Error::unavailable);
-                AppToken c(tok); wipe(tok.data(), tok.size());
+                AppToken c(tok);
+                wipe(tok.data(), tok.size());
                 row.store.emplace(std::move(c), exp, obt);
             }
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
             if (flag) {
-                std::string tok; std::optional<SavedSignIn::Time> obt, exp;
+                std::string tok;
+                std::optional<SavedSignIn::Time> obt, exp;
                 if (!r.str(tok, token_maximum_bytes) || !r.opt_time(obt) || !r.opt_time(exp))
                     return unexpected(Error::unavailable);
-                AppRefreshToken c(tok); wipe(tok.data(), tok.size());
+                AppRefreshToken c(tok);
+                wipe(tok.data(), tok.size());
                 row.store_refresh.emplace(std::move(c), obt, exp);
             }
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
             if (flag) {
-                std::string tok; SavedSignIn::Time exp; std::optional<SavedSignIn::Time> obt;
+                std::string tok;
+                SavedSignIn::Time exp;
+                std::optional<SavedSignIn::Time> obt;
                 if (!r.str(tok, token_maximum_bytes) || !r.time(exp) || !r.opt_time(obt))
                     return unexpected(Error::unavailable);
-                BearerToken c(tok); wipe(tok.data(), tok.size());
+                BearerToken c(tok);
+                wipe(tok.data(), tok.size());
                 row.remote_play.emplace(std::move(c), exp, obt);
             }
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
             if (flag) {
-                std::string tok; std::optional<SavedSignIn::Time> obt, exp;
+                std::string tok;
+                std::optional<SavedSignIn::Time> obt, exp;
                 if (!r.str(tok, token_maximum_bytes) || !r.opt_time(obt) || !r.opt_time(exp))
                     return unexpected(Error::unavailable);
-                RemotePlayRefreshToken c(tok); wipe(tok.data(), tok.size());
+                RemotePlayRefreshToken c(tok);
+                wipe(tok.data(), tok.size());
                 row.remote_play_refresh.emplace(std::move(c), obt, exp);
             }
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
@@ -564,13 +576,29 @@ private:
             }
             AccountContext::Stated stated;
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
-            if (flag) { std::string v; if (!r.str(v, 16)) return unexpected(Error::unavailable); stated.legal_country = v; }
+            if (flag) {
+                std::string v;
+                if (!r.str(v, 16)) return unexpected(Error::unavailable);
+                stated.legal_country = v;
+            }
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
-            if (flag) { std::string v; if (!r.str(v, 32)) return unexpected(Error::unavailable); stated.locale = v; }
+            if (flag) {
+                std::string v;
+                if (!r.str(v, 32)) return unexpected(Error::unavailable);
+                stated.locale = v;
+            }
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
-            if (flag) { int64_t v = 0; if (!r.i64(v)) return unexpected(Error::unavailable); stated.age = v; }
+            if (flag) {
+                int64_t v = 0;
+                if (!r.i64(v)) return unexpected(Error::unavailable);
+                stated.age = v;
+            }
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
-            if (flag) { uint8_t v = 0; if (!r.u8(v) || v > 1) return unexpected(Error::unavailable); stated.is_child = v != 0; }
+            if (flag) {
+                uint8_t v = 0;
+                if (!r.u8(v) || v > 1) return unexpected(Error::unavailable);
+                stated.is_child = v != 0;
+            }
             if (!r.opt_time(stated.issued_at)) return unexpected(Error::unavailable);
             row.context = AccountContext::stating(stated);
             if (!r.u8(flag) || flag > 1) return unexpected(Error::unavailable);
@@ -589,29 +617,48 @@ private:
         return out;
     }
 
-    auto save_locked(const All& a) -> Expected<void, Error> {
+    auto save_locked(const All &a) -> Expected<void, Error> {
         Writer w;
         w.raw(kMagic);
         w.u32(static_cast<uint32_t>(a.home.size()));
-        for (const auto& h : a.home) {
+        for (const auto &h : a.home) {
             w.raw(h.account.bytes());
             w.str(h.name);
         }
         w.u32(static_cast<uint32_t>(a.signed_in.size()));
-        for (const auto& u : a.signed_in) {
+        for (const auto &u : a.signed_in) {
             w.raw(u.account.bytes());
             w.str(u.online_id);
             w.str(u.npsso.view());
             w.u8(u.store ? 1 : 0);
-            if (u.store) { w.str(u.store->token.view()); w.time(u.store->expires_at); w.opt_time(u.store->obtained_at); }
+            if (u.store) {
+                w.str(u.store->token.view());
+                w.time(u.store->expires_at);
+                w.opt_time(u.store->obtained_at);
+            }
             w.u8(u.store_refresh ? 1 : 0);
-            if (u.store_refresh) { w.str(u.store_refresh->token.view()); w.opt_time(u.store_refresh->obtained_at); w.opt_time(u.store_refresh->expires_at); }
+            if (u.store_refresh) {
+                w.str(u.store_refresh->token.view());
+                w.opt_time(u.store_refresh->obtained_at);
+                w.opt_time(u.store_refresh->expires_at);
+            }
             w.u8(u.remote_play ? 1 : 0);
-            if (u.remote_play) { w.str(u.remote_play->token.view()); w.time(u.remote_play->expires_at); w.opt_time(u.remote_play->obtained_at); }
+            if (u.remote_play) {
+                w.str(u.remote_play->token.view());
+                w.time(u.remote_play->expires_at);
+                w.opt_time(u.remote_play->obtained_at);
+            }
             w.u8(u.remote_play_refresh ? 1 : 0);
-            if (u.remote_play_refresh) { w.str(u.remote_play_refresh->token.view()); w.opt_time(u.remote_play_refresh->obtained_at); w.opt_time(u.remote_play_refresh->expires_at); }
+            if (u.remote_play_refresh) {
+                w.str(u.remote_play_refresh->token.view());
+                w.opt_time(u.remote_play_refresh->obtained_at);
+                w.opt_time(u.remote_play_refresh->expires_at);
+            }
             w.u8(u.region ? 1 : 0);
-            if (u.region) { w.str(u.region->country); w.str(u.region->language); }
+            if (u.region) {
+                w.str(u.region->country);
+                w.str(u.region->language);
+            }
             w.u8(u.context.legal_country() ? 1 : 0);
             if (u.context.legal_country()) w.str(*u.context.legal_country());
             w.u8(u.context.locale() ? 1 : 0);
@@ -631,4 +678,4 @@ private:
     }
 };
 
-} // namespace hotaru_vidaa::stores
+} // namespace hotaru::stores
