@@ -240,7 +240,8 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
         .height=1080, .fps=60, .mbps=30, .delay=150};
     m->settings.quality.smoothing = 3;
     vidaa_draw(m, pixels, w, h);
-    m->controller = (PadStatus){.connected=true, .touch=true, .motion=true, .battery=100, .rumble=true};
+    m->controller = (PadStatus){.connected=true, .touch=true, .motion=true, .rumble=true};
+    m->batteries[0] = (PadBattery){.serial=1, .percent=100, .charging=true};
     m->video.window = (VideoWindow){.ms=2000, .frames=119, .fps10=595, .kbps=29435, .queue_ms=153,
                                     .lost=4, .drops_known=true, .drops=1};
     m->pair_ps4 = false;
@@ -267,7 +268,9 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
         }
     }
     m->console_count = m->second_preview = 0;
-    m->controller = (PadStatus){.connected=true, .battery=-1};
+    m->controller = (PadStatus){.connected=true};
+    m->batteries[0].percent = -1;
+    m->batteries[0].charging = false;
     m->notice = REST_FAILED;
     m->settings.quality.smoothing = 2;
     m->video.window = (VideoWindow){.ms=1000, .fps10=UINT32_MAX, .kbps=UINT32_MAX,
@@ -287,7 +290,7 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     m->low_battery = true;
     vidaa_draw(m, pixels, w, h);
     for (int i = 0; i < w*h; ++i) assert(!pixels[i]); /* No battery measurement. */
-    m->controller.battery = 15;
+    m->batteries[0].percent = 15;
     vidaa_draw(m, pixels, w, h);
     assert(!pixels[0] && pixels[(65*w/1280)*w+810*w/1280] && !pixels[w*h-1]);
     if (save) dump(en ? "battery-en" : "battery-ru", pixels, w, h);
@@ -295,6 +298,22 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     vidaa_draw(m, pixels, w, h);
     assert(pixels[(65*w/1280)*w+810*w/1280] && pixels[(146*w/1280)*w+810*w/1280]);
     assert(!pixels[(104*w/1280)*w+810*w/1280]); /* Battery and stats never overlap. */
+    for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
+        m->batteries[i] = (PadBattery){.serial=i+1, .percent=10};
+        m->low_battery |= 1u << i;
+    }
+    vidaa_draw(m, pixels, w, h);
+    for (unsigned i = 0; i <= VIDAA_MAX_PADS; ++i) {
+        assert(pixels[((65+72*i)*w/1280)*w+810*w/1280]);
+        if (i < VIDAA_MAX_PADS) assert(!pixels[((104+72*i)*w/1280)*w+810*w/1280]);
+    }
+    bool low = false, critical = false;
+    for (int i = 0; i < w*h; ++i) {
+        low |= pixels[i] == 0xffffc686;
+        critical |= pixels[i] == 0xffff948e;
+    }
+    assert(low && critical);
+    if (save) dump(en ? "battery-multi-en" : "battery-multi-ru", pixels, w, h);
     int stride = w+9;
     uint32_t *surface = malloc((size_t)stride*h*sizeof *surface);
     assert(surface);
@@ -304,6 +323,13 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
         for (int x = 0; x < stride; ++x)
             assert(surface[y*stride+x] == (x < w && pixels[y*w+x] ? pixels[y*w+x] : 0xff112233));
     free(surface);
+    m->batteries[0].charging = true;
+    m->batteries[1].percent = -1;
+    m->batteries[2].serial = 0;
+    vidaa_draw(m, pixels, w, h);
+    assert(pixels[(65*w/1280)*w+810*w/1280] && pixels[(146*w/1280)*w+810*w/1280]);
+    assert(!pixels[(225*w/1280)*w+810*w/1280]); /* Only controller 4 and stats. */
+    memset(m->batteries, 0, sizeof m->batteries);
     m->display_blocked = true;
     for (int menu = 0; menu <= 1; ++menu) {
         m->stream_menu = menu;

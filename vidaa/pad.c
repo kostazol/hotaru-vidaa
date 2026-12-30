@@ -46,7 +46,8 @@ typedef struct { int raw[6], resolution[6]; uint32_t timestamp; bool dirty, time
 typedef struct {
     bool attached;
     Layout layout;
-    int node, ff_fd, effect, battery;
+    int node, ff_fd, effect;
+    PadBattery battery;
     uint64_t battery_at, buzz_at;
     uint8_t left, right;
     struct input_absinfo axes[ABS_RZ + 1];
@@ -64,7 +65,8 @@ typedef struct {
 typedef struct {
     bool attached, is_dualsense;
     Layout layout;
-    int node, ff_fd, effect, battery;
+    int node, ff_fd, effect;
+    PadBattery battery;
     uint64_t battery_at, buzz_at;
     uint8_t left, right;
     struct input_absinfo axes[ABS_RZ + 1];
@@ -81,6 +83,7 @@ static bool g_overlay;
 static Controller g_pad;
 static ExtraPad g_extra[VIDAA_MAX_PADS - 1];
 static uint32_t g_motion_seq;
+static uint32_t g_pad_serial;
 static uint32_t g_scan_us, g_gap_ms;
 
 static PadIdentity identify_pad(int fd) {
@@ -173,31 +176,53 @@ void pad_capture_status(unsigned *grabbed, unsigned *failed) {
     }
 }
 
-static int capacity(int node) {
+/* Hotaru #41 (a93e8c6), gamepad_battery and gamepad_battery_charging.
+ * Read both attributes from the same supply. A DualSense may keep reporting
+ * the last low reading on its charger. Never infer zero from missing data. */
+static void read_battery(int node, PadBattery *battery) {
     char dir[96], path[400];
+    battery->percent = -1;
+    battery->charging = false;
     snprintf(dir, sizeof dir, "/sys/class/input/event%d/device/../../power_supply", node);
     DIR *d = opendir(dir);
-    if (!d) return -1;
-    int value = -1;
+    if (!d) return;
     for (struct dirent *e; (e = readdir(d));) {
         if (e->d_name[0] == '.') continue;
         snprintf(path, sizeof path, "%s/%s/capacity", dir, e->d_name);
         FILE *file = fopen(path, "r");
         if (!file) continue;
         int n;
-        bool valid = fscanf(file, "%4d", &n) == 1 && n >= 0 && n <= 100;
+        char tail;
+        bool valid = fscanf(file, "%4d %c", &n, &tail) == 1 && n >= 0 && n <= 100;
         fclose(file);
-        if (valid) { value = n; break; }
+        if (!valid) continue;
+        battery->percent = n;
+        snprintf(path, sizeof path, "%s/%s/status", dir, e->d_name);
+        file = fopen(path, "r");
+        if (file) {
+            char word[24];
+            if (fscanf(file, "%23s", word) == 1)
+                battery->charging = !strcmp(word, "Charging") || !strcmp(word, "Full");
+            fclose(file);
+        }
+        break;
     }
     closedir(d);
-    return value;
+}
+
+void pad_batteries(PadBattery out[VIDAA_MAX_PADS]) {
+    const PadBattery empty = {.percent=-1};
+    out[0] = g_pad.attached ? g_pad.battery : empty;
+    for (unsigned s = 1; s < VIDAA_MAX_PADS; ++s) {
+        const ExtraPad *p = &g_extra[s-1];
+        out[s] = p->attached ? p->battery : empty;
+    }
 }
 
 PadStatus pad_status(void) {
-    PadStatus result = {.connected=g_pad.attached, .battery=-1, .scan_us=g_scan_us, .gap_ms=g_gap_ms};
+    PadStatus result = {.connected=g_pad.attached, .scan_us=g_scan_us, .gap_ms=g_gap_ms};
     result.ds = dualsense_status_slot(0);
     if (!g_pad.attached) return result;
-    result.battery = g_pad.battery;
     result.rumble = g_pad.ff_fd >= 0;
     for (int i = 0; i < NODE_LIMIT; ++i) {
         if (g_devices[i].extra || g_devices[i].dropped) continue;
@@ -310,13 +335,12 @@ bool pad_slot_is_dualsense(unsigned slot) {
 
 PadStatus pad_slot_status(unsigned slot) {
     if (slot == 0) return pad_status();
-    if (slot >= VIDAA_MAX_PADS) return (PadStatus){.battery = -1};
+    if (slot >= VIDAA_MAX_PADS) return (PadStatus){0};
     ExtraPad *p = &g_extra[slot - 1];
-    if (!p->attached) return (PadStatus){.battery = -1};
+    if (!p->attached) return (PadStatus){0};
     PadStatus result = {
         .connected = true,
         .rumble = p->ff_fd >= 0,
-        .battery = p->battery,
         .ds = dualsense_status_slot(slot),
     };
     for (int i = 0; i < NODE_LIMIT; ++i) {
@@ -647,7 +671,7 @@ static bool primary(Device *dev, int fd, int node) {
     /* A firmware without grab support can still expose basic read-only controls. */
     if (g_pad.attached) detach(&g_devices[g_pad.node]);
     g_pad = (Controller){.attached=true, .layout=layout, .identity=identity,
-                         .ff_fd=-1, .effect=-1, .battery=-1, .node=node};
+                         .ff_fd=-1, .effect=-1, .battery={.serial=++g_pad_serial, .percent=-1}, .node=node};
     *dev = (Device){.fd=fd, .active=true, .gamepad=true, .grabbed=grabbed};
     memcpy(dev->axes, axes, sizeof dev->axes);
     dev->touch = layout != SIXAXIS && touch_ranges(dev, axes);
@@ -712,7 +736,7 @@ static bool attach_extra(Device *dev, int fd, int node) {
     if (!grabbed) { g_retry |= NODE_BIT(node); return false; }
     ExtraPad *p = &g_extra[slot];
     *p = (ExtraPad){.attached=true, .is_dualsense=(priority(id) == 3), .layout=layout,
-                    .identity=identity, .ff_fd=-1, .effect=-1, .battery=-1, .node=node};
+                    .identity=identity, .ff_fd=-1, .effect=-1, .battery={.serial=++g_pad_serial, .percent=-1}, .node=node};
     *dev = (Device){.fd=fd, .active=true, .extra=true, .extra_slot=(unsigned)slot, .grabbed=true};
     memcpy(dev->axes, axes, sizeof dev->axes);
     for (unsigned i = ABS_X; i <= ABS_RZ; i++) {
@@ -1171,12 +1195,12 @@ VidaaKey pad_poll(PadMode mode, VidaaPad *state) {
     }
     for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s) {
         if (g_extra[s].attached && g_now >= g_extra[s].battery_at) {
-            g_extra[s].battery = capacity(g_extra[s].node);
+            read_battery(g_extra[s].node, &g_extra[s].battery);
             g_extra[s].battery_at = g_now + 30000;
         }
     }
     if (g_pad.attached && g_now >= g_pad.battery_at) {
-        g_pad.battery = capacity(g_pad.node);
+        read_battery(g_pad.node, &g_pad.battery);
         g_pad.battery_at = g_now + 30000;
     }
     *state = g_pad.state;

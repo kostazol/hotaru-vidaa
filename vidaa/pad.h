@@ -27,18 +27,24 @@ typedef struct {
 
 typedef struct {
     bool connected, touch, motion, rumble;
-    int battery; /* 0..100, or -1 if unavailable */
     uint32_t scan_us, gap_ms; /* latest input scan, peak poll interval during play */
     DualSenseStatus ds;
 } PadStatus;
 
 #define VIDAA_MAX_PADS 4
+typedef struct {
+    uint32_t serial; /* Changes at attachment, zero for an empty slot. */
+    int percent; /* 0..100, or -1 if unavailable */
+    bool charging;
+} PadBattery;
 
 /* Poll on the UI thread. Always fills state, neutral when disconnected.
  * The remote and the Share + Options chord can request the stream menu. */
 typedef enum { PAD_UI, PAD_PLAY, PAD_OVERLAY } PadMode;
 VidaaKey pad_poll(PadMode mode, VidaaPad *state);
 PadStatus pad_status(void);
+/* UI thread, cached by pad_poll. No I/O or output worker locks. */
+void pad_batteries(PadBattery out[VIDAA_MAX_PADS]);
 void pad_rumble(uint8_t left, uint8_t right);
 unsigned pad_slot_count(void);
 unsigned pad_slot_mask(void);

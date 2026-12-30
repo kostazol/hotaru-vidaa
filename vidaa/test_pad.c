@@ -70,7 +70,8 @@ static long scan_time_ms;
 static unsigned replaced_node;
 static bool ff_open, fail_upload, ff_wrong, no_sysfs;
 static unsigned ff_uploads, ff_stops, ff_plays, ff_removed;
-static char battery[16];
+static char battery[16], battery_status[24], extra_battery[16], extra_status[24];
+static PadBattery charge[VIDAA_MAX_PADS];
 static VidaaPad state;
 
 static int fake_clock(clockid_t id, struct timespec *ts) {
@@ -86,7 +87,7 @@ static DIR *fake_opendir(const char *path) {
     if (!supply) ms += scan_time_ms;
     cursor = 0;
     if (!supply) assert(!strcmp(path,"/sys/class/input") || !strcmp(path, "/dev/input"));
-    if (no_sysfs || (supply && !battery[0])) return NULL;
+    if (no_sysfs || (supply && !battery[0] && !extra_battery[0])) return NULL;
     return (DIR *)&cursor;
 }
 static struct dirent *fake_readdir(DIR *d) {
@@ -105,8 +106,14 @@ static struct dirent *fake_readdir(DIR *d) {
 }
 static int fake_closedir(DIR *d) { assert(d == (DIR *)&cursor); return 0; }
 static FILE *fake_fopen(const char *path, const char *mode) {
-    assert(!strcmp(path,"/sys/class/input/event4/device/../../power_supply/test/capacity"));
-    return fmemopen(battery, strlen(battery), mode);
+    int node;
+    char field[16];
+    assert(sscanf(path, "/sys/class/input/event%d/device/../../power_supply/test/%15s", &node, field) == 2);
+    assert(node == GAME || node == OTHER);
+    assert(!strcmp(field, "capacity") || !strcmp(field, "status"));
+    bool status = !strcmp(field, "status");
+    char *value = node == GAME ? (status ? battery_status : battery) : (status ? extra_status : extra_battery);
+    return *value ? fmemopen(value, strlen(value), mode) : NULL;
 }
 static int fake_fstat(int fd, struct stat *out) {
     assert(fd == GAME || fd == NODE_LIMIT);
@@ -403,16 +410,23 @@ static void raw_test(void) {
 
 static void reset_nodes(void) {
     pad_close();
-    assert(!ff_open && !pad_status().connected && pad_status().battery == -1);
+    pad_batteries(charge);
+    assert(!ff_open && !pad_status().connected);
+    for (unsigned i = 0; i < VIDAA_MAX_PADS; ++i)
+        assert(!charge[i].serial && charge[i].percent == -1 && !charge[i].charging);
     for (int i = 0; i < NODE_LIMIT; i++) assert(!nodes[i].opened && !nodes[i].grabbed);
     memset(nodes, 0, sizeof nodes);
     seconds++;
     ms = 0;
-    battery[0] = 0;
+    battery[0] = battery_status[0] = extra_battery[0] = extra_status[0] = 0;
 }
 
 static void extra_input_test(void) {
     reset_nodes();
+    strcpy(battery, "35\n");
+    strcpy(battery_status, "Discharging\n");
+    strcpy(extra_battery, "5\n");
+    strcpy(extra_status, "Charging\n");
     connect_node(GAME, false);
     connect_node(OTHER, true);
     for (int i = 0; i < NODE_LIMIT; ++i) {
@@ -430,11 +444,18 @@ static void extra_input_test(void) {
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
     assert(pad_slot_count() == 2 && nodes[OTHER].grabbed);
     assert(pad_slot_mask() == 3);
+    pad_batteries(charge);
+    assert(charge[0].serial && charge[1].serial && charge[0].serial != charge[1].serial);
+    assert(charge[0].percent == 35 && !charge[0].charging);
+    assert(charge[1].percent == 5 && charge[1].charging);
+    extra_status[0] = 0;
     ++seconds; /* Sibling nodes have lower event numbers than the gamepad. */
     assert(pad_poll(PAD_PLAY, &state) == VIDAA_NONE);
     assert(nodes[SENSORS].grabbed && nodes[TOUCHPAD].grabbed);
     assert(!pad_status().motion && !pad_status().touch);
     assert(pad_slot_status(1).motion && pad_slot_status(1).touch);
+    pad_batteries(charge);
+    assert(charge[1].charging); /* Cached alongside the capacity for 30 seconds. */
     emit(OTHER, EV_KEY, BTN_EAST, 1);
     emit(OTHER, EV_ABS, ABS_RX, 245);
     emit(OTHER, EV_ABS, ABS_RY, 55);
@@ -763,7 +784,8 @@ static void dualsense_test(void) {
     attach(GAME, false);
     assert(!nodes[OTHER].opened && nodes[SENSORS].grabbed && nodes[TOUCHPAD].grabbed);
     PadStatus s = pad_status();
-    assert(s.touch && s.motion && s.rumble && s.connected && s.battery == 87);
+    pad_batteries(charge);
+    assert(s.touch && s.motion && s.rumble && s.connected && charge[0].percent == 87 && !charge[0].charging);
     pad_rumble(255,1);
     assert(!ff_uploads);
     emit(TOUCHPAD, EV_ABS, ABS_MT_TRACKING_ID, 4);
@@ -805,9 +827,19 @@ static void dualsense_test(void) {
     ms += 100;
     pad_rumble(0,0);
     assert(ff_stops == 1 && ff_open);
-    strcpy(battery, "127");
-    seconds += 31;
-    assert(pad_poll(true,&state) == VIDAA_NONE && pad_status().battery == -1);
+    const char *levels[] = {"127", "0%", "5", "5", "0", "Unknown"};
+    const char *status[] = {"", "", "Full", "Charging", "Discharging", ""};
+    int expected[] = {-1, -1, 5, 5, 0, -1};
+    uint32_t serial = charge[0].serial;
+    for (unsigned i = 0; i < sizeof levels / sizeof *levels; ++i) {
+        strcpy(battery, levels[i]);
+        strcpy(battery_status, status[i]);
+        seconds += 31;
+        assert(pad_poll(true,&state) == VIDAA_NONE);
+        pad_batteries(charge);
+        assert(charge[0].serial == serial && charge[0].percent == expected[i]);
+        assert(charge[0].charging == (i == 2 || i == 3));
+    }
     pad_rumble(255,1);
     assert(ff_plays == 2 && ff_uploads == 2);
     assert(pad_poll(false,&state) == VIDAA_NONE && ff_stops == 2);

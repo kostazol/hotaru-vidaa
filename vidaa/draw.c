@@ -9,7 +9,8 @@
 typedef struct { unsigned pos; int x, y, w, h, advance; } Glyph;
 #include "resources.h"
 
-enum { BG = 0x0b172b, TILE = 0x1b304a, FOCUS = 0x81f5ce, INK = 0xf2f6ff, MUTED = 0xb4c9df, AMBER = 0xffc686 };
+enum { BG = 0x0b172b, TILE = 0x1b304a, FOCUS = 0x81f5ce, INK = 0xf2f6ff, MUTED = 0xb4c9df,
+       AMBER = 0xffc686, CRITICAL = 0xff948e };
 enum { BODY, LABEL, TITLE, HERO, DISPLAY, FONT_COUNT };
 static int g_w, g_h, g_stride;
 static uint32_t *g_pixels;
@@ -1212,6 +1213,11 @@ static void stream_stats(const VideoWindow *v, bool english) {
     text(326, 520, 246, BODY, v->drops_known && v->drops ? AMBER : MUTED, line, false);
 }
 
+static unsigned battery_color(PadBattery b) {
+    if (!battery_low(b)) return FOCUS;
+    return b.percent <= BATT_CRIT ? CRITICAL : AMBER;
+}
+
 static void controller_status(const Model *m, bool english) {
     const PadStatus *pad = &m->controller;
     if (pad->connected && m->pad_count > 1) {
@@ -1224,10 +1230,11 @@ static void controller_status(const Model *m, bool english) {
              TR("Геймпад не подключён", "No controller connected"), false);
     }
     if (!pad->connected) return;
-    if (pad->battery >= 0) {
+    PadBattery b = m->batteries[0];
+    if (b.serial && b.percent >= 0) {
         char battery[16];
-        snprintf(battery, sizeof battery, "%d%%", pad->battery);
-        text(498, 563, 74, BODY, pad->battery <= 15 ? AMBER : FOCUS, battery, true);
+        snprintf(battery, sizeof battery, "%s%d%%", b.charging ? "+" : "", b.percent);
+        text(498, 563, 74, BODY, battery_color(b), battery, true);
     }
     const bool enabled[] = {pad->touch && !m->settings.touch_off, pad->motion, pad->rumble && !m->settings.rumble_off};
     const char *names[] = {TR("Тачпад", "Touchpad"), TR("Движение", "Motion"), TR("Вибрация", "Rumble")};
@@ -1378,21 +1385,24 @@ void vidaa_draw_overlay(const Model *m, uint32_t *pixels, int width, int height,
     g_w = width;
     g_h = height;
     g_stride = stride;
-    bool warning_visible = m->low_battery && m->controller.connected &&
-                           m->controller.battery >= 0 && m->controller.battery <= 15;
+    int warning_bottom = 38;
+    for (unsigned i = 0; i < VIDAA_MAX_PADS; ++i) {
+        PadBattery b = m->batteries[i];
+        if (!(m->low_battery & (1u << i)) || !battery_low(b)) continue;
+        char warning[96];
+        snprintf(warning, sizeof warning, TR("Геймпад %u   Низкий заряд   %d%%", "Controller %u   Low battery   %d%%"),
+                 i + 1, b.percent);
+        box(792, warning_bottom, 440, 60, 16, BG);
+        text(808, warning_bottom+38, 408, LABEL, battery_color(b), warning, true);
+        warning_bottom += 72;
+    }
     unsigned corner = m->settings.stats_corner;
     if (corner > STATS_OFF && corner < STATS_COUNT) {
         bool right = corner == STATS_TOP_RIGHT || corner == STATS_BOTTOM_RIGHT;
         bool bottom = corner == STATS_BOTTOM_LEFT || corner == STATS_BOTTOM_RIGHT;
-        int top = bottom ? 604 : right && warning_visible ? 110 : 38;
+        int top = bottom ? 604 : right ? warning_bottom : 38;
         play_stats(&m->video, right ? 792 : 48, top, english);
     }
-    if (!warning_visible) return;
-    char warning[96];
-    snprintf(warning, sizeof warning, TR("Низкий заряд геймпада   %d%%", "Controller battery low   %d%%"),
-             m->controller.battery);
-    box(792, 38, 440, 60, 16, BG);
-    text(808, 76, 408, LABEL, AMBER, warning, true);
 }
 
 void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {

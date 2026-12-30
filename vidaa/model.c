@@ -101,7 +101,10 @@ static void page(Model *m, Page next, Notice note) {
     if (next != PLAYING && next != QUALITY) {
         flush_settings(m);
         if (vidaa_home_menu(next) && note == HINT && m->dirty) note = NO_STORE;
-        m->low_battery = m->battery_warned = m->display_blocked = false;
+        m->display_blocked = false;
+        m->low_battery = 0;
+        /* An extra player's PIN does not end the stream. */
+        if (next != LOGIN || !m->login_seat) memset(m->battery_warn, 0, sizeof m->battery_warn);
     }
     m->reveal_id = false;
     m->panel = m->linked_offset = 0;
@@ -1617,15 +1620,22 @@ static void verify_tick(Model *m, uint32_t elapsed) {
 
 static void update_overlay(Model *m, uint32_t now) {
     bool blocked = remote_display_blocked();
-    bool low = m->low_battery;
-    const PadStatus *pad = &m->controller;
-    if (!pad->connected || pad->battery > 20) m->battery_warned = false;
-    if (!pad->connected || pad->battery < 0 || pad->battery > 15 ||
-        m->stream_menu || blocked) low = false;
-    else if (!m->battery_warned) {
-        m->battery_warned = low = true;
-        m->battery_started = now;
-    } else if (now - m->battery_started >= 5000) low = false;
+    unsigned low = 0;
+    for (unsigned i = 0; i < VIDAA_MAX_PADS; ++i) {
+        PadBattery b = m->batteries[i];
+        batt_warn_t *st = &m->battery_warn[i];
+        if (st->serial != b.serial || b.charging)
+            *st = (batt_warn_t){.serial=b.serial};
+        if (!b.serial || b.charging || b.percent < 0) continue;
+        /* Don't consume a warning behind a menu or protected video. */
+        if ((m->stream_menu || blocked) && b.percent <= BATT_LOW) continue;
+        unsigned bit = 1u << i;
+        if (batt_warn_check(st, b.percent, now)) {
+            low |= bit;
+            m->redraw = true; /* Critical can replace a visible low warning. */
+        } else if ((m->low_battery & bit) && battery_low(b) && now - st->warned_at < BATT_SHOW_MS)
+            low |= bit;
+    }
     if (blocked != m->display_blocked || low != m->low_battery) m->redraw = true;
     m->display_blocked = blocked;
     m->low_battery = low;

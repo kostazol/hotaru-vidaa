@@ -407,7 +407,8 @@ int main(void) {
     m.stream_menu = false;
     assert(display_present(&m) && !pending && software_presented == 3);
     assert(data[1][3] == 0xff00cdef && data[h-1][w-1] == 0xff789abc);
-    pending = m.low_battery = true;
+    pending = true;
+    m.low_battery = 1u << 1; /* Second controller and statistics over the software frame. */
     assert(display_present(&m) && !pending && software_presented == 4);
     assert(data[1][2] == 0xffcdef00 && data[1][3] == 0xff00cdef);
     m.page = ADDRESS;

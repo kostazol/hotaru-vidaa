@@ -1,6 +1,7 @@
 /* Only the UI thread owns Model. */
 #pragma once
 #include "remote.h"
+#include "battery.h"
 #include "lanlog.h"
 #include "panel.h"
 #include "runtime.h"
@@ -137,8 +138,11 @@ typedef struct {
     bool played_ps5, play_after_pick;
     uint8_t played_mac[6], played_account[8];
     PlayerSwitch player_switch;
-    bool display_blocked, low_battery, battery_warned;
-    uint32_t battery_started, settings_changed;
+    bool display_blocked;
+    unsigned low_battery; /* Visible warning bits, one per controller slot. */
+    PadBattery batteries[VIDAA_MAX_PADS];
+    batt_warn_t battery_warn[VIDAA_MAX_PADS];
+    uint32_t settings_changed;
     bool settings_pending, previous_rumble_off, previous_touch_off;
     uint8_t previous_smoothing, previous_stats_corner;
     int storage_code;

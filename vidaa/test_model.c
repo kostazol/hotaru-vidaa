@@ -1626,6 +1626,27 @@ static void stats_corner_test(void) {
     vidaa_suspend(&m);
 }
 
+static void battery_policy_test(void) {
+    /* Hotaru #41 test_batt_warn, sampled at the 30 s power_supply cadence. */
+    const int ds[] = {25, 15, 15, 5, 5, 5, 5, 5, 5, 5};
+    const int step[] = {0, 15, 0, 10, 0, 0, 0, 10, 0, 0};
+    batt_warn_t st = {0};
+    for (unsigned i = 0; i < sizeof ds / sizeof *ds; ++i)
+        assert(batt_warn_check(&st, ds[i], i * 30000) == step[i]);
+
+    st = (batt_warn_t){0};
+    assert(!batt_warn_check(&st, 20, 0)); /* Keep the VIDAA 15% threshold. */
+    assert(batt_warn_check(&st, 10, 1000) == BATT_CRIT);
+    assert(!batt_warn_check(&st, 15, 2000)); /* No low warning on the way up. */
+    assert(!batt_warn_check(&st, 19, 3000));
+    assert(!batt_warn_check(&st, 15, 4000));
+    assert(!batt_warn_check(&st, 20, 5000));
+    assert(batt_warn_check(&st, 15, 6000) == BATT_LOW);
+    assert(batt_warn_check(&st, 0, UINT32_MAX-999) == BATT_CRIT);
+    assert(!batt_warn_check(&st, 5, 118999));
+    assert(batt_warn_check(&st, 5, 119000) == BATT_CRIT);
+}
+
 static void overlay_test(const char *tmp) {
     Model m = {.settings = {.paired = true, .english = true, .pair = paired, .log_ip = LOG_IP}};
     Profile loaded;
@@ -1648,7 +1669,8 @@ static void overlay_test(const char *tmp) {
     next_result = LIVE;
     vidaa_tick(&m);
     assert(m.page == PLAYING && m.display_blocked && active);
-    m.controller = (PadStatus){.connected=true, .battery=15};
+    m.controller = (PadStatus){.connected=true};
+    m.batteries[0] = (PadBattery){.serial=1, .percent=15};
     vidaa_tick(&m);
     assert(!m.low_battery);
     vidaa_key(&m, VIDAA_BACK);
@@ -1656,27 +1678,52 @@ static void overlay_test(const char *tmp) {
     vidaa_key(&m, VIDAA_BACK);
     assert(!m.stream_menu && active);
     m.redraw = blocked = false;
-    m.controller.battery = -1;
+    m.batteries[0].percent = -1;
     vidaa_tick(&m);
     assert(!m.display_blocked && m.redraw && !m.low_battery);
     m.redraw = false;
-    m.controller.battery = 15;
+    m.batteries[0].percent = 15;
     vidaa_tick(&m);
     assert(m.redraw && m.low_battery && active);
     m.redraw = false;
-    m.battery_started -= 5000;
+    m.battery_warn[0].warned_at -= BATT_SHOW_MS;
     vidaa_tick(&m);
     assert(m.redraw && !m.low_battery);
     m.redraw = false;
-    m.controller.battery = 14;
+    m.batteries[0].percent = 14;
     vidaa_tick(&m);
     assert(!m.redraw && !m.low_battery);
-    m.controller.battery = 21;
+    m.batteries[0].percent = 10;
     vidaa_tick(&m);
-    m.controller.battery = 0;
+    assert(m.redraw && m.low_battery == 1);
+    m.batteries[1] = (PadBattery){.serial=2, .percent=5, .charging=true};
+    m.batteries[3] = (PadBattery){.serial=3, .percent=12};
+    vidaa_tick(&m);
+    assert(m.low_battery == 9); /* Simultaneous warnings, including a hole in the slot mask. */
+    m.batteries[1].charging = false;
+    m.batteries[3].percent = -1;
+    m.battery_warn[0].warned_at -= BATT_SHOW_MS;
+    vidaa_tick(&m);
+    assert(m.low_battery == 2);
+    m.battery_warn[1].warned_at -= BATT_WARN_REPEAT_MS;
+    m.redraw = false;
+    vidaa_tick(&m);
+    assert(m.redraw && m.low_battery == 2);
+    m.batteries[1].charging = true;
+    m.batteries[3].percent = 12;
+    vidaa_tick(&m);
+    assert(!m.low_battery); /* Unavailable samples don't reset a previous warning. */
+    m.batteries[3].serial++;
+    vidaa_tick(&m);
+    assert(m.low_battery == 8); /* Takeover without a disconnected tick. */
+    m.batteries[1] = m.batteries[3] = (PadBattery){0};
+    m.batteries[0].percent = 21;
+    vidaa_tick(&m);
+    m.batteries[0].percent = 0;
     vidaa_tick(&m);
     assert(m.low_battery);
     m.controller.connected = false;
+    m.batteries[0] = (PadBattery){0};
     vidaa_tick(&m);
     assert(!m.low_battery);
     vidaa_key(&m, VIDAA_BACK);
@@ -1976,6 +2023,9 @@ static void wan_and_seat_test(void) {
     assert(m.page == CONNECTING && active && wan_starts == 1 && g_socket < 0);
     next_result = LIVE;
     vidaa_tick(&m);
+    m.batteries[0] = (PadBattery){.serial=1, .percent=15};
+    vidaa_tick(&m);
+    assert(m.low_battery == 1);
     for (int timeout = 0; timeout < 2; ++timeout) {
         asked_seat = timeout + 1;
         vidaa_tick(&m);
@@ -1985,6 +2035,8 @@ static void wan_and_seat_test(void) {
             vidaa_tick(&m);
         } else vidaa_key(&m, VIDAA_BACK);
         assert(m.page == PLAYING && active && !m.login_seat && !asked_seat && canceled_seat == (unsigned)timeout + 1);
+        vidaa_tick(&m);
+        assert(!m.low_battery); /* No duplicate warning after another player's PIN. */
     }
     vidaa_key(&m, VIDAA_BACK);
     m.stream_focus = MENU_RESTART;
@@ -2733,6 +2785,7 @@ int main(void) {
     stream_test();
     closing_test();
     stats_corner_test();
+    battery_policy_test();
     overlay_test(tmp);
     recovery_test(tmp);
     profile_test();
