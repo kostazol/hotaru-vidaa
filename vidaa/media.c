@@ -171,8 +171,12 @@ static void reset_metrics(void) {
 
 int media_pcm_delay(void) {
     long queued;
-    if (!g_session.pcm || !g_alsa.delay || g_alsa.delay(g_session.pcm, &queued) != 0 ||
-        queued < 0 || queued > PCM_RATE * 60) return -1;
+    if (!g_session.pcm || !g_alsa.delay) return -1;
+    int result = g_alsa.delay(g_session.pcm, &queued);
+    /* An underrun is a known empty device. Keep the stream clock enabled
+     * so the next block can be scheduled before write/prepare recovers it. */
+    if (result == -EPIPE) return 0;
+    if (result != 0 || queued < 0 || queued > PCM_RATE * 60) return -1;
     return (int)(queued / (PCM_RATE / 1000));
 }
 

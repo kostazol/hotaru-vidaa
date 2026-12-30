@@ -6,7 +6,7 @@
 
 /* At 60 fps a 200 ms delay occupies 12 slots. Keep room for a burst and
  * retain the old 48 MiB video payload ceiling (plus feeder's 25% headroom).
- * A libchiaki frame of 512 LAN MTU-sized units fits well below 2 MiB.
+ * A frame of 512 LAN MTU-sized units fits well below 2 MiB.
  * Allow 20 audio blocks of 10 ms for the same delay and 20 more for a burst. */
 enum { VIDEO_SLOTS = 24, AUDIO_SLOTS = 40, MAX_VIDEO_BYTES = 2 * 1024 * 1024, MAX_AUDIO_BYTES = 65536 };
 

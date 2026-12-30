@@ -222,16 +222,30 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     m->controller = (PadStatus){.connected=true, .touch=true, .motion=true, .battery=100, .rumble=true};
     m->video.window = (VideoWindow){.ms=2000, .frames=119, .fps10=595, .kbps=29435, .queue_ms=153,
                                     .lost=4, .drops_known=true, .drops=1};
+    m->pair_ps4 = false;
+    m->console_count = 1;
+    m->consoles[0].pair = m->settings.pair;
+    ++m->consoles[0].pair.account[0];
+    strcpy(m->consoles[0].user_alias, "WWWWWWWWWWWWWWWWWWWWWWWW");
+    m->second_preview = 1;
     for (int i = 0; i < MENU_COUNT; ++i) {
         m->stream_focus = i;
         m->settings.rumble_off = i == MENU_RUMBLE;
         m->settings.touch_off = i == MENU_TOUCH;
         vidaa_draw(m, pixels, w, h);
-        assert(pixels[((102+39*i)*w/1280)*w + 112*w/1280] == 0xff81f5ce);
+        assert(pixels[((102+35*i)*w/1280)*w + 112*w/1280] == 0xff81f5ce);
         for (int y = 0; y < h; ++y)
             for (int x = w/2; x < w; ++x) assert(!pixels[y*w+x]);
-        if (save && i == 1) dump(en ? "stream-en" : "stream-ru", pixels, w, h);
+        if (save && i == 1) {
+            strcpy(m->consoles[0].user_alias, en ? "Helen" : "Лена");
+            m->second_choice = 1;
+            vidaa_draw(m, pixels, w, h);
+            dump(en ? "stream-en" : "stream-ru", pixels, w, h);
+            m->second_choice = 0;
+            strcpy(m->consoles[0].user_alias, "WWWWWWWWWWWWWWWWWWWWWWWW");
+        }
     }
+    m->console_count = m->second_preview = 0;
     m->controller = (PadStatus){.connected=true, .battery=-1};
     m->notice = REST_FAILED;
     m->settings.quality.smoothing = 2;
@@ -281,13 +295,19 @@ static void playing_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
 }
 
 static void check_home_focus(const uint32_t *pixels, int w, int count, const Model *m) {
-    assert(count <= 6 && m->focus >= 0 && m->focus < count);
+    assert(count <= 7 && m->focus >= 0 && m->focus < count);
+    HomeAction actions[HOME_ACTION_COUNT];
+    assert(vidaa_home_actions(m, actions) == count);
     for (int i = 0; i < count; ++i) {
-        int y = (m->page == HOME && m->settings.paired ? 254 : 275) + i*60;
-        assert(pixels[(y*w/1280)*w + 101*w/1280] == (i == m->focus ? 0xff81f5ce : 0xff1b304a));
+        bool utility = actions[i] == HOME_REST || actions[i] == HOME_CHECK;
+        int y = utility ? 671 : (m->page == HOME && m->settings.paired) ?
+                (i ? 365+(i-1)*70 : 273) : count > 6 ? 231+i*59 : 249+i*66;
+        int x = utility ? 938 : 76;
+        unsigned pixel = pixels[(y*w/1280)*w + x*w/1280];
+        assert((pixel == 0xff81f5ce) == (i == m->focus));
+        if (i != m->focus && !utility) assert(pixel == 0xff1b304a);
     }
-    assert(pixels[(623*w/1280)*w + 101*w/1280] == 0xff0b172b);
-    assert(pixels[(629*w/1280)*w + 101*w/1280] == 0xff1b304a);
+    assert(pixels[(634*w/1280)*w + 101*w/1280] == 0xff324d65);
 }
 
 static void picker_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
@@ -319,8 +339,30 @@ static void picker_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
     assert(vidaa_home_index(&single, HOME_QUALITY) >= 0 && vidaa_home_index(&single, HOME_QUALITY) < 9);
     vidaa_draw(&single, pixels, w, h);
     if (save) dump(en ? "one-console-en" : "one-console-ru", pixels, w, h);
-    single.page = PICK_PROFILE;
+    strcpy(single.consoles[1].user_alias, en ? "Alex" : "Алексей");
+    strcpy(single.consoles[0].user_alias, en ? "Helen" : "Лена");
     single.focus = 0;
+    single.pad_count = 1;
+    single.settings.quality = quality_default();
+    vidaa_draw(&single, pixels, w, h);
+    if (save) dump(en ? "play-en" : "play-ru", pixels, w, h);
+    single.page = LOCAL_NAMES;
+    vidaa_draw(&single, pixels, w, h);
+    if (save) dump(en ? "names-en" : "names-ru", pixels, w, h);
+    single.page = EDIT_NAME;
+    single.name_russian = !en;
+    single.name_row = 2;
+    strcpy(single.alias, single.consoles[1].user_alias);
+    for (int i = 0; i <= NAME_SAVE; ++i) {
+        single.focus = i;
+        vidaa_draw(&single, pixels, w, h);
+        int x = i < 50 ? 96+i%10*113 : 96+(i-50)*226;
+        int y = i < 50 ? 306+i/10*55 : 590;
+        assert(pixels[y*w/1280*w+x*w/1280] == 0xff81f5ce);
+    }
+    if (save) dump(en ? "rename-en" : "rename-ru", pixels, w, h);
+    single.page = PICK_PROFILE;
+    single.focus = 1;
     vidaa_draw(&single, pixels, w, h);
     if (save) dump(en ? "two-profiles-en" : "two-profiles-ru", pixels, w, h);
     single.page = PICK_CONSOLE;
@@ -331,7 +373,7 @@ static void picker_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
     if (save) dump(en ? "choose-console-en" : "choose-console-ru", pixels, w, h);
     HomeAction actions[HOME_ACTION_COUNT];
     int count = vidaa_home_actions(&m, actions);
-    assert(count == 6 && vidaa_home_index(&m, HOME_SWITCH_CONSOLE) >= 0 && actions[5] == HOME_SETTINGS);
+    assert(count == 6 && vidaa_home_index(&m, HOME_SWITCH_CONSOLE) >= 0 && actions[4] == HOME_SETTINGS && actions[5] == HOME_REST);
     assert(vidaa_home_index(&m, HOME_SWITCH_PROFILE) >= 0 && vidaa_home_index(&m, HOME_ADD_PROFILE) < 0);
     for (int i = 0; i < count; ++i) {
         m.focus = i;
@@ -341,7 +383,7 @@ static void picker_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
             dump(en ? "profiles-en" : "profiles-ru", pixels, w, h);
     }
     const Page menus[] = {SETTINGS, MANAGE, ADD_CONSOLE, HOME};
-    const int counts[] = {3, 6, 2, 6};
+    const int counts[] = {3, 7, 2, 6};
     const char *names_ru[] = {"settings-ru", "manage-ru", "add-console-ru", "unpaired-psn-ru"};
     const char *names_en[] = {"settings-en", "manage-en", "add-console-en", "unpaired-psn-en"};
     for (int p = 0; p < 4; ++p) {
@@ -373,17 +415,20 @@ static void picker_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
         vidaa_draw(&m, before, w, h);
         if (save) dump(p ? (en ? "pick-profile-en" : "pick-profile-ru") :
                           (en ? "pick-console-en" : "pick-console-ru"), before, w, h);
-        /* Current and focused are independent. The fourth row stays empty. */
-        bool marked = false;
-        for (int y = (225+65*p)*w/1280; y < (278+65*p)*w/1280; ++y)
-            for (int x = 1040*w/1280; x < 1166*w/1280; ++x)
-                if (before[y*w+x] == 0xff81f5ce) marked = true;
-        assert(marked);
-        assert(before[((240+65*m.focus)*w/1280)*w+100*w/1280] == 0xff81f5ce);
-        assert(before[(370*w/1280)*w+100*w/1280] == 0xff1b304a);
-        assert(before[(435*w/1280)*w+100*w/1280] == 0xff0b172b);
-        /* No credentials or profiles from another console in either list. */
-        strcpy(m.consoles[1].user, "Hidden");
+        if (!p) {
+            assert(before[350*w/1280*w + 655*w/1280] == 0xff81f5ce);
+            assert(before[350*w/1280*w + 65*w/1280] != 0xff81f5ce);
+        } else {
+            bool marked = false;
+            for (int y = 269*w/1280; y < 341*w/1280; ++y)
+                for (int x = 1040*w/1280; x < 1166*w/1280; ++x)
+                    if (before[y*w+x] == 0xff81f5ce) marked = true;
+            assert(marked);
+            assert(before[220*w/1280*w+578*w/1280] == 0xff81f5ce);
+            assert(before[380*w/1280*w+578*w/1280] == 0xff1b304a);
+            strcpy(m.consoles[1].user, "Hidden");
+        }
+        /* Credentials are never rendered. Profiles stay on their own console. */
         memset(m.consoles[2].pair.key, 0xa5, sizeof m.consoles[2].pair.key);
         memset(m.consoles[2].pair.registration, 0x5a, sizeof m.consoles[2].pair.registration);
         m.settings.pair = m.consoles[2].pair;
@@ -409,7 +454,7 @@ static void picker_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
     m.active_console = 0;
     m.settings.pair = m.consoles[0].pair;
     vidaa_draw(&m, pixels, w, h);
-    int line = (155*w/1280)*w;
+    int line = (260*w/1280)*w;
     assert(memcmp(before+line, pixels+line, (size_t)(25*w/1280)*w*4));
     free(before);
     m.page = NICKNAME;
@@ -436,12 +481,17 @@ static void picker_screens(bool en, uint32_t *pixels, int w, int h, bool save) {
         for (int i = 0; i < VIDAA_MAX_CONSOLES; ++i) {
             m.focus = i;
             vidaa_draw(&m, pixels, w, h);
+            if (!p) {
+                for (int j = 0; j < 2; ++j)
+                    assert((pixels[350*w/1280*w+(65+j*590)*w/1280] == 0xff81f5ce) == (j == i%2));
+                continue;
+            }
             int row = i < 3 ? i : i < VIDAA_MAX_CONSOLES-3 ? 3 : i-(VIDAA_MAX_CONSOLES-6);
             for (int j = 0; j < 6; ++j)
-                assert(pixels[((240+65*j)*w/1280)*w+100*w/1280] == (j == row ? 0xff81f5ce : 0xff1b304a));
-            assert(pixels[(629*w/1280)*w + 101*w/1280] == 0xff1b304a);
+                assert(pixels[((139+82*j)*w/1280)*w+578*w/1280] == (j == row ? 0xff81f5ce : 0xff1b304a));
+            assert(pixels[(634*w/1280)*w + 101*w/1280] == 0xff324d65);
         }
-        assert(pixels[(596*w/1280)*w+1197*w/1280] == 0xff81f5ce);
+        if (p) assert(pixels[(571*w/1280)*w+1238*w/1280] == 0xff81f5ce);
         if (save) dump(p ? (en ? "profile-scroll-en" : "profile-scroll-ru") :
                           (en ? "console-scroll-en" : "console-scroll-ru"), pixels, w, h);
         m.focus = 0;

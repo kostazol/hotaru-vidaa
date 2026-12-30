@@ -1,0 +1,78 @@
+--- a/src/platform/net/posix.cpp
++++ b/src/platform/net/posix.cpp
+@@ -29,4 +29,8 @@
+ #include <vector>
+ 
++// VIDAA: opt-in, observation only. Let the application own all measurements.
++extern "C" bool vidaa_rx_open(int, const sockaddr_storage*) __attribute__((weak));
++extern "C" void vidaa_rx_packet(const msghdr*, unsigned, std::size_t) __attribute__((weak));
++
+ namespace libchiaking::platform::detail {
+ 
+@@ -46,4 +50,6 @@
+   struct DatagramState {
+     bool traffic_class{};
++    bool timing_checked{};
++    bool timing{};
+   };
+ 
+@@ -130,8 +136,9 @@
+   }
+ 
+-  [[nodiscard]] static auto receive_from(Raw raw, const DatagramState& state,
++  [[nodiscard]] static auto receive_from(Raw raw, DatagramState& state,
+                                          std::span<std::byte> buffer) noexcept
+       -> Expected<UdpReceiveResult, NetError> {
+-    if (state.traffic_class) return receive_with_traffic_class(raw, buffer);
++    if (state.traffic_class || state.timing)
++      return receive_with_traffic_class(raw, state, buffer);
+     NativeEndpoint native;
+     auto received = ssize_t{-1};
+@@ -147,4 +154,5 @@
+     if (const auto source = native_to_endpoint(native.storage))
+       result.source = source.value();
++    check_timing(raw, state, native, result);
+     return result;
+   }
+@@ -568,6 +576,14 @@
+   }
+ 
++  static void check_timing(Raw raw, DatagramState& state, const NativeEndpoint& native,
++                           const UdpReceiveResult& result) noexcept {
++    if (state.timing_checked || result.source.port != 9296) return;
++    state.timing_checked = true;
++    state.timing = vidaa_rx_open && vidaa_rx_packet &&
++                   vidaa_rx_open(fd(raw), &native.storage);
++  }
++
+   [[nodiscard]] static auto receive_with_traffic_class(
+-      Raw raw, std::span<std::byte> buffer) noexcept
++      Raw raw, DatagramState& state, std::span<std::byte> buffer) noexcept
+       -> Expected<UdpReceiveResult, NetError> {
+     NativeEndpoint native;
+@@ -590,5 +606,9 @@
+     if (const auto source = native_to_endpoint(native.storage))
+       result.source = source.value();
+-    if ((message.msg_flags & MSG_CTRUNC) == 0)
++    if (state.timing && result.size && !buffer.empty())
++      vidaa_rx_packet(&message, std::to_integer<unsigned>(buffer.front()) & 0x0f, result.size);
++    else
++      check_timing(raw, state, native, result);
++    if (state.traffic_class && (message.msg_flags & MSG_CTRUNC) == 0)
+       result.traffic_class = control_traffic_class(message);
+     return result;
+--- a/src/core/net/protocol/remote_play/stream/active_session.cpp
++++ b/src/core/net/protocol/remote_play/stream/active_session.cpp
+@@ -20,4 +20,6 @@
+ #include <utility>
+ #include <variant>
++
++extern "C" void vidaa_rx_frame(std::uint16_t) __attribute__((weak));
+ 
+ namespace libchiaking::net::protocol::remote_play {
+@@ -620,4 +622,5 @@
+     -> Expected<void, ActiveSessionError> {
+   ++diagnostics_.assembled_video;
++  if (vidaa_rx_frame) vidaa_rx_frame(video.frame_index);
+   if (events_.video_overflows(video.bytes.size())) {
+     if (const auto dropped = events_.drop_video()) {

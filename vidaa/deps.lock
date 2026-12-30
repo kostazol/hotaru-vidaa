@@ -17,10 +17,6 @@ d51e27d3fcba9bd0fe5f3303b61d08ebbd1a3bc57c40d467338b34f5d4ee762f https://archive
 90f7f4692ac6b2ce1755c0f2e67f9655e288d764ef9d70dba7c3f7ae8b8a5b4b https://archive.ubuntu.com/ubuntu/pool/main/liba/libarchive/libarchive13t64_3.7.2-2_amd64.deb
 8efea5b75952f3ad1c40e6b5b31de687c297ea29f87f8b63efebb55e13467211 https://archive.ubuntu.com/ubuntu/pool/main/libj/libjsoncpp/libjsoncpp25_1.9.5-6build1_amd64.deb
 e9ee69963ff1a56378b9c5ffdd21ea0feaec9647c522349b7612b25103490528 https://archive.ubuntu.com/ubuntu/pool/main/r/rhash/librhash0_1.4.3-3build1_amd64.deb
-c7a9e8d23c0d0752dd280fedd9ab4286f4371d1ead26cdab831c4d75ee363249 https://archive.ubuntu.com/ubuntu/pool/universe/p/protobuf/protobuf-compiler_3.21.12-8.2build1_amd64.deb
-a2594bf74e2ba5b15347e37084a66908376d0e7c87d439f548aad9d85121d80f https://archive.ubuntu.com/ubuntu/pool/main/p/protobuf/libprotoc32t64_3.21.12-8.2build1_amd64.deb
-2e6875c5467e4d4e823886c91caccfa972ad7b4166531a3a48ebf0561850391a https://archive.ubuntu.com/ubuntu/pool/main/p/protobuf/libprotobuf32t64_3.21.12-8.2build1_amd64.deb
-80a2f8b9991b65410da7f1d6af93b22812ce3f68278395a7867e1db38e1f736c https://archive.ubuntu.com/ubuntu/pool/universe/p/protobuf/python3-protobuf_3.21.12-8.2build1_amd64.deb
 
 # Target libraries follow the upstream webOS build. No target system libraries are downloaded from the TV.
 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
@@ -29,5 +25,3 @@ a2594bf74e2ba5b15347e37084a66908376d0e7c87d439f548aad9d85121d80f https://archive
 e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12 https://curl.se/ca/cacert-2026-12-03.pem
 c9b32b4253be5ae63d1ff16eea06b94b5f0f2951b7a02aceef58e3a3ce49c51f https://github.com/xiph/opus/releases/download/v1.4/opus-1.4.tar.gz
 024d302a3aadcbf9f78735320a6d5aedf8b77876c8ac8bbb95081ca55054c7eb https://github.com/json-c/json-c/archive/json-c-0.17-20230812.tar.gz
-c57f3e78f9d2e97d62c0f50dc88cbed7e8c883d0364cae605a35595931301beb https://github.com/miniupnp/miniupnp/archive/refs/tags/miniupnpc_2_2_7.tar.gz
-92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz

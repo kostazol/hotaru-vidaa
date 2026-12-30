@@ -49,6 +49,8 @@ static VideoStatus g_video, g_previous;
 static uint64_t g_previous_units;
 static VideoWindow g_peaks;
 static uint32_t g_window_start, g_partial_kib, g_last_rx;
+static uint32_t g_last_sound, g_last_poll;
+static bool g_had_sound;
 static bool g_had_rx;
 static uint32_t g_last_submit;
 static bool g_had_submit;
@@ -93,13 +95,17 @@ uint32_t remote_window_number(void) {
 }
 
 static void close_window(uint32_t now, bool initial) {
+    /* This loop is independent of the receive and media workers. */
+    if (!initial && now - g_last_poll > g_peaks.poll_ms) g_peaks.poll_ms = now - g_last_poll;
+    g_last_poll = now;
     uint32_t elapsed = now - g_window_start;
     if (!initial && elapsed < 1000) return;
     CoreStats stats = core_stats();
     VideoStatus current = {0};
     queue_stats(&current);
     pthread_mutex_lock(&g_lock);
-    g_video.drops_known = false;
+    g_video.drops_known = (stats.rx.flags & RX_OVERFLOW) != 0;
+    g_video.socket_drops = stats.rx.total_drops;
     if (stats.available) {
         g_video.idr_requests = (uint32_t)stats.keyframes;
         g_video.core.available = true;
@@ -132,18 +138,6 @@ static void close_window(uint32_t now, bool initial) {
         g_video.core.longest_read_gap_us = stats.longest_read_gap_us;
         g_video.rcvbuf_after = stats.socket_buffer;
     }
-    /* Keep the last complete periodic observation. Decoded speaker units
-     * arrive independently, including before the first health record. */
-    if (stats.audio_lanes_present) {
-        g_video.core.audio_lanes_present = true;
-        g_video.core.main_lane_units = stats.main_lane_units;
-        g_video.core.speaker_tag_units = stats.speaker_tag_units;
-    }
-    if (stats.speaker_callback_units > g_video.core.speaker_callback_units)
-        g_video.core.speaker_callback_units = stats.speaker_callback_units;
-    g_video.core.audio_lane_mask |= stats.audio_lane_mask;
-    if (stats.speaker_lane_units > g_video.core.speaker_lane_units)
-        g_video.core.speaker_lane_units = stats.speaker_lane_units;
     g_video.queue_drops = current.queue_drops;
     g_video.audio_drops = current.audio_drops;
     if (!initial) {
@@ -159,7 +153,13 @@ static void close_window(uint32_t now, bool initial) {
         w.restarts = g_video.paced_restarts - g_previous.paced_restarts;
         w.queue_drops = g_video.queue_drops - g_previous.queue_drops;
         w.audio_drops = g_video.audio_drops - g_previous.audio_drops;
-        w.drops_known = false;
+        w.end_ms = now;
+        w.rx = stats.rx;
+        w.drops_known = g_video.drops_known;
+        w.drops = stats.rx.drops;
+        w.packet_gap_ms = stats.rx.video_read_us / 1000;
+        w.packet_gap50 = stats.rx.video_read50;
+        w.packet_gap100 = stats.rx.video_read100;
         if (stats.available && stats.video_units >= g_previous_units)
             w.packets = (uint32_t)(stats.video_units - g_previous_units);
         g_video.window = w;
@@ -291,6 +291,8 @@ typedef struct {
 /* The session thread publishes join/PIN results while the UI polls evdev.
  * Guard the whole seat state with g_lock, never call core with it held. */
 static ExtraSeat g_extra_seats[VIDAA_MAX_PADS - 1];
+static bool g_second_manual;
+static uint8_t g_second_account[8];
 /* UI thread only. Keep the previous logical controls locally, never in the
  * report. Count new actuations, not identical polls, idle drift or gyro noise. */
 static uint64_t g_last_controls[VIDAA_MAX_PADS];
@@ -322,6 +324,8 @@ static void reset_extra_seats(void) {
     memset(g_last_controls, 0, sizeof g_last_controls);
     pthread_mutex_lock(&g_lock);
     memset(g_extra_seats, 0, sizeof g_extra_seats);
+    g_second_manual = false;
+    memset(g_second_account, 0, sizeof g_second_account);
     pthread_mutex_unlock(&g_lock);
 }
 static void seat_haptics(unsigned seat, const uint8_t *data, size_t size, void *token) {
@@ -529,6 +533,18 @@ static void audio_header(CoreAudioFormat h, void *token) {
 }
 static bool audio_frame(const uint8_t *buf, size_t len, void *token) {
     if (token != attempt_token() || atomic_load(&g_stopping)) return false;
+    if (len) {
+        uint32_t now = vidaa_time();
+        pthread_mutex_lock(&g_lock);
+        ++g_peaks.sound_blocks;
+        if (g_had_sound && now - g_last_sound > g_peaks.sound_gap_ms) {
+            g_peaks.sound_gap_ms = now - g_last_sound;
+            g_peaks.sound_at = now;
+        }
+        g_had_sound = true;
+        g_last_sound = now;
+        pthread_mutex_unlock(&g_lock);
+    }
     if (g_audio_pending) {
         if (!hotaru_queue_audio(g_queue, VIDAA_AUDIO_HEADER, &g_header, sizeof g_header)) return false;
         g_audio_pending = false;
@@ -678,6 +694,7 @@ static bool video_frame(const uint8_t *buf, size_t len, int32_t lost, bool repai
     if (picture) {
         if (g_had_rx) {
             uint32_t gap = now - g_last_rx;
+            if (gap > g_peaks.gap_ms) g_peaks.frame_at = now;
             record_time(&g_video.gap_ms, &g_peaks.gap_ms, gap);
             g_peaks.gap50 += gap >= 50;
             g_peaks.gap100 += gap >= 100;
@@ -739,6 +756,7 @@ static void play_video(const uint8_t *bytes, size_t len, uint32_t arrival, unsig
         ++g_peaks.submitted;
         if (g_had_submit) {
             uint32_t gap = begin - g_last_submit;
+            if (gap > g_peaks.output_gap_ms) g_peaks.submit_at = begin;
             record_max(&g_peaks.output_gap_ms, gap);
             g_peaks.output_gap50 += gap >= 50;
         }
@@ -854,11 +872,15 @@ static Result connect_impl(const Pair *p, VideoQuality quality, bool force_wan) 
         release_media();
         return VIDEO_FAIL;
     }
+    g_had_sound = false;
     g_connect_pair = *p;
     g_wan_tried = use_wan;
+    CoreCallbacks stream = callbacks;
+    LanlogState logging = lanlog_state();
+    stream.measure_lan = !use_wan && (logging == LOG_ACTIVE || logging == LOG_CONNECTING);
     Result started = use_wan
         ? core_start_wan(p, height, fps, mbps, quality.codec, &callbacks, token)
-        : core_start(p, height, fps, mbps, quality.codec, &callbacks, token);
+        : core_start(p, height, fps, mbps, quality.codec, &stream, token);
     if (started != WAIT) {
         strcpy(g_video.failure, "Session start");
         release_media();
@@ -943,13 +965,21 @@ Result remote_poll(Pair *target) {
     return WAIT;
 }
 
-static bool pick_secondary_account(uint8_t out[8]) {
+static bool pick_secondary_account(unsigned seat, uint8_t out[8]) {
+    if (seat == 1) {
+        pthread_mutex_lock(&g_lock);
+        bool assigned = g_second_manual;
+        if (assigned) memcpy(out, g_second_account, 8);
+        pthread_mutex_unlock(&g_lock);
+        if (assigned) return true;
+    }
     CoreUserEntry users[16];
     size_t n = core_list_users(NULL, users, 16);
     bool found = false;
     pthread_mutex_lock(&g_lock);
     for (size_t i = 0; i < n; ++i) {
         if (!memcmp(users[i].account, g_connect_pair.account, 8)) continue;
+        if (g_second_manual && !memcmp(users[i].account, g_second_account, 8)) continue;
         bool used = false;
         for (unsigned s = 0; s < VIDAA_MAX_PADS - 1; ++s)
             if (g_extra_seats[s].active && g_extra_seats[s].has_account &&
@@ -980,10 +1010,35 @@ static void leave_seat(unsigned seat, bool cancelled) {
     pad_slot_rumble(seat, 0, 0);
 }
 
+/* Called on the input thread. A preview never reaches this function.
+ * Wait for the next physical pad poll to rejoin after an explicit change. */
+bool remote_select_second(const uint8_t *account) {
+    if (!g_live || g_ps4 || atomic_load(&g_stopping) ||
+        (account && !memcmp(account, g_connect_pair.account, 8))) return false;
+    pthread_mutex_lock(&g_lock);
+    for (unsigned i = 1; account && i < VIDAA_MAX_PADS-1; ++i) {
+        const ExtraSeat *s = &g_extra_seats[i];
+        if (s->active && s->has_account && !memcmp(s->account, account, 8)) {
+            pthread_mutex_unlock(&g_lock);
+            return false;
+        }
+    }
+    const ExtraSeat *second = &g_extra_seats[0];
+    bool keep = account && second->active && second->has_account && !memcmp(account, second->account, 8);
+    bool changed = g_second_manual != (account != NULL) ||
+                   (account && memcmp(account, g_second_account, 8));
+    g_second_manual = account != NULL;
+    if (account) memcpy(g_second_account, account, 8);
+    else memset(g_second_account, 0, 8);
+    pthread_mutex_unlock(&g_lock);
+    if (changed && !keep) leave_seat(1, false);
+    return true;
+}
+
 static void join_seat(unsigned seat, uint32_t now) {
     ExtraSeat *s = &g_extra_seats[seat - 1];
     uint8_t account[8];
-    if (!g_ps4 && !pick_secondary_account(account)) {
+    if (!g_ps4 && !pick_secondary_account(seat, account)) {
         pthread_mutex_lock(&g_lock);
         s->needs_account = true;
         s->retry_at = now + 5000u;

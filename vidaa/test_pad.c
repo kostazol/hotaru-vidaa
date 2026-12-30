@@ -56,25 +56,6 @@ void dualsense_attach_slot(unsigned slot, const DualSenseIdentity *identity) { (
 void dualsense_detach_slot(unsigned slot) { (void)slot; }
 DualSenseStatus dualsense_status_slot(unsigned slot) { (void)slot; return (DualSenseStatus){0}; }
 
-#include <chiaki/controller.h>
-#define SAME(bit, name) _Static_assert((unsigned)(bit) == CHIAKI_CONTROLLER_BUTTON_##name, "wrong " #name)
-SAME(CROSS, CROSS);
-SAME(CIRCLE, MOON);
-SAME(SQUARE, BOX);
-SAME(TRIANGLE, PYRAMID);
-SAME(LEFT, DPAD_LEFT);
-SAME(RIGHT, DPAD_RIGHT);
-SAME(UP, DPAD_UP);
-SAME(DOWN, DPAD_DOWN);
-SAME(L1, L1);
-SAME(R1, R1);
-SAME(L3, L3);
-SAME(R3, R3);
-SAME(OPTIONS, OPTIONS);
-SAME(SHARE, SHARE);
-SAME(TOUCH, TOUCHPAD);
-SAME(PS, PS);
-
 #define SET(bits, code) ((bits)[(code) / 8] |= 1u << ((code) % 8))
 enum { REMOTE = 1, KEYBOARD, SENSORS, GAME, DIGITS, NUMPAD, TOUCHPAD, OTHER, RECONNECTED = 14 };
 static struct {

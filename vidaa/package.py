@@ -21,8 +21,7 @@ AR_MAGIC = b"!<arch>\n"
 MAX_IPK = 32 * 1024 * 1024
 CA_SHA256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12"
 LICENSES = {name + ".txt" for name in (
-    "boost", "chiaki-ng", "curl", "ffmpeg", "gf-complete", "jerasure", "json-c",
-    "libevent", "miniupnpc", "nanopb", "openssl", "opus",
+    "boost", "curl", "ffmpeg", "json-c", "openssl", "opus",
 )}
 
 

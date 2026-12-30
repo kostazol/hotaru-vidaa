@@ -436,6 +436,12 @@ bool remote_sign_out_all(void) {
 }
 bool remote_has_psn_session(void) { return psn_session; }
 void remote_set_route(RouteMode mode) { (void)mode; }
+static unsigned second_changes;
+bool remote_select_second(const uint8_t *account) {
+    (void)account;
+    ++second_changes;
+    return true;
+}
 unsigned remote_seat_passcode_needed(bool *rejected) { if (rejected) *rejected = false; return asked_seat; }
 void remote_seat_login(unsigned seat, const char *pin) { (void)seat; (void)pin; }
 void remote_seat_cancel(unsigned seat) { canceled_seat = seat; asked_seat = 0; }
@@ -541,7 +547,8 @@ void lanlog_send(const char *report, uint32_t now) {
 }
 
 static void choose(Model *m, int index) {
-    for (int i = 0; i < 13 && m->focus != index; i++) vidaa_key(m, VIDAA_RIGHT);
+    for (int i = 0; i < 13 && m->focus != index; i++)
+        vidaa_key(m, vidaa_home_menu(m->page) ? VIDAA_DOWN : VIDAA_RIGHT);
     assert(m->focus == index);
     vidaa_key(m, VIDAA_OK);
 }
@@ -632,7 +639,7 @@ static void home_status_and_rest_test(Model *m) {
     reply(READY_5 HOST_ID, strlen(READY_5 HOST_ID));
     vidaa_tick(m);
     assert(!m->home_probing && m->console_state == CONSOLE_READY && g_socket == -1);
-    assert(vidaa_home_index(m, HOME_REST) == 1);
+    assert(vidaa_home_index(m, HOME_REST) == vidaa_home_index(m, HOME_SETTINGS) + 1);
 
     /* Focus stays on Settings when HOME_REST hides. */
     m->focus = vidaa_home_index(m, HOME_SETTINGS);
@@ -655,7 +662,7 @@ static void home_status_and_rest_test(Model *m) {
     expect_search();
     reply(READY_5 HOST_ID, strlen(READY_5 HOST_ID));
     vidaa_tick(m);
-    assert(m->console_state == CONSOLE_READY && vidaa_home_index(m, HOME_REST) == 1);
+    assert(m->console_state == CONSOLE_READY && vidaa_home_index(m, HOME_REST) == vidaa_home_index(m, HOME_SETTINGS) + 1);
 
     /* Rest from HOME requires confirmation and waits for standby. */
     rest_start_count = 0;
@@ -700,12 +707,12 @@ static void home_status_and_rest_test(Model *m) {
     m->started -= 25000;
     vidaa_tick(m);
     assert(m->page == HOME && m->notice == REST_TIMEOUT && m->console_state == CONSOLE_OFFLINE && g_socket == -1);
-    assert(vidaa_home_index(m, HOME_CHECK) == 1);
+    assert(vidaa_home_index(m, HOME_CHECK) == vidaa_home_index(m, HOME_SETTINGS) + 1);
 
     /* A background READY clears the stale timeout notice. */
     m->console_checked_at -= 15000;
     vidaa_tick(m);
-    assert(m->home_probing && vidaa_home_index(m, HOME_CHECK) == 1);
+    assert(m->home_probing && vidaa_home_index(m, HOME_CHECK) == vidaa_home_index(m, HOME_SETTINGS) + 1);
     vidaa_tick(m);
     expect_search();
     reply(READY_5 HOST_ID, strlen(READY_5 HOST_ID));
@@ -734,7 +741,7 @@ static void home_status_and_rest_test(Model *m) {
     m->console_state = CONSOLE_UNKNOWN;
     m->console_checked_at = 0;
     vidaa_tick(m);
-    assert(m->console_state == CONSOLE_CHECKING && vidaa_home_index(m, HOME_CHECK) == 1);
+    assert(m->console_state == CONSOLE_CHECKING && vidaa_home_index(m, HOME_CHECK) == vidaa_home_index(m, HOME_SETTINGS) + 1);
     char saved_ip[16];
     memcpy(saved_ip, m->settings.pair.ip, sizeof saved_ip);
     search_end();
@@ -742,7 +749,7 @@ static void home_status_and_rest_test(Model *m) {
     m->console_state = CONSOLE_UNKNOWN;
     strcpy(m->settings.pair.ip, "192.0.2.10");
     vidaa_tick(m);
-    assert(!m->home_probing && m->console_state == CONSOLE_OFFLINE && vidaa_home_index(m, HOME_CHECK) == 1);
+    assert(!m->home_probing && m->console_state == CONSOLE_OFFLINE && vidaa_home_index(m, HOME_CHECK) == vidaa_home_index(m, HOME_SETTINGS) + 1);
     m->console_state = CONSOLE_READY;
     vidaa_foreground(m);
     assert(!m->home_probing && m->console_state == CONSOLE_OFFLINE && vidaa_home_index(m, HOME_REST) < 0);
@@ -1302,7 +1309,7 @@ static void open_stream_menu(Model *m, int item) {
     vidaa_tick(m);
     assert(vidaa_streaming(m) && !m->stream_menu);
     vidaa_key(m, VIDAA_BACK);
-    for (int i = 0; i < item; ++i) vidaa_key(m, VIDAA_DOWN);
+    for (int i = 0; i < MENU_COUNT && m->stream_focus != item; ++i) vidaa_key(m, VIDAA_DOWN);
     assert(m->stream_menu && m->stream_focus == item);
 }
 
@@ -1758,6 +1765,8 @@ static void add_console_test(void) {
     vidaa_tick(&m);
     assert(m.home_probing);
     vidaa_key(&m, VIDAA_UP);
+    assert(m.focus == vidaa_home_index(&m, HOME_CHECK));
+    vidaa_key(&m, VIDAA_UP);
     assert(m.focus == vidaa_home_index(&m, HOME_SETTINGS));
     vidaa_key(&m, VIDAA_OK);
     assert(m.page == SETTINGS && !m.focus && !m.home_probing && g_socket < 0);
@@ -1991,12 +2000,19 @@ static void selector_test(void) {
     link_result = &paired;
     assert(m.page == HOME && m.notice == LINKED && m.active_console == 1 && !m.adding_profile);
     assert(!memcmp(&m.consoles[0].pair, &paired, sizeof paired));
+    vidaa_key(&m, VIDAA_RIGHT);
+    assert(m.page == HOME && !m.focus && !m.active_console);
+    assert(!memcmp(m.settings.pair.account, paired.account, 8));
+    vidaa_key(&m, VIDAA_LEFT);
+    assert(m.page == HOME && !m.focus && m.active_console == 1);
     choose_action(&m, HOME_SWITCH_PROFILE);
     choose(&m, 0);
     assert(m.page == HOME && vidaa_home_index(&m, HOME_SWITCH_CONSOLE) < 0 &&
            vidaa_home_index(&m, HOME_SWITCH_PROFILE) >= 0);
     choose_action(&m, HOME_SWITCH_PROFILE);
     assert(m.page == PICK_PROFILE && m.focus == 0);
+    vidaa_key(&m, VIDAA_UP);
+    assert(m.focus == 2); /* Add another profile, without asking for the address. */
     vidaa_key(&m, VIDAA_UP);
     assert(m.focus == 1);
     vidaa_key(&m, VIDAA_BACK);
@@ -2009,6 +2025,70 @@ static void selector_test(void) {
     m = (Model){.settings = loaded};
     vidaa_load_profiles(&m);
     assert(m.page == HOME && m.active_console == 1);
+    Model live = m;
+    live.page = PLAYING;
+    live.stream_menu = true;
+    live.stream_focus = MENU_TOUCH;
+    vidaa_key(&live, VIDAA_DOWN);
+    assert(live.stream_focus == MENU_SECOND);
+    vidaa_key(&live, VIDAA_LEFT);
+    assert(live.second_preview == 1 && !second_changes);
+    vidaa_key(&live, VIDAA_BACK);
+    assert(!live.second_preview && !second_changes);
+    live.stream_focus = MENU_SECOND;
+    live.stream_menu = true;
+    vidaa_key(&live, VIDAA_RIGHT);
+    vidaa_key(&live, VIDAA_OK);
+    assert(second_changes == 1 && live.second_choice == 1 && live.active_console == 1);
+    open_manage(&m);
+    choose_action(&m, HOME_NAMES);
+    assert(m.page == LOCAL_NAMES);
+    choose(&m, 2);
+    assert(m.page == EDIT_NAME && !*m.alias);
+    m.name_russian = true;
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_7);
+    assert(!strcmp(m.alias, "А7"));
+    m.focus = NAME_ERASE;
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_key(&m, VIDAA_OK);
+    assert(!*m.alias);
+    strcpy(m.alias, "Костя");
+    m.focus = NAME_SAVE;
+    vidaa_key(&m, VIDAA_OK);
+    assert(m.page == LOCAL_NAMES && !strcmp(display_name(&m.consoles[1], false), "Костя"));
+    assert(!*m.consoles[0].user_alias && m.active_console == 1);
+    choose(&m, 0);
+    strcpy(m.alias, "Гостиная");
+    m.focus = NAME_SAVE;
+    vidaa_key(&m, VIDAA_OK);
+    vidaa_load_profiles(&m);
+    assert(!strcmp(display_name(&m.consoles[0], true), "Гостиная"));
+    assert(!strcmp(display_name(&m.consoles[1], true), "Гостиная"));
+    assert(!strcmp(display_name(&m.consoles[1], false), "Костя"));
+    assert(!memcmp(&m.settings.pair, &loaded.pair, sizeof paired));
+    SavedConsoleInfo other = {.pair = loaded.pair};
+    ++other.pair.mac[0];
+    vidaa_load_names(&other, 1);
+    assert(!*other.user_alias && !*other.console_alias);
+    diagnostic_report(&m);
+    assert(!strstr(m.report, "Костя") && !strstr(m.report, "Гостиная"));
+    assert(!vidaa_save_name(&loaded.pair, false, "fake\nname"));
+    assert(!vidaa_save_name(&loaded.pair, false, "0123456789012345678901234"));
+    choose(&m, 2);
+    m.alias[0] = 0;
+    vidaa_key(&m, VIDAA_BACK);
+    assert(!strcmp(m.consoles[1].user_alias, "Костя"));
+    choose(&m, 2);
+    m.alias[0] = 0;
+    m.focus = NAME_SAVE;
+    vidaa_key(&m, VIDAA_OK);
+    assert(!*m.consoles[1].user_alias);
+    assert(vidaa_save_name(&loaded.pair, true, ""));
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_BACK);
+    vidaa_key(&m, VIDAA_BACK);
+    m.focus = 0;
 
     /* A second device can have the same IP and user. Profiles may be interleaved. */
     saved_profiles[2] = saved_profiles[1];
@@ -2027,6 +2107,8 @@ static void selector_test(void) {
     assert(m.page == HOME && !m.initial_picker && !memcmp(&m.settings.pair, &saved_profiles[2].pair, sizeof paired));
     choose_action(&m, HOME_SWITCH_PROFILE);
     assert(m.focus == 1);
+    vidaa_key(&m, VIDAA_DOWN);
+    assert(m.focus == 2);
     vidaa_key(&m, VIDAA_DOWN);
     assert(m.focus == 0);
     vidaa_key(&m, VIDAA_BACK);

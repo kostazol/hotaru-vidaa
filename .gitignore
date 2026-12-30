@@ -10,3 +10,6 @@ third_party/
 
 # Python bytecode from the lint scripts
 __pycache__/
+
+# Optional local checkout for historical upstream comparisons.
+/chiaki-ng/

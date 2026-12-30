@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 enum { STREAM_AVC, STREAM_HEVC, STREAM_HDR, STREAM_CODEC_COUNT };
+/* Keep the final byte for HT04-HT07 compatibility. Core owns the UDP buffer. */
 typedef struct { uint8_t resolution, fps, bitrate, smoothing, codec, stock_buffer; } VideoQuality;
 /* Keep the original HT02 indexes on disk, step through the menu in Mbps order. */
 static const uint8_t quality_rates[] = {10,15,20,2,4,6,8,12,25,30,40,50};

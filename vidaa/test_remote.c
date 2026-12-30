@@ -145,6 +145,8 @@ void core_stop(void) {
     joining = false;
 }
 #include "remote.c"
+static LanlogState test_logging;
+LanlogState lanlog_state(void) { return test_logging; }
 
 static void stop_and_drain(void) {
     remote_stop();
@@ -356,6 +358,12 @@ static void check_audio_clock(void) {
     /* A delayed 10 ms block at 615, with PCM due to empty at 620. */
     assert(audio_due(&clock, 615, 615, 120, 120, 5) == 615 && clock.next == 630);
     assert(audio_due(&clock, 615, 615, 120, 120, 15) == 615 && clock.next == 640);
+    /* The next 10 ms block is ready after a burst. The old scheduler
+     * waited 10 ms with just 10 ms left in ALSA. A small wakeup slip then
+     * underruns. Refill now, preserving the original sample timeline. */
+    assert(audio_due(&clock, 620, 620, 120, 120, 10) == 620 && clock.next == 650);
+    assert(audio_due(&clock, 620, 620, 120, 120, 20) == 620 && clock.next == 660);
+    assert(audio_due(&clock, 620, 620, 120, 120, 30) == 630 && clock.next == 670);
     assert(audio_due(&clock, 700, 700, 120, 120, 0) == 820);
     assert(audio_due(&clock, 710, 710, 120, 120, -1) == 710);
     assert(audio_due(&clock, 720, 720, 0, 0, 30) == 720);
@@ -452,28 +460,24 @@ static void check_cancel_and_media(Pair *p) {
     stats.video_units=128;
     assert(send_avc(0x65));
     for (unsigned i=0;i<2000 && remote_video_status().samples<1;++i) usleep(1000);
+    stats.rx = (RxMetrics){.flags=RX_ENABLED|RX_ATTACHED|RX_NANO|RX_OVERFLOW,
+        .video_read_us=124321, .video_read50=2, .video_read100=1,
+        .total_drops=7, .drops=3, .ingress_us=101350, .read_us=102341};
     close_window(g_window_start+1000,false);
+    VideoStatus windowed = remote_video_status();
+    assert(windowed.drops_known && windowed.socket_drops == 7 && windowed.window.drops == 3);
+    assert(windowed.window.packet_gap_ms == 124 && windowed.window.packet_gap50 == 2 &&
+           windowed.window.packet_gap100 == 1 && windowed.window.rx.ingress_us == 101350);
+    assert(remote_video_status().window.rx.read_us == 102341);
     assert(remote_video_status().window.frames==1 && remote_video_status().window.packets==129);
-    assert(!remote_video_status().core.audio_lanes_present);
-    stats.audio_lanes_present=true;
-    stats.audio_lane_mask=65;
-    stats.main_lane_units=345;
-    stats.speaker_tag_units=stats.speaker_lane_units=22;
-    stats.speaker_callback_units=9;
-    close_window(g_window_start+1000,false);
-    VideoStatus measured=remote_video_status();
-    assert(measured.core.audio_lanes_present && measured.core.audio_lane_mask==65);
-    assert(measured.core.main_lane_units==345 && measured.core.speaker_tag_units==22);
-    assert(measured.core.speaker_callback_units==9 && measured.core.speaker_lane_units==22);
     assert(remote_rest() && rests==1);
     stop_and_drain();
 }
 static void check_audio_reserve(Pair *p) {
-    assert(remote_connect(p, (VideoQuality){.smoothing=QUALITY_AUTO}) == WAIT);
+    test_logging = LOG_ACTIVE;
+    assert(remote_connect(p, (VideoQuality){.smoothing=QUALITY_AUTO}) == WAIT && net.measure_lan);
+    test_logging = LOG_OFF;
     connected(p);
-    VideoStatus fresh=remote_video_status();
-    assert(!fresh.core.audio_lanes_present && !fresh.core.main_lane_units &&
-           !fresh.core.speaker_tag_units && !fresh.core.speaker_callback_units);
     /* No queued media in this fixture. Exercise the PCM path directly. */
     CoreAudioFormat header = {.channels=2, .rate=48000, .frames=480, .raw_pcm=true};
     int16_t block[480 * 2] = {0};
@@ -525,6 +529,10 @@ static void check_extra_seats(Pair *p) {
     mock_extra_pad[2] = held;
     remote_pad(&held, false);
     assert(seat_adds == 3 && seat_account[1] == 3 && seat_account[2] == 4);
+    assert(!remote_select_second(p->account));
+    assert(!remote_select_second(mock_users[2].account));
+    assert(remote_select_second(mock_users[1].account));
+    assert(g_extra_seats[0].active && !seat_removes);
     net.seat_event(1, false, -1, net_token);
     net.seat_event(2, true, 0, net_token);
     bool rejected;
@@ -563,6 +571,15 @@ static void check_extra_seats(Pair *p) {
     mock_extra_connected[1] = mock_extra_connected[2] = false;
     remote_pad(&held, false);
     assert(seat_removes == 4);
+    assert(remote_select_second(mock_users[2].account));
+    mock_extra_connected[1] = true;
+    remote_pad(&held, false);
+    assert(seat_adds == 5 && seat_account[1] == 4);
+    assert(remote_select_second(NULL));
+    remote_pad(&held, false);
+    assert(seat_adds == 6 && seat_account[1] == 3);
+    mock_extra_connected[1] = false;
+    remote_pad(&held, false);
     assert(remote_video_status().seats.joined == 1);
     mock_user_count = 0;
     stop_and_drain();
@@ -575,7 +592,7 @@ static void check_extra_seats(Pair *p) {
         mock_extra_pad[i] = (VidaaPad){.r2 = i};
     }
     remote_pad(&held, false);
-    assert(seat_adds == 7 && !remote_seat_needs_account());
+    assert(seat_adds == 9 && !remote_seat_needs_account());
     assert(!remote_video_status().seats.refused && !remote_video_status().seats.inputs[2]);
     for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
         assert(!seat_account[i]);

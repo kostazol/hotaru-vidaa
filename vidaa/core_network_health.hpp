@@ -1,3 +1,4 @@
+/* Session socket telemetry from Core's media health record. */
 #pragma once
 #include "core_bridge.h"
 #include <libchiaking/platform/factory.hpp>
@@ -32,25 +33,15 @@ public:
     platform::PeerConnectionProvider& peer_connection() noexcept override { return source_.peer_connection(); }
     platform::DiagnosticsProvider& diagnostics() noexcept override { return *this; }
 
-    void snapshot(CoreStats& stats, uint32_t callbacks) {
+    void snapshot(CoreStats& stats) {
         std::lock_guard lock(mutex_);
         stats.socket_present = socket_.present;
         stats.socket_buffer = socket_.buffer;
         stats.late_reads = socket_.late;
         stats.longest_read_gap_us = socket_.gap;
-        stats.audio_lanes_present = lanes_.present;
-        stats.audio_lane_mask = lanes_.mask;
-        stats.main_lane_units = lanes_.main;
-        stats.speaker_tag_units = lanes_.speaker;
-        stats.speaker_callback_units = callbacks;
-        stats.speaker_lane_units = lanes_.speaker > callbacks ? lanes_.speaker : callbacks;
     }
 
 private:
-    struct Lanes {
-        bool present{};
-        uint32_t mask{}, main{}, speaker{};
-    };
     struct Socket {
         bool present{};
         uint32_t buffer{}, late{}, gap{};
@@ -58,7 +49,6 @@ private:
     platform::PlatformFactory& source_;
     const std::string_view prefix_;
     std::mutex mutex_;
-    Lanes lanes_;
     Socket socket_;
 
     static bool number(std::string_view text, uint32_t& result) noexcept {
@@ -78,43 +68,15 @@ private:
         return number(line.substr(0, line.find(' ')), result);
     }
 
-    static bool audio(std::string_view line, Lanes& lanes) noexcept {
-        constexpr std::string_view key = " audio_lanes=";
-        auto pos = line.find(key);
-        if (pos == line.npos) return false;
-        line.remove_prefix(pos + key.size());
-        if (line == "none") return true;
-        // The core writes one pair per nonempty bucket, as the final field.
-        // Publish only a complete list, never a successful prefix.
-        while (!line.empty()) {
-            auto comma = line.find(',');
-            auto pair = line.substr(0, comma);
-            auto colon = pair.find(':');
-            uint32_t tag{}, units{};
-            if (colon == pair.npos || !number(pair.substr(0, colon), tag) || tag >= 16 ||
-                !number(pair.substr(colon + 1), units) || !units || (lanes.mask & (1u << tag)))
-                return false;
-            lanes.mask |= 1u << tag;
-            if (tag == 0) lanes.main = units;
-            if (tag >= 6 && tag <= 9)
-                lanes.speaker = lanes.speaker > UINT32_MAX - units ? UINT32_MAX : lanes.speaker + units;
-            if (comma == line.npos) return true;
-            line.remove_prefix(comma + 1);
-        }
-        return false;
-    }
 
     void write(platform::LogRecord record) noexcept override {
         auto line = record.message;
         if (record.severity == platform::LogSeverity::info && line.starts_with(prefix_)) {
-            Lanes lanes;
             Socket socket;
-            lanes.present = audio(line, lanes);
             socket.present = field(line, " socket_buffer=", socket.buffer) &&
                              field(line, " late_reads=", socket.late) &&
                              field(line, " longest_read_gap_us=", socket.gap);
             std::lock_guard lock(mutex_);
-            if (lanes.present) lanes_ = lanes;
             if (socket.present) socket_ = socket;
         }
         source_.diagnostics().write(record);

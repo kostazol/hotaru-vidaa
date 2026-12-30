@@ -112,7 +112,7 @@ static bool open_search(const char *ip) {
             return false;
         }
     }
-    /* Match libchiaki: prefer 9303..9319, then ask the kernel for an available port. */
+    /* Prefer 9303..9319, then ask the kernel for an available port. */
     for (int port = 9303; ; ++port) {
         struct sockaddr_in local = {.sin_family = AF_INET, .sin_port = htons(port <= 9319 ? port : 0)};
         if (!bind(g_socket, (struct sockaddr *)&local, sizeof local)) {

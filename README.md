@@ -1,6 +1,6 @@
 # PS Remote Play for VIDAA
 
-Version 0.2.4 brings [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core) to the main app (`tv.kraster.hotaru`, AppId 99010404). On startup it imports an existing PS5 pairing from the main app's private storage. Beta retains its own settings and pairings. Saving settings writes a new format that 0.1.10 cannot read.
+Version 0.2.6 uses [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core). The maintained release is `tv.kraster.hotaru` (AppId 99010404) on `vidaa-platform`. The separate Beta has been retired. On startup, the app imports an existing PS5 pairing from its own private storage. Former Beta users need to pair again if they only registered the console in Beta. Saving settings writes a new format that 0.1.10 cannot read.
 
 An independent, experimental PS5 and PS4 Remote Play client for Hisense VIDAA TVs. Local play is the default. Internet play requires a PSN session for the paired account. The project is unaffiliated with Sony Interactive Entertainment and Hisense.
 
@@ -14,12 +14,12 @@ An independent, experimental PS5 and PS4 Remote Play client for Hisense VIDAA TV
 - Start with your PSN online ID. Type on the TV or scan **Use phone keyboard (QR)** on the same home network, then confirm the name on the TV. **Find** sends just the name to FlipScreen for public account lookup.
 - For private profiles or lookup outages, select **Sign in to PSN (QR)** and approve the code on Sony's site. The TV stores the PSN session even if you cancel pairing. Sign out on the TV to remove saved sessions. **Numeric Account ID** skips both online services.
 - Finish pairing with the separate eight-digit Remote Play code shown by the PS5.
-- Navigate English or Russian menus with the TV remote at 720p or 1080p. Use **Settings → Profiles and consoles** to add consoles and players. The console picker appears at startup if you have multiple consoles.
+- Navigate English or Russian menus with the TV remote at 720p or 1080p. Use **Settings → Profiles and consoles** to add consoles and players and give profiles local names on the TV. The console picker appears at startup if you have multiple consoles.
 - Save the console and language between launches. Select **Forget console** before uninstalling to clear the local pairing.
 - Select **Play** to follow a paired PS5 across local address changes and wake it from rest. **Change IP address** lets you verify a new address without repeating registration.
 - Choose H.264, H.265 or H.265 HDR at 360p to 1080p, 30 or 60 fps, with a target of 2 to 50 Mbps and optional smoothing. Both H.265 modes require the hardware decoder. H.264 also has a software fallback capped at 540p30.
 - Open the in-game menu with **Back** or **Share + Options**. View incoming stream statistics, adjust smoothing live (including Auto), toggle vibration or the touchpad, reconnect, or request rest mode. Saving an unchanged profile keeps the current session.
-- Chiaki Core manages the network buffer. Optional [LAN telemetry](vidaa/TELEMETRY.md) reports frame and output measurements; per-socket drops and packet arrival intervals are currently unavailable.
+- Chiaki-ng Core manages the network buffer. Enable [LAN telemetry](vidaa/TELEMETRY.md) before connecting to compare incoming UDP traffic, socket reads, frame assembly and decoder submissions. Kernel timestamps and socket drop counts depend on TV support.
 - Decode Opus audio, manage up to four controller seats and show live statistics in a corner during play. Touch, motion, battery and rumble depend on the interfaces exposed by the TV. The TV remote remains available.
 - Open **Diagnostics (QR)** for an offline report. Press OK to show a separate link to a prefilled GitHub issue. Opening the link sends the report to GitHub. Posting is manual.
 
@@ -27,7 +27,7 @@ TV testing confirmed discovery and remote number keys in 0.1.4, pairing in 0.1.5
 
 ## Build
 
-Use the `vidaa-platform` branch. The [build instructions](vidaa/README.md#сборка) list the Linux tools, submodules and packaging requirements. From a prepared checkout on Ubuntu or WSL, run
+Use the `vidaa-platform` branch. The [build instructions](vidaa/README.md#сборка) list the Linux tools, the Core submodule and packaging requirements. From a prepared checkout on Ubuntu or WSL, run
 
 ```sh
 python3 -B vidaa/hotaru.py check
@@ -43,6 +43,6 @@ The [VIDAA sources](vidaa/) and [application metadata](vidaa/app.json) are separ
 
 ## Upstream and licensing
 
-This port builds on [Hotaru for webOS](https://github.com/renjfk/hotaru-webos) and [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng). Hotaru's media queues run through a small POSIX adapter. The VIDAA frontend, device integration and packaging live in this repository.
+This port builds on [Hotaru for webOS](https://github.com/renjfk/hotaru-webos) and [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core). Hotaru's media queues run through a small POSIX adapter. The VIDAA frontend, device integration and packaging live in this repository.
 
 See the [original webOS documentation](README.webos.md), [license](LICENSE) and [third-party notices](vidaa/THIRD_PARTY_NOTICES.md). Contributors and coding agents should follow the [VIDAA update guide](vidaa/UPSTREAM.md).

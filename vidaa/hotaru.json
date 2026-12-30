@@ -3,7 +3,7 @@
   "reviewed_gitlink": "43728af2e639fecb8a7af1cd68c29820a40de973",
   "libraries": {
     "chiaki-ng": "def191b43e20712294dea77eab97b6696a145924",
-    "chiaki-ng-core": "cc0652a6f605d095f405eece65459bdadead5482"
+    "chiaki-ng-core": "d15662dce2b301b822911422d3f6dec84da98232"
   },
   "inputs": {
     "src/input/haptic.c": "5ab101fe7d6740b5cb2499d8bf29cfdf28176a25",
@@ -16,7 +16,7 @@
     "src/media/feeder.h": "3172ab9504a48b439975491387cae12fe856e5ca",
     "src/media/pacer.c": "60a26626ce7a3f65285a7edf1152fe753d0ee530",
     "src/media/pacer.h": "c648bcff6ca1977c0a483b8782e103778cf21ca5",
-    "chiaki-ng": "43728af2e639fecb8a7af1cd68c29820a40de973",
+    "chiaki-ng-core": "d15662dce2b301b822911422d3f6dec84da98232",
     "LICENSE": "8df9937acbe3e125b7093f2411b6b2335e2e2b24"
   }
 }

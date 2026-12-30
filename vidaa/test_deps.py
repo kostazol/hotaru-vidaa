@@ -1,7 +1,6 @@
 """vidaa/test_deps.py - dependency invalidation with a temporary git index, no network."""
 
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 
@@ -19,21 +18,13 @@ class DependencyTests(unittest.TestCase):
         self.recipe.mkdir()
         for name in ("deps.sh", "deps.lock", "deps_state.py"):
             (self.recipe / name).write_text(name)
-        self.patch = self.recipe / "patches/chiaki/01-first.patch"
-        self.patch.parent.mkdir(parents=True)
-        self.patch.write_text("test")
-        subprocess.run(["git", "init", "-q", self.root], check=True)
-        self.pin("1")
         self.key = state.build_key(self.root)
-
-    def pin(self, digit):
-        # No HEAD or worktree is needed to exercise a staged submodule update.
-        subprocess.run(["git", "-C", self.root, "update-index", "--add", "--cacheinfo",
-                        "160000", digit * 40, "chiaki-ng"], check=True)
 
     def snapshot(self):
         folder = Path(tempfile.mkdtemp(dir=self.out, prefix=".stage."))
-        for name in ("include/chiaki/config.h", "lib/libchiaki.a", "licenses/chiaki-ng.txt", "link.txt"):
+        libs = ("curl", "json-c", "opus", "ssl", "crypto", "avcodec", "avutil")
+        for name in ("include/curl/curl.h", "include/vidaa-ca.pem", "licenses/curl.txt", "link.txt",
+                     *(f"lib/lib{x}.a" for x in libs)):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text("fixture")
         (folder / "work-dir").write_text(f"/example/sets/{self.key}\n")
@@ -47,24 +38,21 @@ class DependencyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 state.check(self.root, self.out)
             (self.recipe / name).write_text(name)
-        self.pin("2")
-        with self.assertRaises(ValueError):
-            state.check(self.root, self.out)
+        (self.recipe / "deps.lock").write_text("changed")
         with self.assertRaises(ValueError):
             state.publish(self.root, self.key, self.snapshot())
 
-    def test_patch_series(self):
-        state.publish(self.root, self.key, self.snapshot())
-        self.patch.write_text("changed")
+    def test_reject_legacy_library(self):
+        snapshot = self.snapshot()
+        (snapshot / "lib/libchiaki.a").write_text("legacy")
         with self.assertRaises(ValueError):
-            state.check(self.root, self.out)
-        self.patch.write_text("test")
-        other = self.patch.rename(self.patch.with_name("02-first.patch"))
+            state.publish(self.root, self.key, snapshot)
+
+    def test_reject_incomplete_set(self):
+        snapshot = self.snapshot()
+        (snapshot / "lib/libcurl.a").unlink()
         with self.assertRaises(ValueError):
-            state.check(self.root, self.out)
-        other.unlink()
-        with self.assertRaises(ValueError):
-            state.build_key(self.root)
+            state.publish(self.root, self.key, snapshot)
 
     def test_snapshot_replaces_obsolete_headers_and_preserves_other_files(self):
         (self.out / "mine").write_text("untouched")

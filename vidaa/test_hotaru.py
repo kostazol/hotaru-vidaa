@@ -23,14 +23,14 @@ class AdapterTests(unittest.TestCase):
                        "pad-options pad-selection live-save remote-digits".split())
         self.assertLessEqual(expected, {row["id"] for row in rows if row["status"] in {"direct", "adapted"}})
         socket = next(row for row in rows if row["id"] == "socket")
-        self.assertEqual(socket["status"], "deferred")
-        self.assertIn("core", socket["reason"])
+        self.assertEqual(socket["status"], "adapted")
+        self.assertIn("test_rx.cpp", socket["tests"])
 
     def test_upstream_headers_stay_in_their_adapters(self):
         root = hotaru.ROOT / "vidaa"
         includes = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)', re.MULTILINE)
         for path in root.rglob("*"):
-            if path.suffix not in {".c", ".h", ".cpp"} or path.name.startswith("test_"):
+            if path.suffix not in {".c", ".h", ".cpp", ".hpp"} or path.name.startswith("test_"):
                 continue
             for name in includes.findall(path.read_text(encoding="utf-8")):
                 if "src/" in name:
@@ -38,14 +38,22 @@ class AdapterTests(unittest.TestCase):
                                                      ("remote.c", "../src/media/pacer.h"),
                                                      ("remote.c", "../src/input/haptic.h"),
                                                      ("draw.c", "../src/vendor/qrcodegen.h")})
-                if "chiaki/" in name:
-                    self.assertEqual(path.name, "remote.c")
+                self.assertNotIn("chiaki/", name, path.name)
                 self.assertNotEqual(Path(name).name, "SDL.h", path.name)
 
+    def test_vidaa_uses_only_core(self):
+        index = hotaru.git(hotaru.ROOT, "ls-files", "-s").decode().splitlines()
+        self.assertEqual([row.split("\t")[1] for row in index if row.startswith("160000 ")],
+                         ["chiaki-ng-core"])
+        root = hotaru.ROOT / "vidaa"
+        for script in ("build.sh", "core-link.sh", "core-build.sh", "deps.sh", "test.sh"):
+            source = (root / script).read_text(encoding="utf-8")
+            self.assertNotRegex(source, r"(?m)^[^#\n]*(?:chiaki-ng/|libchiaki\.a|-lchiaki\b|patches/chiaki/)")
+
     def test_chiaki_notice_follows_the_gitlink(self):
-        revision = hotaru.manifest(hotaru.ROOT)["inputs"]["chiaki-ng"]
+        revision = hotaru.manifest(hotaru.ROOT)["inputs"]["chiaki-ng-core"]
         notices = (hotaru.ROOT / "vidaa/THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
-        self.assertIn("chiaki-ng " + revision[:7], notices)
+        self.assertIn("Chiaki-ng Core " + revision[:7], notices)
         core = hotaru.git(hotaru.ROOT, "rev-parse", ":chiaki-ng-core").strip().decode()
         self.assertIn(core, notices)
 
@@ -61,7 +69,7 @@ class HotaruTests(unittest.TestCase):
         area = tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         self.root = Path(area.name)
-        self.lib = self.root / "chiaki-ng"
+        self.lib = self.root / "chiaki-ng-core"
         hotaru.git(self.root, "init", "-q")
         self.lib.mkdir()
         hotaru.git(self.lib, "init", "-q")
@@ -71,7 +79,7 @@ class HotaruTests(unittest.TestCase):
         self.feeder = self.root / "src/media/feeder.c"
         self.feeder.parent.mkdir(parents=True)
         for name in hotaru.DIRECT:
-            if name != "chiaki-ng":
+            if name != "chiaki-ng-core":
                 (self.root / name).parent.mkdir(parents=True, exist_ok=True)
                 (self.root / name).write_bytes(b"fixture\n")
         self.git("add", "src", "LICENSE", "LICENSES")
@@ -86,7 +94,7 @@ class HotaruTests(unittest.TestCase):
         return hotaru.git(self.root, *args)
 
     def pin(self, oid):
-        self.git("update-index", "--add", "--cacheinfo", "160000", oid, "chiaki-ng")
+        self.git("update-index", "--add", "--cacheinfo", "160000", oid, "chiaki-ng-core")
 
     def test_check_files_and_index(self):
         pins = hotaru.manifest(self.root)["inputs"]
@@ -108,7 +116,7 @@ class HotaruTests(unittest.TestCase):
         self.pin(second)
         with self.assertRaisesRegex(ValueError, "index"):
             hotaru.check(self.root, self.data["inputs"])
-        self.data["inputs"]["chiaki-ng"] = second
+        self.data["inputs"]["chiaki-ng-core"] = second
         hotaru.check(self.root, self.data["inputs"])
 
     def test_report_tracks_deletions_new_modules_and_deferred_updates(self):
@@ -161,7 +169,7 @@ class HotaruTests(unittest.TestCase):
         hotaru.verify_decisions(changes, decisions)
 
     def test_library_advances_even_if_hotaru_has_not_moved(self):
-        base = self.data["inputs"]["chiaki-ng"]
+        base = self.data["inputs"]["chiaki-ng-core"]
         (self.lib / "library.c").touch()
         hotaru.git(self.lib, "add", "library.c")
         tip = commit(self.lib, "independent library change", "-p", base)

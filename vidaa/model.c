@@ -214,6 +214,7 @@ static bool same_pair(const Pair *a, const Pair *b) {
 static void reload_profiles(Model *m) {
     memset(m->consoles, 0, sizeof m->consoles);
     m->console_count = remote_list_consoles(m->consoles, VIDAA_MAX_CONSOLES);
+    vidaa_load_names(m->consoles, m->console_count);
     m->active_console = m->console_count;
     for (size_t i = 0; i < m->console_count; ++i)
         if (m->settings.paired && same_pair(&m->consoles[i].pair, &m->settings.pair)) {
@@ -260,6 +261,84 @@ void vidaa_load_profiles(Model *m) {
     remote_set_ps4(m->pair_ps4);
 }
 
+static void home(Model *m, VidaaKey key);
+
+static void name_key(Model *m, VidaaKey key) {
+    size_t rows[VIDAA_MAX_CONSOLES];
+    int count = vidaa_choices(m, PICK_PROFILE, rows);
+    m->redraw = true;
+    if (!count || m->active_console >= m->console_count) {
+        return_to_menu(m, MANAGE, HOME_NAMES);
+        return;
+    }
+    if (m->page == LOCAL_NAMES) {
+        if (key == VIDAA_BACK) {
+            return_to_menu(m, MANAGE, HOME_NAMES);
+            return;
+        }
+        if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus+count) % (count+1);
+        if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus+1) % (count+1);
+        if (key != VIDAA_OK) return;
+        m->name_row = m->focus;
+        const SavedConsoleInfo *e = &m->consoles[m->name_row ? rows[m->name_row-1] : m->active_console];
+        strcpy(m->alias, m->name_row ? e->user_alias : e->console_alias);
+        m->name_russian = !m->settings.english;
+        page(m, EDIT_NAME, HINT);
+        m->uppercase = !*m->alias;
+        return;
+    }
+    if (key == VIDAA_BACK || (key == VIDAA_OK && m->focus == NAME_SAVE)) {
+        if (key != VIDAA_BACK) {
+            size_t index = m->name_row ? rows[m->name_row-1] : m->active_console;
+            size_t len = strlen(m->alias);
+            while (len && m->alias[len-1] == ' ') m->alias[--len] = 0;
+            if (!vidaa_save_name(&m->consoles[index].pair, !m->name_row, m->alias)) {
+                m->notice = CANNOT_SAVE;
+                return;
+            }
+            vidaa_load_names(m->consoles, m->console_count);
+        }
+        memset(m->alias, 0, sizeof m->alias);
+        page(m, LOCAL_NAMES, HINT);
+        m->focus = m->name_row;
+        return;
+    }
+    int f = m->focus;
+    if (key == VIDAA_LEFT || key == VIDAA_RIGHT) {
+        int n = f < NAME_KEYS ? 10 : 5;
+        m->focus = f-f%n+(f%n+(key == VIDAA_LEFT ? n-1 : 1))%n;
+    } else if (key == VIDAA_UP) {
+        m->focus = f < 10 ? NAME_KEYS+f/2 : f < NAME_KEYS ? f-10 : 40+2*(f-NAME_KEYS);
+    } else if (key == VIDAA_DOWN) {
+        m->focus = f < 40 ? f+10 : f < NAME_KEYS ? NAME_KEYS+f%10/2 : 2*(f-NAME_KEYS);
+    } else if (key == VIDAA_OK && f == NAME_LANG) m->name_russian = !m->name_russian;
+    else if (key == VIDAA_OK && f == NAME_CASE) m->uppercase = !m->uppercase;
+    else if (key == VIDAA_OK && f == NAME_ERASE) {
+        size_t len = strlen(m->alias);
+        if (len) {
+            do { --len; } while (len && ((unsigned char)m->alias[len] & 0xc0) == 0x80);
+            m->alias[len] = 0;
+        }
+        m->notice = HINT;
+    } else if (key == VIDAA_OK || (key >= VIDAA_0 && key <= VIDAA_9)) {
+        char glyph[3] = {0};
+        if (key != VIDAA_OK) glyph[0] = '0'+key-VIDAA_0;
+        else if (f == NAME_SPACE) glyph[0] = ' ';
+        else name_letter(f, m->name_russian, m->uppercase, glyph);
+        size_t n = strlen(m->alias), characters = 0;
+        if (*glyph == ' ' && (!n || m->alias[n-1] == ' ')) return;
+        for (size_t i = 0; i < n; ++i)
+            characters += ((unsigned char)m->alias[i] & 0xc0) != 0x80;
+        if (characters >= NAME_CHARS || n+strlen(glyph) >= sizeof m->alias) {
+            m->notice = INVALID;
+            return;
+        }
+        strcpy(m->alias+n, glyph);
+        if (!n) m->uppercase = false;
+        m->notice = HINT;
+    }
+}
+
 static void picker_key(Model *m, VidaaKey key) {
     if (key == VIDAA_BACK) {
         HomeAction previous = m->page == PICK_PROFILE ? HOME_SWITCH_PROFILE : HOME_SWITCH_CONSOLE;
@@ -269,11 +348,18 @@ static void picker_key(Model *m, VidaaKey key) {
     size_t rows[VIDAA_MAX_CONSOLES];
     int count = vidaa_choices(m, m->page, rows);
     if (!count) return;
+    bool can_add = m->page == PICK_PROFILE && m->console_count < VIDAA_MAX_CONSOLES;
+    if (can_add) ++count;
     if (m->focus < 0 || m->focus >= count) m->focus = 0;
     if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus + count - 1) % count;
     if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus + 1) % count;
     m->redraw = true;
     if (key != VIDAA_OK) return;
+    if (can_add && m->focus == count-1) {
+        return_to_menu(m, MANAGE, HOME_ADD_PROFILE);
+        home(m, VIDAA_OK);
+        return;
+    }
     size_t index = rows[m->focus];
     if (index != m->active_console) {
         if (m->address_pending && !save_settings(m)) {
@@ -324,6 +410,9 @@ static bool forget_pair(Model *m) {
         save_profile(m, &m->settings);
         return false;
     }
+    (void)vidaa_save_name(&m->settings.pair, false, "");
+    if (!next.paired || !vidaa_same_console(&m->settings.pair, &next.pair))
+        (void)vidaa_save_name(&m->settings.pair, true, "");
     m->settings = next;
     m->address_pending = false;
     m->pair_ps4 = next_ps4;
@@ -547,6 +636,8 @@ static bool try_internet(Model *m) {
     if (m->rest_from_home || m->changing_ip || m->check_only) return false;
     if (m->route != ROUTE_INTERNET &&
         (m->route != ROUTE_AUTO || !remote_wan_ready(&m->settings.pair))) return false;
+    m->second_choice = m->second_preview = 0;
+    m->second_busy = false;
     Result r = remote_connect_wan(&m->settings.pair, vidaa_effective_quality(m));
     if (r == WAIT) {
         m->video = remote_video_status();
@@ -592,6 +683,28 @@ static void home(Model *m, VidaaKey key) {
     HomeAction actions[HOME_ACTION_COUNT];
     int count = vidaa_home_actions(m, actions);
     if (m->focus < 0 || m->focus >= count) m->focus = 0;
+    if (actions[m->focus] == HOME_PLAY && (key == VIDAA_LEFT || key == VIDAA_RIGHT)) {
+        size_t rows[VIDAA_MAX_CONSOLES];
+        int n = vidaa_choices(m, PICK_PROFILE, rows);
+        for (int i = 0; n > 1 && i < n; ++i) {
+            if (rows[i] != m->active_console) continue;
+            if (m->address_pending && !save_settings(m)) {
+                m->notice = NO_STORE;
+                return;
+            }
+            size_t next = rows[(i + (key == VIDAA_RIGHT ? 1 : n-1)) % n];
+            if (strcmp(m->settings.pair.ip, m->consoles[next].pair.ip)) {
+                home_probe_stop(m);
+                m->console_state = CONSOLE_UNKNOWN;
+                m->console_stale = true;
+            }
+            select_profile(m, next);
+            m->notice = save_settings(m) ? HINT : NO_STORE;
+            m->redraw = true;
+            break;
+        }
+        return;
+    }
     if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus + count - 1) % count;
     if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus + 1) % count;
     if (key != VIDAA_OK) return;
@@ -652,6 +765,9 @@ static void home(Model *m, VidaaKey key) {
         case HOME_LANGUAGE:
             m->settings.english = !m->settings.english;
             m->notice = save_settings(m) ? HINT : NO_STORE;
+            break;
+        case HOME_NAMES:
+            page(m, LOCAL_NAMES, HINT);
             break;
         case HOME_FORGET:
             page(m, FORGET, HINT);
@@ -766,11 +882,31 @@ static void stream_key(Model *m, VidaaKey key) {
         }
         m->focus = 0;
     } else if (key == VIDAA_BACK) {
+        m->second_preview = m->second_choice;
+        m->second_busy = false;
         m->stream_menu = !m->stream_menu;
         m->stream_focus = 0;
     } else if (key == VIDAA_UP || key == VIDAA_DOWN) {
-        m->stream_focus = (m->stream_focus + (key == VIDAA_UP ? MENU_COUNT-1 : 1)) % MENU_COUNT;
+        size_t rows[VIDAA_MAX_CONSOLES+1];
+        int step = key == VIDAA_UP ? MENU_COUNT-1 : 1;
+        m->stream_focus = (m->stream_focus + step) % MENU_COUNT;
+        if (m->stream_focus == MENU_SECOND && vidaa_second_choices(m, rows) < 2)
+            m->stream_focus = (m->stream_focus + step) % MENU_COUNT;
+        m->second_preview = m->second_choice;
+        m->second_busy = false;
     } else if (key == VIDAA_LEFT || key == VIDAA_RIGHT || key == VIDAA_OK) {
+        if (m->stream_focus == MENU_SECOND) {
+            size_t rows[VIDAA_MAX_CONSOLES+1];
+            int count = vidaa_second_choices(m, rows);
+            int i = m->second_preview;
+            if (count < 2 || i < 0 || i >= count) return;
+            m->second_busy = false;
+            if (key != VIDAA_OK) m->second_preview = (i+(key == VIDAA_LEFT ? count-1 : 1))%count;
+            else if (remote_select_second(i ? m->consoles[rows[i]].pair.account : NULL))
+                m->second_choice = i;
+            else m->second_busy = true;
+            return;
+        }
         if (m->stream_focus == MENU_DELAY || m->stream_focus == MENU_STATS ||
             m->stream_focus == MENU_RUMBLE || m->stream_focus == MENU_TOUCH) {
             Profile *p = &m->settings;
@@ -805,6 +941,10 @@ void vidaa_key(Model *m, VidaaKey key) {
     if (key == VIDAA_HOME || (key == VIDAA_BACK && (m->initial_picker || (m->page == HOME && !m->rest_confirm)))) {
         finish(m, HINT);
         m->quit = true;
+        return;
+    }
+    if (m->page == LOCAL_NAMES || m->page == EDIT_NAME) {
+        name_key(m, key);
         return;
     }
     if (m->page == PICK_CONSOLE || m->page == PICK_PROFILE) {
@@ -930,6 +1070,8 @@ static void connect_failed(Model *m, Result result, bool setup) {
 
 static void connect_verified(Model *m) {
     diagnostic_record(m, "video setup");
+    m->second_choice = m->second_preview = 0;
+    m->second_busy = false;
     Result r = remote_connect(&m->settings.pair, vidaa_effective_quality(m));
     if (r == WAIT) {
         m->video = remote_video_status();

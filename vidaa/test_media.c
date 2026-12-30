@@ -52,6 +52,7 @@ static status_t read_clock(handle_t decoder, uint32_t id, const void *input, voi
 static int pcm_delay(pcm_t *pcm, long *delay) {
     assert(pcm);
     if (g_test.no_delay) return -EINVAL;
+    if (g_test.xrun) return -EPIPE;
     *delay = g_test.queued;
     return 0;
 }
@@ -525,6 +526,9 @@ static void playback_metrics(void) {
     assert(g_test.clock_calls == 4 && v.clock_samples == 3 && v.clock_advances == 1);
     assert(!v.clock_valid && !v.lag_ms && v.ready == MI_FRAME_CHANGED);
     assert(media_pcm_delay() == 0);
+    g_test.xrun = true;
+    assert(media_pcm_delay() == 0);
+    g_test.xrun = false;
     g_test.queued = 2400;
     assert(media_audio(g_samples, 1));
     assert(media_pcm_delay() == 50);

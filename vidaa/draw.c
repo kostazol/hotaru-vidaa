@@ -7,11 +7,10 @@
 #include <string.h>
 
 typedef struct { unsigned pos; int x, y, w, h, advance; } Glyph;
-typedef struct { unsigned color, n; } Run;
 #include "resources.h"
 
 enum { BG = 0x0b172b, TILE = 0x1b304a, FOCUS = 0x81f5ce, INK = 0xf2f6ff, MUTED = 0xb4c9df, AMBER = 0xffc686 };
-enum { BODY, LABEL, TITLE, HERO };
+enum { BODY, LABEL, TITLE, HERO, DISPLAY, FONT_COUNT };
 static int g_w, g_h, g_stride;
 static uint32_t *g_pixels;
 
@@ -39,7 +38,7 @@ static const Glyph *next_char(const char **s, int font) {
     *s = (const char *)p;
     int i = c >= 32 && c <= 126 ? c-32 : c >= 1040 && c <= 1103 ? 95+c-1040 :
             c == 1025 ? 159 : c == 1105 ? 160 : c == 8226 ? 161 : '?' - 32;
-    return &glyphs[((g_w == 1920 ? 4 : 0) + font)*162 + i];
+    return &glyphs[((g_w == 1920 ? FONT_COUNT : 0) + font)*162 + i];
 }
 
 static int measure(const char *s, int font) {
@@ -133,20 +132,118 @@ static const char *const notes[][2] = {
     [SUSPENDED] = {"Сеанс прерван при сворачивании приложения.", "Session interrupted while the app was in the background."}
 };
 
-static void gamepad(int top) {
-    const Run *r = g_w == 1920 ? controller1 : controller0;
-    unsigned remaining = r->n;
-    for (int y = 0; y < px(380); y++) {
-        uint32_t *row = g_pixels + (px(top)+y)*g_stride+px(667);
-        for (int x = 0; x < px(500); x++) {
-            if (!remaining) remaining = (++r)->n;
-            row[x] = r->color | 0xff000000u;
-            --remaining;
+#define TR(ru, en) (english ? (en) : (ru))
+/* Soft light behind the console. Compute one scanline per four rows, keeping
+ * the framebuffer as the only full-screen allocation on the TV. */
+static void backdrop(void) {
+    for (int j = 0; j < g_h; j += 4) {
+        uint32_t *row = g_pixels + j*g_stride;
+        int y = j*720/g_h-170;
+        for (int i = 0; i < g_w; ++i) {
+            int x = i*1280/g_w-1060;
+            int k = 256 - (x*x + 2*y*y)/2750;
+            k = k > 0 ? k*k/256 : 0;
+            row[i] = 0xff0f2139u + ((k/24)<<16) + ((k/6)<<8) + k/6;
+        }
+        for (int n = 1; n < 4 && j+n < g_h; ++n)
+            memcpy(row+n*g_stride, row, g_w*sizeof *row);
+    }
+}
+
+enum Icon { I_PLAY, I_USER, I_USERS, I_PAD, I_WIFI, I_CONSOLE, I_NEXT, I_PREV, I_BACK,
+            I_SCREEN, I_GEAR, I_MOON, I_PLUS, I_OK, I_NET, I_ADJUST, I_STATS, I_PULSE,
+            I_EXIT, I_PHONE, I_EDIT, I_RETRY, I_FIND, I_LOCK, I_ARROWS, I_VERTICAL, I_CROSS, I_INFO };
+
+static void sprite(int x, int y, int width, const unsigned char *src, int w, int h,
+                   int stride, bool mask, unsigned color) {
+    int dw = px(width), dh = dw*h/w;
+    for (int j = 0; j < dh; ++j) {
+        const unsigned char *row = src + j*h/dh*stride;
+        uint32_t *dst = g_pixels + (px(y)+j)*g_stride + px(x);
+        for (int i = 0; i < dw; ++i) {
+            int u = i*w/dw;
+            unsigned a = mask ? row[u] : row[4*u+3];
+            if (!a) continue;
+            unsigned rgb = 0xff000000;
+            for (int k = 0; k < 3; ++k) {
+                unsigned c = mask ? (color >> (8*k)) & 255 : row[4*u+k];
+                rgb |= (c*a + ((dst[i] >> (8*k))&255)*(255-a))/255 << (8*k);
+            }
+            dst[i] = rgb;
         }
     }
 }
 
-#define TR(ru, en) (english ? (en) : (ru))
+static void icon(enum Icon id, int x, int y, int size, unsigned color) {
+    sprite(x, y, size, icons_pixels + id*icons_h, icons_h, icons_h, icons_w, true, color);
+}
+
+static void console_art(bool ps4, int x, int y, int w) {
+    if (ps4) sprite(x, y, w, ps4_pixels, ps4_w, ps4_h, 4*ps4_w, false, 0);
+    else sprite(x, y, w, ps5_pixels, ps5_w, ps5_h, 4*ps5_w, false, 0);
+}
+
+static void avatar(int x, int y, unsigned pos) {
+    /* Simple landscape badges match the TV mockup. No PSN pictures
+     * need to be fetched or cached on the device. */
+    static const unsigned sky[] = {0xf6b38d, 0x9ccaff, 0x99dbcd, 0xc3ace6};
+    static const unsigned hill[] = {0xbb5477, 0x4f78ae, 0x307574, 0x724d91};
+    int size = px(36);
+    for (int j = 0; j < size; ++j) {
+        uint32_t *row = g_pixels+(px(y)+j)*g_stride+px(x);
+        for (int i = 0; i < size; ++i) {
+            int u = (2*i+1)*36/size-36, v = (2*j+1)*36/size-36;
+            if (u*u+v*v > 36*36) continue;
+            unsigned c = sky[pos%4];
+            if ((u-13)*(u-13)+(v+13)*(v+13) < 121) c = 0xfff3c4;
+            if (v >= abs(u+11)-15) c = v < -6 ? 0xf3f9ff : hill[pos%4];
+            if (v >= 10-abs(u+3)*3/4 && v >= -6+abs(abs(u)-21)/2) c = 0x173456;
+            row[i] = 0xff000000u | c;
+        }
+    }
+}
+
+static void menu_chrome(const Model *m, bool english, bool quick) {
+    box(64, 54, 29, 9, 3, FOCUS);
+    box(74, 44, 9, 29, 3, FOCUS);
+    box(99, 45, 7, 7, 3, INK);
+    box(106, 57, 7, 7, 3, FOCUS);
+    text(124, 68, 340, TITLE, INK, VIDAA_NAME, false);
+    if (m->logging != LOG_OFF) {
+        text(466, 65, 260, BODY, m->logging == LOG_FAILED ? AMBER : FOCUS,
+             m->logging == LOG_ACTIVE ? TR("Журнал на ПК", "PC logging") :
+             m->logging == LOG_FAILED ? TR("Нет связи с ПК", "PC unavailable") :
+             TR("Подключаем ПК...", "Connecting to PC..."), true);
+    }
+    icon(m->route == ROUTE_INTERNET ? I_NET : I_WIFI, 755, 46, 24, MUTED);
+    text(790, 65, 225, BODY, INK, m->route == ROUTE_INTERNET ? TR("Через интернет", "Internet") :
+         m->route == ROUTE_AUTO ? TR("Авто (LAN / WAN)", "Auto (LAN / WAN)") :
+         TR("Домашняя сеть", "Home network"), false);
+    char pads[64];
+    snprintf(pads, sizeof pads, "%u %s", m->pad_count, m->pad_count == 1 ?
+             TR("геймпад", "controller") : TR(m->pad_count ? "геймпада" : "геймпадов", "controllers"));
+    icon(I_PAD, 1038, 45, 26, MUTED);
+    text(1076, 65, 170, BODY, INK, pads, false);
+
+    box(64, 634, 1152, 1, 0, 0x324d65);
+    bool console = m->page == PICK_CONSOLE;
+    icon(console ? I_ARROWS : I_VERTICAL, 64, 661, 23, MUTED);
+    text(96, 680, 102, BODY, INK, TR("Выбор", "Select"), false);
+    int x = 200;
+    if (quick) {
+        icon(I_ARROWS, x, 661, 23, MUTED);
+        text(x+30, 680, 105, BODY, INK, TR("Игрок", "Player"), false);
+        x += 143;
+    }
+    box(x, 659, 40, 27, 6, 0x7091ac);
+    box(x+1, 660, 38, 25, 5, BG);
+    text(x, 680, 40, BODY, INK, "OK", true);
+    text(x+50, 680, 112, BODY, INK, m->page == EDIT_NAME ? TR("Ввод", "Enter") : TR("Открыть", "Open"), false);
+    icon(I_BACK, x+168, 660, 23, MUTED);
+    text(x+200, 680, 155, BODY, INK, m->page == HOME || m->initial_picker ?
+         TR("Выход", "Exit") : TR("Назад", "Back"), false);
+}
+
 static void rest_confirm_dialog(const Model *m, bool english) {
     box(272, 202, 736, 300, 24, BG);
     text(312, 280, 656, TITLE, INK, m->pair_ps4 ?
@@ -159,18 +256,17 @@ static void rest_confirm_dialog(const Model *m, bool english) {
     button(652, 387, 314, 64, m->focus == 1, TR("Режим покоя", "Rest mode"));
 }
 
-static const char *home_action_label(HomeAction action, ConsoleState state, bool ps4, bool english) {
+static const char *home_action_label(HomeAction action, ConsoleState state, bool english) {
     switch (action) {
         case HOME_PLAY:
-            return state == CONSOLE_STANDBY ?
-                (ps4 ? TR("Играть (разбудит PS4)", "Play (wakes PS4)") : TR("Играть (разбудит PS5)", "Play (wakes PS5)")) :
-                TR("Играть", "Play");
+            return state == CONSOLE_STANDBY ? TR("Разбудить", "Wake & play") : TR("Играть", "Play");
         case HOME_REST: return TR("В режим покоя", "Rest mode");
         case HOME_CHECK: return TR("Проверить снова", "Check again");
         case HOME_SWITCH_CONSOLE: return TR("Сменить консоль", "Switch console");
         case HOME_SWITCH_PROFILE: return TR("Сменить профиль", "Switch profile");
         case HOME_ADD_PROFILE: return TR("Добавить профиль", "Add profile");
         case HOME_SETTINGS: return TR("Настройки", "Settings");
+        case HOME_NAMES: return TR("Имена на ТВ", "Names on this TV");
         case HOME_MANAGE: return TR("Профили и консоли", "Profiles and consoles");
         case HOME_FIND: return TR("Найти консоль", "Find console");
         case HOME_MANUAL_IP: return TR("Ввести IP вручную", "Enter IP manually");
@@ -210,7 +306,7 @@ static void current_label(const Model *m, bool english, Page picker, int x, int 
         if (rows[i] != m->active_console) continue;
         const SavedConsoleInfo *entry = &m->consoles[rows[i]];
         const char *kind = console ? TR("Консоль", "Console") : TR("Профиль", "Profile");
-        const char *name = console ? entry->name : entry->user;
+        const char *name = display_name(entry, console);
         char number[32] = "", line[128];
         if (count > 1) snprintf(number, sizeof number, " %d/%d", i+1, count);
         else if (!*name) strcpy(number, " 1");
@@ -233,67 +329,217 @@ static int list_start(int focus, int count, int visible, int x, int y, int heigh
     return first;
 }
 
-static void picker_screen(const Model *m, bool english) {
-    const bool consoles = m->page == PICK_CONSOLE;
+static void console_cards(const Model *m, bool english) {
+    menu_chrome(m, english, false);
     size_t rows[VIDAA_MAX_CONSOLES];
-    int count = vidaa_choices(m, m->page, rows);
-    text(80, 161, 860, TITLE, INK, consoles ? TR("Выбор консоли", "Choose a console") :
-         TR("Выбор профиля", "Choose a profile"), false);
+    int count = vidaa_choices(m, PICK_CONSOLE, rows);
+    text(64, 154, 940, HERO, INK, count ? TR("Выберите консоль", "Choose a console") :
+         TR("Нет сохранённых консолей", "No saved consoles"), false);
+    char line[256];
+    if (count > 2) {
+        snprintf(line, sizeof line, "%d / %d", m->focus+1, count);
+        text(1050, 150, 166, LABEL, MUTED, line, true);
+    }
+    int start = m->focus >= 0 && m->focus < count ? m->focus/2*2 : 0;
+    for (int i = start; i < count && i < start+2; ++i) {
+        const SavedConsoleInfo *entry = &m->consoles[rows[i]];
+        bool active = m->focus == i;
+        int x = 64 + (i-start)*590;
+        if (active) box(x-5, 190, 572, 408, 27, 0x28555d);
+        box(x, 195, 562, 398, 23, active ? FOCUS : 0x3e5976);
+        box(x+3, 198, 556, 392, 21, active ? 0x184155 : 0x1d3652);
+        text(x+32, 247, 126, TITLE, active ? FOCUS : INK, entry->ps4 ? "PS4" : "PS5", false);
+        if (!m->initial_picker && rows[i] == m->active_console)
+            text(x+148, 246, 122, BODY, FOCUS, TR("Текущая", "Current"), false);
+        text(x+298, 246, 244, BODY, MUTED, entry->pair.ip, true);
+        console_art(entry->ps4, x+144, 254, 274);
+        snprintf(line, sizeof line, "%s", *display_name(entry, true) ? display_name(entry, true) : TR("Без имени", "Unnamed"));
+        fit_label(line, 420);
+        text(x+32, 529, 420, HERO, INK, line, false);
+        unsigned n = 0;
+        for (size_t j = 0; j < m->console_count; ++j)
+            n += vidaa_same_console(&entry->pair, &m->consoles[j].pair);
+        snprintf(line, sizeof line, TR("Профилей  %u", "Profiles  %u"), n);
+        for (size_t j = 0; j < m->console_count; ++j) {
+            const SavedConsoleInfo *profile = &m->consoles[j];
+            if (!vidaa_same_console(&entry->pair, &profile->pair) || !*display_name(profile, false)) continue;
+            size_t len = strlen(line);
+            if (len + strlen(display_name(profile, false)) + 10 >= sizeof line) break;
+            snprintf(line+len, sizeof line-len, "   •   %s", display_name(profile, false));
+        }
+        fit_label(line, 428);
+        text(x+32, 564, 428, BODY, MUTED, line, false);
+        box(x+482, 506, 48, 48, 24, active ? FOCUS : 0x324f6b);
+        icon(I_NEXT, x+492, 516, 28, active ? BG : INK);
+    }
+}
+
+static void profile_screen(const Model *m, bool english) {
+    menu_chrome(m, english, false);
+    bool names = m->page == LOCAL_NAMES;
+    size_t rows[VIDAA_MAX_CONSOLES];
+    int count = vidaa_choices(m, PICK_PROFILE, rows);
     if (!count) {
-        text(80, 360, 1120, LABEL, MUTED, consoles ? TR("Нет сохранённых консолей", "No saved consoles") :
-             TR("Нет сохранённых профилей", "No saved profiles"), true);
+        text(64, 300, 1152, TITLE, MUTED, TR("Нет профилей", "No profiles"), true);
         return;
     }
-    char position[32];
-    snprintf(position, sizeof position, "%d / %d", m->focus+1, count);
-    text(1036, 160, 140, LABEL, MUTED, position, true);
-    if (consoles) {
-        text(158, 201, 600, BODY, MUTED, TR("Название", "Name"), false);
-        text(760, 201, 80, BODY, MUTED, TR("Модель", "Model"), true);
-        text(854, 201, 175, BODY, MUTED, TR("IP-адрес", "IP address"), false);
-    } else {
-        current_label(m, english, PICK_CONSOLE, 80, 201, 660);
-        text(760, 201, 80, BODY, MUTED, m->pair_ps4 ? "PS4" : "PS5", true);
-        text(854, 201, 220, BODY, MUTED, m->settings.pair.ip, false);
-    }
-    enum { VISIBLE = 6, STEP = 65, TOP = 225, HEIGHT = 53 };
-    int first = list_start(m->focus, count, VISIBLE, 1194, TOP, (VISIBLE-1)*STEP+HEIGHT);
-    for (int i = first; i < count && i < first+VISIBLE; ++i) {
-        const SavedConsoleInfo *entry = &m->consoles[rows[i]];
-        int y = TOP + (i-first)*STEP;
-        bool focus = i == m->focus;
-        unsigned color = focus ? BG : INK;
-        button_frame(82, y, 1094, HEIGHT, focus);
-        char number[16];
-        snprintf(number, sizeof number, "%d", i+1);
-        text(90, y+34, 56, BODY, focus ? BG : MUTED, number, true);
-        const char *name = consoles ? entry->name : entry->user;
-        text(158, y+34, consoles ? 600 : 860, LABEL, color,
-             *name ? name : TR("Без имени", "Unnamed"), false);
-        if (consoles) {
-            text(760, y+34, 80, LABEL, color, entry->ps4 ? "PS4" : "PS5", true);
-            text(854, y+34, 184, BODY, color, *entry->pair.ip ? entry->pair.ip : "-", false);
+    const SavedConsoleInfo *console = &m->consoles[rows[0]];
+    const char *name = display_name(console, true);
+    char line[160];
+    snprintf(line, sizeof line, "%s%s%s", m->pair_ps4 ? "PS4" : "PS5", *name ? "  •  " : "", name);
+    fit_label(line, 462);
+    text(64, 269, 462, LABEL, FOCUS, line, false);
+    text(64, 336, 462, HERO, INK, names ? TR("Имена на ТВ", "Names on this TV") :
+         TR("Кто играет?", "Who's playing?"), false);
+    text(64, 385, 470, LABEL, MUTED, names ? TR("Выберите консоль или игрока.", "Choose a console or player.") :
+         TR("Выберите основного игрока.", "Choose the main player."), false);
+    text(64, 420, 470, BODY, MUTED, names ? TR("Имена видны только на этом ТВ.", "Names are local to this TV.") :
+         TR("Чтобы сменить его во время игры,", "To switch the main player,"), false);
+    text(64, 450, 470, BODY, MUTED, names ? TR("Данные PSN останутся прежними.", "Your PSN details stay the same.") :
+         TR("сначала завершите сеанс.", "end the current session first."), false);
+    int total = count + (names || m->console_count < VIDAA_MAX_CONSOLES);
+    int top = 351 - (total < 6 ? total : 6)*41;
+    int first = list_start(m->focus, total, 6, 1235, top, 480);
+    for (int i = first; i < total && i < first+6; ++i) {
+        int y = top + (i-first)*82;
+        bool focused = i == m->focus;
+        unsigned fg = focused ? BG : INK, hint = focused ? BG : MUTED;
+        button_frame(566, y, 650, 72, focused);
+        if (!names && i == count) {
+            icon(I_PLUS, 590, y+20, 32, hint);
+            text(646, y+31, 542, LABEL, fg, TR("Добавить профиль", "Add profile"), false);
+            text(646, y+57, 542, BODY, hint, TR("На эту консоль, без ввода IP", "On this console, without re-entering the IP"), false);
+            continue;
         }
-        if (rows[i] == m->active_console)
-            text(1040, y+34, 126, BODY, focus ? BG : FOCUS,
-                 consoles ? TR("Текущая", "Current") : TR("Текущий", "Current"), true);
+        bool device = names && i == 0;
+        int pos = names ? i-1 : i;
+        size_t index = rows[device ? 0 : pos];
+        const SavedConsoleInfo *e = &m->consoles[index];
+        const char *label = display_name(e, device);
+        if (device) icon(I_CONSOLE, 590, y+20, 32, hint);
+        else avatar(588, y+18, pos);
+        bool duplicate = false;
+        for (int j = 0; !device && j < count; ++j)
+            if (j != pos && !strcmp(label, display_name(&m->consoles[rows[j]], false))) duplicate = true;
+        if (device && !*label) snprintf(line, sizeof line, "%s", m->pair_ps4 ? "PS4" : "PS5");
+        else if (duplicate || !*label) snprintf(line, sizeof line, "%d   %s", pos+1,
+            *label ? label : device ? TR("Консоль", "Console") : TR("Игрок", "Player"));
+        else snprintf(line, sizeof line, "%s", label);
+        fit_label(line, 384);
+        text(646, y+(names ? 31 : 44), 384, LABEL, fg, line, false);
+        if (names) {
+            const char *original = device ? e->name : e->user;
+            snprintf(line, sizeof line, "%s%s%s", device ? TR("Консоль", "Console") : TR("Игрок", "Player"),
+                     *original && strcmp(original, label) ? "   •   " : "", strcmp(original, label) ? original : "");
+            fit_label(line, 490);
+            text(646, y+57, 490, BODY, hint, line, false);
+            icon(I_EDIT, 1160, y+23, 26, hint);
+        } else if (index == m->active_console) {
+            icon(I_OK, 1040, y+24, 24, focused ? BG : FOCUS);
+            text(1070, y+43, 123, BODY, focused ? BG : FOCUS, TR("Выбран", "Selected"), true);
+        } else icon(I_NEXT, 1160, y+23, 26, hint);
+    }
+}
+
+static void name_editor(const Model *m, bool english) {
+    menu_chrome(m, english, false);
+    text(72, 131, 1090, HERO, INK, m->name_row ? TR("Имя игрока на ТВ", "Player name on this TV") :
+         TR("Название консоли на ТВ", "Console name on this TV"), false);
+    box(78, 159, 1124, 66, 14, TILE);
+    text(106, 202, 1060, TITLE, *m->alias ? INK : MUTED,
+         *m->alias ? m->alias : TR("Исходное имя", "Original name"), false);
+    text(80, 259, 1120, BODY, m->notice == HINT ? MUTED : AMBER,
+         m->notice == CANNOT_SAVE ? notes[CANNOT_SAVE][english] :
+         m->notice == INVALID ? TR("Максимум 24 символа", "Up to 24 characters") :
+         TR("Чтобы вернуть исходное имя, сотрите текст и нажмите Сохранить.", "Clear the text and save to restore the original name."), false);
+    for (int i = 0; i < NAME_KEYS; ++i) {
+        char glyph[3];
+        button(80+i%10*113, 286+i/10*55, 102, 43, m->focus == i,
+               name_letter(i, m->name_russian, m->uppercase, glyph));
+    }
+    const char *buttons[] = {m->name_russian ? "ABC" : "АБВ", m->uppercase ? "ab" : "AB",
+        TR("Пробел", "Space"), TR("Стереть", "Delete"), TR("Сохранить", "Save")};
+    for (int i = 0; i < 5; ++i)
+        button(80+i*226, 566, 215, 48, m->focus == NAME_KEYS+i, buttons[i]);
+}
+
+static void home_buttons(const Model *m, bool english, bool paired, bool quick, int ordinal) {
+    static const enum Icon icons[HOME_ACTION_COUNT] = {
+        [HOME_PLAY] = I_PLAY, [HOME_ADD_PROFILE] = I_PLUS, [HOME_SWITCH_PROFILE] = I_USERS,
+        [HOME_SWITCH_CONSOLE] = I_CONSOLE, [HOME_QUALITY] = I_SCREEN, [HOME_SETTINGS] = I_GEAR,
+        [HOME_ADD_CONSOLE] = I_PLUS, [HOME_CHECK] = I_RETRY, [HOME_REST] = I_MOON,
+        [HOME_FIND] = I_FIND, [HOME_MANUAL_IP] = I_EDIT, [HOME_MANAGE] = I_USERS,
+        [HOME_NAMES] = I_EDIT, [HOME_FORGET] = I_CROSS, [HOME_CHANGE_IP] = I_EDIT, [HOME_LANGUAGE] = I_NET,
+        [HOME_DIAGNOSTICS] = I_PULSE, [HOME_SIGN_OUT] = I_EXIT
+    };
+    HomeAction actions[HOME_ACTION_COUNT];
+    int total = vidaa_home_actions(m, actions);
+    for (int i = 0; i < total; ++i) {
+        HomeAction a = actions[i];
+        const char *label = home_action_label(a, m->console_state, english);
+        bool active = i == m->focus && !m->rest_confirm;
+        unsigned fg = active ? BG : INK, hint = active ? BG : MUTED;
+        if (a == HOME_REST || a == HOME_CHECK) {
+            if (active) button_frame(922, 648, 294, 47, true);
+            icon(icons[a], 953, 659, 25, fg);
+            text(992, 680, 214, LABEL, fg, label, false);
+            continue;
+        }
+        bool play = a == HOME_PLAY, quality = paired && a == HOME_QUALITY;
+        int top = paired ? (play ? 231 : 335+(i-1)*70) : total > 6 ? 207+i*59 : 222+i*66;
+        int height = play ? 84 : paired ? 60 : total > 6 ? 48 : 54;
+        int mid = top+height/2;
+        button_frame(64, top, 506, height, active);
+        icon(icons[a], 86, mid-14, 28, hint);
+        text(128, mid+(play ? 10 : 8), play ? 190 : quality ? 213 : 390,
+             play ? TITLE : LABEL, fg, label, false);
+        if (!play) icon(I_NEXT, 530, mid-10, 20, hint);
+        char value[128];
+        if (quality) {
+            VideoQuality q = vidaa_effective_quality(m);
+            snprintf(value, sizeof value, "%up • %s", quality_height(q), quality_codec_name(q.codec));
+            text(341, mid+7, 188, BODY, hint, value, true);
+        } else if (play && m->active_console < m->console_count) {
+            const char *user = display_name(&m->consoles[m->active_console], false);
+            if (quick) {
+                icon(I_PREV, 321, mid-13, 26, hint);
+                icon(I_NEXT, 530, mid-13, 26, hint);
+            }
+            avatar(354, mid-18, ordinal);
+            bool duplicate = false;
+            for (size_t j = 0; quick && j < m->console_count; ++j) {
+                if (j != m->active_console && vidaa_same_console(&m->settings.pair, &m->consoles[j].pair) &&
+                    !strcmp(display_name(&m->consoles[j], false), user)) duplicate = true;
+            }
+            if (*user && duplicate) snprintf(value, sizeof value, "%d  %s", ordinal+1, user);
+            else if (*user) snprintf(value, sizeof value, "%s", user);
+            else snprintf(value, sizeof value, TR("Игрок %d", "Player %d"), ordinal+1);
+            fit_label(value, 126);
+            text(400, mid+7, 126, LABEL, fg, value, false);
+        }
     }
 }
 
 static void home(const Model *m, bool english) {
     bool paired = m->page == HOME && m->settings.paired;
-    bool identity = m->settings.paired && m->page != ADD_CONSOLE && m->active_console < m->console_count;
-    gamepad(identity ? 180 : 150);
-    if (identity) {
-        current_label(m, english, PICK_CONSOLE, 635, 145, 564);
-        current_label(m, english, PICK_PROFILE, 635, 177, 564);
-    }
-    text(80, paired ? 178 : 196, 570, HERO, INK,
-         m->page == SETTINGS ? TR("Настройки", "Settings") :
-         m->page == MANAGE ? TR("Профили и консоли", "Profiles and consoles") :
-         m->page == ADD_CONSOLE ? TR("Добавить консоль", "Add console") :
-         paired ? (m->pair_ps4 ? TR("Ваша PS4", "Your PS4") : TR("Ваша PS5", "Your PS5")) :
-                  TR("Подключить PS5 / PS4", "Connect PS5 / PS4"), false);
+    size_t profiles[VIDAA_MAX_CONSOLES];
+    int count = paired ? vidaa_choices(m, PICK_PROFILE, profiles) : 0, ordinal = 0;
+    for (int i = 0; i < count; ++i)
+        if (profiles[i] == m->active_console) ordinal = i;
+    menu_chrome(m, english, count > 1);
+    bool warning = (paired && m->notice != HINT) || *m->video.failure || m->storage_code;
+    console_art(m->settings.paired && m->pair_ps4 && m->page != ADD_CONSOLE,
+                warning ? 634 : 583, warning ? 100 : 63, warning ? 511 : 633);
+    const char *name = paired && m->active_console < m->console_count ? display_name(&m->consoles[m->active_console], true) : "";
+    const char *title = m->page == SETTINGS ? TR("Настройки", "Settings") :
+        m->page == MANAGE ? TR("Профили и консоли", "Profiles and consoles") :
+        m->page == ADD_CONSOLE ? TR("Добавить консоль", "Add console") :
+        !paired ? TR("Подключить PS5 / PS4", "Connect PS5 / PS4") :
+        *name ? name : m->pair_ps4 ? "PS4" : "PS5";
+    char heading[128];
+    snprintf(heading, sizeof heading, "%s", title);
+    fit_label(heading, 510);
+    text(64, paired ? 195 : 146, 510, paired ? DISPLAY : HERO, INK, heading, false);
     const char *status = notes[m->notice][english];
     char summary[128];
     if (paired) {
@@ -313,16 +559,11 @@ static void home(const Model *m, bool english) {
         unsigned power_color = m->console_state == CONSOLE_READY ? FOCUS :
                                m->console_state == CONSOLE_STANDBY ? MUTED :
                                m->console_state == CONSOLE_OFFLINE || m->console_state == CONSOLE_WRONG_HOST ? AMBER : MUTED;
-        text(355, 172, 295, LABEL, power_color, power_buf, false);
-        if (m->notice != HINT) {
-            text(80, 218, 577, BODY, m->notice == REST_CONFIRMED || m->notice == LINKED ? FOCUS : AMBER, status, false);
-        } else {
-            snprintf(summary, sizeof summary, "%s   •   %s", m->settings.pair.ip,
-                     m->console_state == CONSOLE_STANDBY ? (m->pair_ps4 ? TR("Играть разбудит PS4", "Play wakes PS4") : TR("Играть разбудит PS5", "Play wakes PS5")) :
-                     m->console_state == CONSOLE_READY ? TR("Готова к игре", "Ready to play") :
-                     TR("Проверка статуса", "Status check"));
-            text(80, 218, 577, BODY, MUTED, summary, false);
-        }
+        box(64, 109, 13, 13, 6, power_color);
+        text(89, 124, 480, LABEL, power_color, power_buf, false);
+        if (m->notice != HINT)
+            text(604, 570, 620, BODY, m->notice == REST_CONFIRMED || m->notice == LINKED ?
+                 FOCUS : AMBER, status, true);
     } else {
         if (m->notice == HINT && m->page == SETTINGS)
             status = TR("Управление привязками, диагностика и язык.", "Manage pairings, diagnostics and language.");
@@ -337,37 +578,22 @@ static void home(const Model *m, bool english) {
             snprintf(summary, sizeof summary, TR("Нет ответа. Запросов по IP: %u", "No reply. Direct requests: %u"), m->searched);
             status = summary;
         }
-        text(80, 243, 577, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
+        text(64, 188, 590, BODY, m->notice == HINT ? MUTED : AMBER, status, false);
     }
-    HomeAction actions[HOME_ACTION_COUNT];
-    int total = vidaa_home_actions(m, actions);
-    for (int i = 0; i < total; i++) {
-        button(82, (paired ? 242 : 263)+i*60, 480, 48, i == m->focus,
-               home_action_label(actions[i], m->console_state, m->pair_ps4, english));
-    }
+    home_buttons(m, english, paired, count > 1, ordinal);
     if (m->page != HOME) return;
-    if (m->rest_confirm) rest_confirm_dialog(m, english);
-    char mode[100];
-    VideoQuality q = vidaa_effective_quality(m);
-    snprintf(mode, sizeof mode, TR("Качество  /  %s  /  %up%u  /  %u Мбит/с", "Quality  /  %s  /  %up%u  /  %u Mbps"),
-             quality_codec_name(q.codec), quality_height(q), quality_fps(q), quality_mbps(q));
-    text(647, identity ? 573 : 562, 540, BODY, MUTED, mode, true);
     if (!strcmp(m->video.failure, "HEVC needs MI")) {
         text(647, 597, 540, BODY, AMBER, TR("Декодер HEVC недоступен. Выберите H.264.",
                                         "HEVC decoder unavailable. Select H.264."), true);
     } else if (m->storage_code) {
         snprintf(summary, sizeof summary, TR("Ошибка хранения %d", "Storage error %d"), m->storage_code);
         text(647, 597, 540, BODY, AMBER, summary, true);
-    } else if (*m->video.failure || *m->video.hardware) {
-        const char *why = *m->video.failure ? m->video.failure : m->video.hardware;
-        text(647, 597, 540, BODY, AMBER, why, true);
-    } else if (m->video.attempted && m->video.height && m->video.fps) {
-        const VideoStatus *v = &m->video;
-        snprintf(mode, sizeof mode, TR("Сеанс  /  %s  /  %s  /  %up%u  /  %u Мбит/с",
-                                      "Session  /  %s  /  %s  /  %up%u  /  %u Mbps"),
-                 v->software ? "CPU" : "MI", video_stream_name(v->stream), v->height, v->fps, v->mbps);
-        text(647, 597, 540, BODY, MUTED, mode, true);
+    } else if (*m->video.failure) {
+        snprintf(summary, sizeof summary, "%s", m->video.failure);
+        fit_label(summary, 580);
+        text(620, 600, 580, BODY, AMBER, summary, true);
     }
+    if (m->rest_confirm) rest_confirm_dialog(m, english);
 }
 
 static void quality_screen(const Model *m, bool english) {
@@ -716,6 +942,17 @@ static void stream_panel(const Model *m, bool english) {
     char stats[96];
     snprintf(stats, sizeof stats, TR("<   Статистика   %s   >", "<   Stats   %s   >"),
              corners[corner < STATS_COUNT ? corner : STATS_OFF]);
+    size_t rows[VIDAA_MAX_CONSOLES+1];
+    int choices = vidaa_second_choices(m, rows);
+    char second[160], name[96];
+    int i = m->second_preview;
+    if (i > 0 && i < choices) {
+        const char *user = display_name(&m->consoles[rows[i]], false);
+        snprintf(name, sizeof name, "%d  %s", i, *user ? user : TR("Профиль", "Profile"));
+        fit_label(name, 180);
+    } else strcpy(name, TR("Авто", "Auto"));
+    snprintf(second, sizeof second, TR("<  Игрок 2    %s  >%s", "<  Player 2    %s  >%s"),
+             name, i != m->second_choice ? "    OK" : "");
     const char *items[MENU_COUNT] = {
         [MENU_RESUME] = TR("Продолжить", "Resume"),
         [MENU_DELAY] = smoothing,
@@ -725,17 +962,27 @@ static void stream_panel(const Model *m, bool english) {
                                                TR("<   Вибрация   Вкл.   >", "<   Rumble   On   >"),
         [MENU_TOUCH] = m->settings.touch_off ? TR("<   Тачпад   Выкл.   >", "<   Touchpad   Off   >") :
                                               TR("<   Тачпад   Вкл.   >", "<   Touchpad   On   >"),
+        [MENU_SECOND] = second,
         [MENU_RESTART] = TR("Переподключиться", "Reconnect"),
         [MENU_DISCONNECT] = TR("Отключиться", "Disconnect"),
         [MENU_REST] = m->pair_ps4 ? TR("Режим покоя PS4", "Put PS4 in rest mode") :
                                     TR("Режим покоя PS5", "Put PS5 in rest mode")
     };
-    for (int i = 0; i < MENU_COUNT; ++i)
-        button(96, 90+39*i, 476, 32, m->stream_focus == i, items[i]);
+    for (int i = 0, row = 0; i < MENU_COUNT; ++i) {
+        if (i == MENU_SECOND && choices == 1) continue;
+        button(96, 90+row*(choices > 1 ? 35 : 39), 476, choices > 1 ? 29 : 32, m->stream_focus == i, items[i]);
+        ++row;
+    }
     stream_stats(&m->video.window, english);
     box(96, 532, 476, 2, 0, TILE);
     controller_status(m, english);
     Notice warning = m->notice == REST_FAILED ? REST_FAILED : m->storage_error ? NO_STORE : HINT;
+    if (m->stream_focus == MENU_SECOND && !warning) {
+        text(96, 650, 476, BODY, m->second_busy ? AMBER : MUTED,
+             m->second_busy ? TR("Профиль занят или недоступен", "Profile busy or unavailable") :
+             TR("Стрелки   Выбор     OK   Применить", "Arrows   Select     OK   Apply"), false);
+        return;
+    }
     text(96, 650, 476, BODY, warning ? AMBER : MUTED, warning ? notes[warning][english] :
          TR("Назад / Share + Options   •   В игру", "Back / Share + Options   •   Resume"), false);
 }
@@ -822,7 +1069,17 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
         else vidaa_draw_overlay(m, pixels, width, height, width);
         return;
     }
-    box(0, 0, 1280, 720, 0, BG);
+    if (vidaa_home_menu(m->page) || m->page == PICK_CONSOLE || m->page == PICK_PROFILE ||
+        m->page == LOCAL_NAMES || m->page == EDIT_NAME) {
+        backdrop();
+        if (m->page == PICK_CONSOLE) console_cards(m, english);
+        else if (m->page == PICK_PROFILE || m->page == LOCAL_NAMES) profile_screen(m, english);
+        else if (m->page == EDIT_NAME) name_editor(m, english);
+        else home(m, english);
+        return;
+    }
+    if (m->page == DIAGNOSTICS) box(0, 0, 1280, 720, 0, BG);
+    else backdrop();
     box(80, 63, 30, 10, 3, FOCUS);
     box(90, 53, 10, 30, 3, FOCUS);
     box(117, 60, 10, 10, 5, INK);
@@ -840,9 +1097,7 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     text(890, 76, 310, BODY, m->logging == LOG_FAILED ? AMBER :
          m->logging == LOG_ACTIVE ? FOCUS : MUTED, label, true);
     box(80, 110, 1120, 2, 0, TILE);
-    if (vidaa_home_menu(m->page)) home(m, english);
-    else if (m->page == PICK_CONSOLE || m->page == PICK_PROFILE) picker_screen(m, english);
-    else if (m->page == QUALITY) quality_screen(m, english);
+    if (m->page == QUALITY) quality_screen(m, english);
     else if (m->page == DIAGNOSTICS) diagnostics(m, english);
     else if (entry) account_entry(m, english);
     else if (qr) account_qr(m, english);
@@ -900,16 +1155,6 @@ void vidaa_draw(const Model *m, uint32_t *pixels, int width, int height) {
     box(80, 629, 1120, 2, 0, TILE);
     text(80, 673, 1120, BODY, MUTED, m->page == RESTING ? TR("Назад   Отключиться", "Back   Disconnect") :
         waiting ? TR("Назад   Отмена", "Back   Cancel") :
-        (m->page == PICK_CONSOLE || m->page == PICK_PROFILE) && m->initial_picker ?
-        TR("Вверх / вниз   Навигация         OK   Выбрать         Назад   Выход",
-           "Up / down   Navigate         OK   Select         Back   Exit") :
-        m->page == PICK_CONSOLE || m->page == PICK_PROFILE ?
-        TR("Вверх / вниз   Навигация         OK   Выбрать         Назад   Отмена",
-           "Up / down   Navigate         OK   Select         Back   Cancel") :
-        m->page == HOME ?
-        TR("Стрелки   Выбор         OK   Открыть         Назад   Выход", "Arrows   Navigate         OK   Select         Back   Exit") :
-        vidaa_home_menu(m->page) ?
-        TR("Стрелки   Выбор         OK   Открыть         Назад   Вернуться", "Arrows   Navigate         OK   Select         Back   Return") :
         m->page == QUALITY ? TR("Вверх / вниз   Выбор        Влево / вправо или L1 / R1   Изменить        Назад   Отмена",
                                 "Up / down   Navigate        Left / right or L1 / R1   Change        Back   Cancel") :
         entry ? TR("Стрелки   Выбор        OK   Ввод        AB / ab   Регистр        <   Стереть        Назад   Вернуться",

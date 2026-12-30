@@ -1,5 +1,5 @@
 /* Annex B IDR generated from one solid 960x540 YUV420P frame (63,102,240)
- * with libx264, one slice, no B frames. Split parameter sets as libchiaki does. */
+ * with libx264, one slice, no B frames. Split parameter sets as Core does. */
 #include "software.h"
 #include <assert.h>
 #include <stdio.h>

@@ -26,7 +26,7 @@ bool software_open(void) {
     if (!codec) return false;
     decoder = avcodec_alloc_context3(codec);
     if (!decoder) return false;
-    /* libchiaki sends parameter sets separately. Do not accumulate a queue of
+    /* Core sends parameter sets separately. Do not accumulate a queue of
      * reference frames just to parallelise decoding across multiple pictures. */
     decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
     decoder->flags2 |= AV_CODEC_FLAG2_CHUNKS;

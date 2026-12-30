@@ -1,5 +1,6 @@
 #include "core_bridge.h"
-#include "core_audio_health.hpp"
+#include "core_network_health.hpp"
+#include "rx_timing.hpp"
 #include "core_stores.hpp"
 #include <libchiaking/chiaki_ng.hpp>
 #include <libchiaking/platform/default.hpp>
@@ -15,6 +16,20 @@
 #include <mutex>
 #include <string>
 #include <thread>
+
+/* The port owns one session. Hook symbols stay private to libhotaru-core;
+ * they are absent in standalone upstream tests. */
+static hotaru_vidaa::RxMonitor rx_monitor;
+
+extern "C" bool vidaa_rx_open(int fd, const sockaddr_storage *src) {
+    return rx_monitor.attach(fd, src);
+}
+extern "C" void vidaa_rx_packet(const msghdr *message, unsigned family, size_t) {
+    rx_monitor.observe(*message, family);
+}
+extern "C" void vidaa_rx_frame(uint16_t index) {
+    rx_monitor.frame(index, false);
+}
 
 #define CORE_EXPORT extern "C" __attribute__((visibility("default")))
 namespace {
@@ -154,7 +169,6 @@ public:
     std::thread pairing;
     std::atomic<bool> connecting{true}, rest_requested{false};
     bool headless_rest{};
-    std::atomic<uint32_t> speaker_callback_units{0};
     struct SeatSlot {
         std::atomic<bool> reset_motion{false}, tilt{true}, deadband{true};
         controllers::MotionTracker motion;
@@ -228,6 +242,7 @@ public:
         if (headless_rest) return {VideoVerdict::accepted, 0};
         if (!cb.video) return {VideoVerdict::dropped, 0};
         const auto& frame = unit.frame();
+        if (!frame.profile_header()) rx_monitor.frame(frame.frame_index(), true);
         auto header = unit.profile_header();
         if (!frame.profile_header() && !header.empty() &&
             !cb.video(reinterpret_cast<const uint8_t *>(header.data()), header.size(), 0, false, frame.frame_index(), token))
@@ -238,10 +253,6 @@ public:
     }
     void on_video_gap() override { if (!headless_rest && cb.gap) cb.gap(token); }
     auto on_audio(const AudioUnit& unit) -> AudioResult override {
-        if (unit.controller_speaker) {
-            speaker_callback_units.fetch_add(1, std::memory_order_relaxed);
-            return {};
-        }
         if (headless_rest || unit.voice) return {};
         if (unit.kind == AudioUnit::Kind::format || unit.raw_pcm != raw_audio) audio_format(unit.format, unit.raw_pcm);
         if (unit.kind == AudioUnit::Kind::format) return {};
@@ -816,6 +827,7 @@ CORE_EXPORT Result core_start(const Pair *pair, unsigned height, unsigned fps, u
     if (active || !pair || !cb || codec > 2) return IO_ERROR;
     try {
         auto attempt = std::make_unique<Attempt>(*cb, token);
+        rx_monitor.reset(cb->measure_lan ? pair->ip : nullptr);
         if (!attempt->context.open(MediaHealthPlatform::Route::local)) return IO_ERROR;
         auto player = attempt->context.player(*pair);
         auto console = attempt->context.restore(*pair);
@@ -842,6 +854,7 @@ CORE_EXPORT Result core_start_wan(const Pair *pair, unsigned height, unsigned fp
     if (dir.empty()) return REQUEST_FAILED;
     try {
         auto attempt = std::make_unique<Attempt>(*cb, token);
+        rx_monitor.reset(nullptr);
         if (!attempt->context.open(MediaHealthPlatform::Route::remote)) return IO_ERROR;
         if (!attempt->context.core->users().welcome_back() ||
             !attempt->context.core->consoles().remember_saved())
@@ -1033,6 +1046,7 @@ CORE_EXPORT bool core_connecting(void) { return active && active->connecting.loa
 CORE_EXPORT CoreStats core_stats(void) {
     CoreStats result{};
     if (!active) return result;
+    result.rx = rx_monitor.take();
     if (auto s = active->session_handle()) try {
         auto clamp32 = [](std::uint64_t v) -> uint32_t {
             return v > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(v);
@@ -1073,7 +1087,7 @@ CORE_EXPORT CoreStats core_stats(void) {
             result.vm_transfer_time_us = clamp_pos(stats.link.video_metrics.transfer_time_us);
         }
         if (auto& health = active->context.media_health)
-            health->snapshot(result, active->speaker_callback_units.load(std::memory_order_relaxed));
+            health->snapshot(result);
     } catch (...) {}
     return result;
 }
@@ -1087,4 +1101,5 @@ CORE_EXPORT void core_stop(void) {
         active->session.reset();
     }
     active.reset();
+    rx_monitor.reset(nullptr);
 }

@@ -88,7 +88,9 @@ static int run(void) {
             VidaaKey key = pad_poll(mode, &pad);
             pad_capture_status(&m.pad_grabbed, &m.pad_failed);
             m.controller = pad_status();
-            m.pad_mask = pad_slot_mask();
+            unsigned mask = pad_slot_mask();
+            if (mask != m.pad_mask && m.page != PLAYING) m.redraw = true;
+            m.pad_mask = mask;
             unsigned seats = vidaa_streaming(&m) ? remote_seat_count() : 0;
             m.pad_count = seats > 1 ? seats : pad_slot_count();
             m.needs_second_account = vidaa_streaming(&m) && remote_seat_needs_account();

@@ -1,9 +1,10 @@
-/* VIDAA session boundary. Only remote.c translates libchiaki events to these results. */
+/* VIDAA session boundary. Only remote.c translates Core events to these results. */
 #pragma once
 #include "pad.h"
 #include "quality.h"
 #include "annexb.h"
 #include "media.h"
+#include "rx_metrics.h"
 
 typedef struct {
     char ip[16];
@@ -28,6 +29,8 @@ typedef struct {
     uint32_t packets, packet_gap_ms, packet_gap50, packet_gap100;
     uint32_t submitted, output_gap_ms, output_gap50, late_frames, late_ms, pacing_clamps;
     bool drops_known;
+    RxMetrics rx;
+    uint32_t end_ms, frame_at, sound_blocks, sound_gap_ms, sound_at, submit_at, poll_ms;
 } VideoWindow;
 
 typedef struct {
@@ -56,9 +59,6 @@ typedef struct {
         uint32_t rx_jitter_us, rx_received, rx_lost;
         uint32_t vm_throughput_bps, vm_send_interval_us, vm_recv_interval_us, vm_transfer_time_us;
         uint32_t socket_buffer, late_reads, longest_read_gap_us;
-        uint32_t audio_lane_mask, speaker_lane_units;
-        bool audio_lanes_present;
-        uint32_t main_lane_units, speaker_tag_units, speaker_callback_units;
     } core;
     int quit;
     char hardware[27], failure[20];
@@ -108,6 +108,7 @@ bool remote_seat_rumble(unsigned seat, uint8_t *left, uint8_t *right);
 void remote_set_rumble(bool enabled);
 unsigned remote_seat_count(void);
 bool remote_seat_needs_account(void);
+bool remote_select_second(const uint8_t *account);
 unsigned remote_seat_passcode_needed(bool *rejected);
 void remote_seat_login(unsigned seat, const char *pin);
 void remote_seat_cancel(unsigned seat);

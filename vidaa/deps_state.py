@@ -4,9 +4,7 @@ import argparse
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
@@ -17,24 +15,9 @@ OUTPUTS = ("include", "lib", "licenses", "link.txt", "work-dir")
 
 
 def build_key(root):
-    # Read the index, including upgrades staged for testing before their commit.
-    entry = subprocess.check_output(
-        ["git", "-C", root, "ls-files", "--stage", "--", "chiaki-ng"], text=True
-    ).split()
-    if len(entry) != 4 or entry[0] != "160000" or entry[2:] != ["0", "chiaki-ng"]:
-        raise ValueError("Expected one resolved chiaki-ng gitlink in the index")
-    digest = hashlib.sha256(entry[1].encode("ascii"))
+    digest = hashlib.sha256()
     for name in ("deps.lock", "deps.sh", "deps_state.py"):
         digest.update(hashlib.sha256((root / "vidaa" / name).read_bytes()).digest())
-    directory = root / "vidaa/patches/chiaki"
-    patches = sorted(directory.glob("*.patch"))
-    if directory.is_symlink() or not patches:
-        raise ValueError("Missing local chiaki patch series")
-    for patch in patches:
-        if patch.is_symlink() or not re.fullmatch(r"[0-9]{2}-[a-z0-9-]+\.patch", patch.name):
-            raise ValueError(f"Unexpected chiaki patch: {patch.name}")
-        digest.update(patch.name.encode("ascii") + b"\0")
-        digest.update(hashlib.sha256(patch.read_bytes()).digest())
     return digest.hexdigest()
 
 
@@ -59,7 +42,7 @@ def inventory(folder):
 def check(root, out):
     stamp = json.loads((out / STAMP).read_text())
     if not isinstance(stamp, dict) or stamp.get("key") != build_key(root):
-        raise ValueError("The indexed chiaki-ng revision or dependency recipe changed")
+        raise ValueError("The C dependency recipe changed")
     if stamp.get("files") != inventory(out):
         raise ValueError("The staged dependency files changed")
 
@@ -73,8 +56,12 @@ def publish(root, key, snapshot):
     if not (snapshot / "work-dir").read_text().strip().endswith("/sets/" + key):
         raise ValueError("Incorrect build directory for the dependency key")
     files = inventory(snapshot)
-    if not {"include/chiaki/config.h", "lib/libchiaki.a", "licenses/chiaki-ng.txt", "link.txt"} <= files.keys():
-        raise ValueError("Incomplete dependency output")
+    required = {"include/curl/curl.h", "include/vidaa-ca.pem", "link.txt"}
+    libraries = {"curl", "json-c", "opus", "ssl", "crypto", "avcodec", "avutil"}
+    if not required <= files.keys() or {p for p in files if p.startswith("lib/")} != {
+        f"lib/lib{name}.a" for name in libraries
+    }:
+        raise ValueError("Incomplete or unexpected C dependency output")
     stamp = {"key": key, "files": files}
     (snapshot / STAMP).write_text(json.dumps(stamp, sort_keys=True) + "\n")
     # Leave unrelated files untouched. Retire the stamp first, publish a new one last.
@@ -110,7 +97,7 @@ def main():
             if args.snapshot.parent != out:
                 raise ValueError("Staging directory must be under the build output")
             publish(ROOT, args.key, args.snapshot)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError) as error:
         sys.exit(f"Dependency check failed: {error}. Run bash vidaa/deps.sh")
 
 

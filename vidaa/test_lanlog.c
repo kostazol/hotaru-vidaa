@@ -35,12 +35,20 @@ static const char report[] = VIDAA_VERSION "  VIDAA\nStore 0  Paired 1  MI 720p6
 ;
 
 static void schema(void) {
-    Model m = {.pad_mask=3, .panel_hdr={.state=1,.flags=7}, .video = {
-        .core={.available=true,.socket_present=true,.audio_lanes_present=true,
-               .audio_lane_mask=1,.main_lane_units=123},
+    Model m = {.pad_mask=3, .last_report=10004, .panel_hdr={.state=1,.flags=7}, .video = {
+        .core={.available=true,.socket_present=true},
         .rcvbuf_before=204800, .rcvbuf_target=4194304, .rcvbuf_after=8388608,
         .rcvbuf_set=true, .drops_known=true, .socket_drops=3,
         .window={.number=42,.ms=1001,.frames=60,.kib=1960,.fps10=599,.kbps=16040,.lost=1,.restarts=2,
+                     .packets=1500,.packet_gap_ms=107,.packet_gap50=1,.packet_gap100=1,
+                 .end_ms=10000,.frame_at=9472,.sound_blocks=100,.sound_gap_ms=106,.sound_at=9472,
+                 .submit_at=9450,.poll_ms=8,
+                 .rx={.flags=23,.packets=1600,.stamped=1599,.invalid=1,.ingress_us=105000,
+                      .ingress50=1,.ingress100=1,.read_us=106000,.read50=1,.read100=1,.oldest_us=2400,
+                      .ingress_at=9470,.read_at=9471,.pair_valid=1,.pair_gap_us=105000,.before_us=200,.after_us=1200,
+                      .video_packets=1500,.video_us=107000,.video_at=9470,.sound_packets=100,.sound_us=105000,.sound_at=9470,
+                      .ingress_batch=112,.ingress_pause_us=105000,.read_batch=110,.read_pause_us=106000,
+                      .assembled=60,.assembly_us=107000,.assembly_at=9471,.matched=60,.delivery_us=1200,.delivery_at=9472},
                  .drops_known=true,.drops=3,.gap_ms=107,.gap50=2,.gap100=1,.queue_ms=8,.push_ms=3},
         .queue_ms=20,.delay_ms=57,.audio_peak=2,.audio_skips=1,.idr_requests=3,
         .media={.ready=19,.ready_ms=43,.resumed=1,.clock_samples=7,.clock_advances=6,.lag_ms=23,
@@ -67,7 +75,7 @@ static void schema(void) {
     for (m.focus = 0; m.focus < 2; ++m.focus) {
         diagnostic_report(&m);
         assert(*m.qr_url && !strstr(m.qr_url, "PLAY") && !strstr(m.qr_url, m.digits));
-        assert(!strstr(m.qr_url, "HDRCAP") && !strstr(m.qr_url, "LANES"));
+        assert(!strstr(m.qr_url, "HDRCAP") && !strstr(m.qr_url, "EDGE") && !strstr(m.qr_url, "UDP"));
     }
     m.video.core.available = m.video.core.rtt_present = m.video.core.rx_present =
         m.video.core.vm_present = m.video.core.socket_present = true;
@@ -77,14 +85,20 @@ static void schema(void) {
     m.video.core.vm_throughput_bps = 15000000;
     m.video.core.late_reads = 2;
     m.video.core.longest_read_gap_us = 185000;
-    m.video.core.audio_lane_mask = 65;
-    m.video.core.speaker_lane_units = 12;
-    m.video.core.speaker_tag_units = 12;
-    m.video.core.speaker_callback_units = 5;
     assert(wire_report(&m, wire) && is_report(wire));
-    assert(strstr(wire, "\nCORE 1 1 1 1 1 120 0 0 0 0 0 0 0 3400 0 0 950 0 15000000 0 0 0 2 185000 65 12"));
+    assert(strstr(wire, "\nCORE 1 1 1 1 1 120 0 0 0 0 0 0 0 3400 0 0 950 0 15000000 0 0 0 2 185000"));
+    char *edge = strstr(wire, "\nEDGE 9470 9471 1 ");
+    assert(edge);
+    edge[strlen("\nEDGE 9470 9471 ")] = '2';
+    assert(!is_report(wire));
+    assert(wire_report(&m, wire));
+    char *udp = strstr(wire, "\nUDP 23 ");
+    assert(udp);
+    udp[5] = '5';
+    assert(!is_report(wire));
+    assert(wire_report(&m, wire));
     char *play = strstr(wire, "\nPLAY ");
-    assert(play && !strcmp(play, "\nPLAY 15 3 4 8 7 11 4 2 19 23\nHDRCAP 1 7\nLANES 1 123 12 5") &&
+    assert(play && !strcmp(play, "\nPLAY 15 3 4 8 7 11 4 2 19 23\nHDRCAP 1 7") &&
            !strstr(wire, m.digits));
     const char *invalid[] = {
         "", "\nPLAY 3 3 0 0 0 1 4 2 0", "\nPLAY 3 3 0 0 0 1 4 2 0 0 0",
@@ -93,16 +107,14 @@ static void schema(void) {
         "\nPLAY 3 3 0 0 0 1 4 2 0 4294967296", "\nPLAY 3 3 0 0 0 1 4 2 0 private",
     };
     for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
-        snprintf(play, sizeof wire - (size_t)(play-wire), "%s\nHDRCAP 1 7\nLANES 1 123 12 5", invalid[i]);
+        snprintf(play, sizeof wire - (size_t)(play-wire), "%s\nHDRCAP 1 7", invalid[i]);
         assert(!is_report(wire));
     }
     assert(wire_report(&m, wire));
     char *cap = strstr(wire, "\nHDRCAP ");
     assert(cap);
     const char *bad_caps[] = {
-        "", "\nHDRCAP 1 7", "\nHDRCAP 3 7\nLANES 1 123 12 5", "\nHDRCAP 0 256\nLANES 1 123 12 5",
-        "\nHDRCAP 1 7\nLANES 2 123 12 5", "\nHDRCAP 1 7\nLANES 1 4294967296 0 0",
-        "\nHDRCAP 1 7\nLANES 1 123 0 0 private", "\nHDRCAP 1 7\nLANES 1 123 0",
+        "", "\nHDRCAP 1 7 extra", "\nHDRCAP 3 7", "\nHDRCAP 0 256",
     };
     for (size_t i = 0; i < sizeof bad_caps / sizeof bad_caps[0]; ++i) {
         strcpy(cap, bad_caps[i]);
@@ -112,8 +124,6 @@ static void schema(void) {
     /* Worst-case uint32 counters across a multi-hour session must still fit LAN_REPORT_SIZE. */
     Model full = m;
     full.panel_hdr = (PanelHdr){.state=2,.flags=255};
-    full.video.core.main_lane_units = full.video.core.speaker_tag_units =
-        full.video.core.speaker_callback_units = UINT32_MAX;
     full.settings.paired = true;
     full.storage_code = 4095;
     full.pad_grabbed = 12;
@@ -139,7 +149,6 @@ static void schema(void) {
     full.video.core.vm_throughput_bps = full.video.core.vm_send_interval_us = UINT32_MAX;
     full.video.core.vm_recv_interval_us = full.video.core.vm_transfer_time_us = UINT32_MAX;
     full.video.core.late_reads = full.video.core.longest_read_gap_us = UINT32_MAX;
-    full.video.core.audio_lane_mask = full.video.core.speaker_lane_units = UINT32_MAX;
     full.video.rcvbuf_before = full.video.rcvbuf_target = full.video.rcvbuf_after = full.video.socket_drops = UINT32_MAX;
     full.video.queue_ms = full.video.delay_ms = full.video.audio_drops = full.video.audio_peak = UINT32_MAX;
     full.video.audio_skips = full.video.audio_errors = full.video.idr_requests = UINT32_MAX;
@@ -162,9 +171,17 @@ static void schema(void) {
     full.video.seats.refused = full.video.media.pcm_underruns = UINT32_MAX;
     for (unsigned i = 0; i < VIDAA_MAX_PADS; ++i) full.video.seats.inputs[i] = UINT32_MAX;
     for (int i = 0; i < 5; ++i) strcpy(full.events[i], "7200s  lookup unavailable");
+    memset(&full.video.window.rx, 0xff, sizeof full.video.window.rx);
+    full.video.window.rx.flags = 23;
+    full.video.window.rx.pair_valid = 1;
+    full.video.window.end_ms = full.video.window.frame_at = full.video.window.sound_blocks = UINT32_MAX;
+    full.video.window.sound_gap_ms = full.video.window.sound_at = full.video.window.submit_at = UINT32_MAX;
+    full.video.window.poll_ms = UINT32_MAX;
     char big[LAN_REPORT_SIZE];
-    assert(wire_report(&full, big) && strlen(big) > 1500 && is_report(big));
-    assert(strlen(big) + strlen("4294967295 4294967295\n") < BODY_SIZE && BODY_SIZE <= 1632);
+    assert(wire_report(&full, big) && is_report(big));
+    /* Verify that even the final T10 rows survived the worst case. */
+    assert(strstr(big, "\nPLAY ") && strstr(big, " 4294967295 4294967295\nHDRCAP 2 255"));
+    assert(strlen(big) + strlen("4294967295 4294967295\n") < BODY_SIZE && BODY_SIZE <= 2336);
     char *end = strstr(wire, "PAD ");
     assert(end);
     strcpy(end, "PAD 1 0 1 1 2 4294967296");
@@ -333,7 +350,7 @@ static void snapshots(void) {
     const char *body = sender.events[sender.head];
     assert(sender.queued == 1 && strstr(body, "9 55\n" VIDAA_VERSION) == body);
     assert(strstr(body, "MM_Open 9") && strstr(body, "video init failed"));
-    assert(strstr(body, "\nHDRCAP 0 9\nLANES 0 0 0 0"));
+    assert(strstr(body, "\nHDRCAP 0 9"));
     assert(!strstr(body, HOST) && !strstr(body, m.nickname) && !strstr(body, m.code));
     lanlog_stop();
     cleared(LOG_OFF);

@@ -12,10 +12,9 @@
       "tests": ["test_pacer.c","test_remote.c","test_model.c","test_storage.c"], "tv": "pending"
     },
     {
-      "id": "socket", "status": "deferred", "behavior": "Core-managed receive buffer; per-socket drops and receive intervals unavailable",
-      "source": ["src/chiaki/session_real.c"], "adapters": ["core_bridge.cpp","remote.c"],
-      "tests": ["test_core_bridge.c","test_remote.c"], "tv": "pending",
-      "reason": "New core manages its socket; the old receive-buffer and raw packet instrumentation need a new upstream API."
+      "id": "socket", "status": "adapted", "behavior": "Core-managed UDP buffer, opt-in packet arrival, receive backlog and socket drop diagnostics",
+      "source": ["src/chiaki/session_real.c"], "adapters": ["core_bridge.cpp","remote.c","rx_metrics.h","rx_timing.hpp","patches/core/02-udp-timing.patch"],
+      "tests": ["test_rx.cpp","test_core_bridge.c","test_remote.c"], "tv": "pending"
     },
     {
       "id": "session", "status": "adapted", "behavior": "Attempt-local events, quit priority, stop and deferred cleanup",
@@ -23,7 +22,7 @@
       "tests": ["test_remote.c","test_core_bridge.c"], "tv": "pending"
     },
     {
-      "id": "audio", "status": "adapted", "behavior": "Audio clock continuity during video reserve changes, immediate lower manual limits and ALSA underrun accounting",
+      "id": "audio", "status": "adapted", "behavior": "Audio clock continuity during video reserve changes, bounded two-block ALSA refill, immediate lower manual limits and underrun accounting",
       "source": ["src/chiaki/session_real.c","src/media/ndl.c"], "adapters": ["remote.c","media.c","audio_clock.h","core_bridge.cpp"],
       "tests": ["test_remote.c","test_media.c"], "tv": "pending"
     },
@@ -48,7 +47,7 @@
       "tests": ["test_remote.c","test_software.c"], "tv": "pending"
     },
     {
-      "id": "menu", "status": "adapted", "behavior": "Open the overlay, change pacing, select live statistics in any corner, restart or request rest",
+      "id": "menu", "status": "adapted", "behavior": "Use console cards, switch profiles on Play, navigate by remote, open the overlay, change pacing, select live statistics in any corner, restart or request rest",
       "source": ["src/ui/stream_menu.c","src/app.c"], "adapters": ["draw.c","model.c","display.c","main.c","hotaru.h"],
       "tests": ["test_draw.c","test_model.c","test_display.c"], "tv": "pending"
     },
@@ -68,7 +67,7 @@
       "tests": ["test_model.c","test_core_bridge.c"], "tv": "pending"
     },
     {
-      "id": "home-status", "status": "adapted", "behavior": "Choose a console before HOME only for multiple hardware IDs, show its profiles and power state, add consoles from Settings > Profiles and consoles and restore focus on Back",
+      "id": "home-status", "status": "adapted", "behavior": "Choose a console on cards before HOME only for multiple hardware IDs, switch users directly on Play, show its profiles and power state, add consoles from Settings > Profiles and consoles and restore focus on Back",
       "source": ["src/app.c"], "adapters": ["hotaru.h","model.c","draw.c","search.c","main.c"],
       "tests": ["test_model.c","test_draw.c","test_core_bridge.c"], "tv": "pending"
     },
@@ -85,7 +84,7 @@
     {
       "id": "controller", "status": "adapted", "behavior": "Neutral capture, sysfs hotplug without periodic reopen of unrelated inputs in play, per-seat RAW_HID, motion, touch and input for up to four pads",
       "source": ["src/input/gamepad.c"], "adapters": ["pad.c","main.c","remote.c","core_bridge.cpp"],
-      "tests": ["test_pad.c","test_remote.c","test_core_bridge.c"], "tv": "pending"
+      "tests": ["test_pad.c","test_core_buttons.cpp","test_remote.c","test_core_bridge.c"], "tv": "pending"
     },
     {
       "id": "touch", "status": "adapted", "behavior": "Touch, sensor, battery and feedback capability detection",
@@ -113,7 +112,7 @@
       "adapters": ["pad.c","main.c"], "tests": ["test_pad.c"], "tv": "pending"
     },
     {
-      "id": "pad-selection", "status": "adapted", "behavior": "Prefer DualSense, navigate with the primary pad and manage extra seats, PIN cancellation and reconnect",
+      "id": "pad-selection", "status": "adapted", "behavior": "Prefer DualSense, navigate with the primary pad and manage extra seats, second-player selection, PIN cancellation and reconnect",
       "source": ["src/input/gamepad.c","src/ui/stream_menu.c","tests/host/harness.c"],
       "adapters": ["pad.c","model.c","remote.c","main.c"], "tests": ["test_pad.c","test_model.c","test_remote.c"], "tv": "pending"
     },
@@ -169,7 +168,7 @@
       "tests": ["test_draw.c","test_phone.c"], "tv": "pending"
     },
     {
-      "id": "storage", "status": "adapted", "behavior": "Read HT01-06, persist explicit choices and stats corner in HT07, keep the selected pair together, prefer a sibling after removal and preserve profiles on invalid addresses or failed writes",
+      "id": "storage", "status": "adapted", "behavior": "Read HT01-06, persist explicit choices and stats corner in HT07, store TV-only names by console and account, keep the selected pair together, prefer a sibling after removal and preserve profiles on invalid addresses or failed writes",
       "source": ["src/config/config.c","src/app.c"], "adapters": ["settings.c","model.c","main.c","remote.c","remote.h","core_bridge.cpp","core_stores.hpp"],
       "tests": ["test_storage.c","test_model.c","test_core_bridge.c","test_remote.c"], "tv": "pending"
     },
@@ -179,20 +178,14 @@
       "tests": ["test_lifecycle.cpp","test_model.c","test_display.c","test_lanlog.c","test_remote.c","test_pad.c"], "tv": "pending"
     },
     {
-      "id": "telemetry", "status": "adapted", "behavior": "Opt-in T7 media statistics with startup HDR capability, audio lane validity, tag counts and separate controller speaker callbacks",
-      "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["diagnostics.c","lanlog.c","remote.c","remote.h","media.c","core_bridge.cpp","core_bridge.h","core_audio_health.hpp","main.c","pad.c","panel.c","panel.h"],
-      "tests": ["test_lanlog.c","test_remote.c","test_core_audio.cpp","test_media.c","test_pad.c","test_panel.c"], "tv": "pending"
+      "id": "telemetry", "status": "adapted", "behavior": "Opt-in T10 playback, HDR, network, audio and seat counters",
+      "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["diagnostics.c","lanlog.c","lanlog.h","remote.c","remote.h","media.c","core_bridge.cpp","core_bridge.h","core_network_health.hpp","main.c","pad.c","panel.c","panel.h"],
+      "tests": ["test_lanlog.c","test_metrics.inc","test_remote.c","test_core_network.cpp","test_media.c","test_pad.c","test_panel.c"], "tv": "pending"
     },
     {
       "id": "dualsense-output", "status": "adapted", "behavior": "Optional matched DualSense USB or Bluetooth trigger, waveform, intensity, lightbar and player LED output",
       "source": ["chiaki-ng","src/input/gamepad.c","src/chiaki/session_real.c"], "adapters": ["dualsense.c","dualsense.h","pad.c","remote.c","main.c","core_bridge.cpp"],
       "tests": ["test_dualsense.c","test_remote.c","test_pad.c"], "tv": "pending"
-    },
-    {
-      "id": "controller-speaker", "status": "deferred", "behavior": "Separate controller speaker audio from LAN console",
-      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","dualsense.c"],
-      "tests": ["test_remote.c","test_dualsense.c"], "tv": "pending",
-      "reason": "The pinned core requests the speaker route for cloud sessions only. Check console packet tags independently from decoded callbacks before considering playback."
     },
     {
       "id": "panel", "status": "deferred", "behavior": "Automatic HDR and low-latency display mode",
@@ -220,6 +213,66 @@
     }
   ],
   "decisions": {
+    "bed5c800ae2ffd0e075bea7fdaa0c76d7f3ccfcf": {
+      "recovery": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "cancel": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "prohibited": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "loss": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "redundancy": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "psn": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_psn.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "telemetry": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_lanlog.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "dualsense-output": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_dualsense.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."}
+    },
+    "e1562c49175ad3bdc9e4166ec81a8d83440881f9": {
+      "recovery": {"decision": "3D audio gated on Takion 15, OpenSSL provider compatibility. Retain stereo and the VIDAA OpenSSL build.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "cancel": {"decision": "3D audio gated on Takion 15, OpenSSL provider compatibility. Retain stereo and the VIDAA OpenSSL build.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "prohibited": {"decision": "3D audio gated on Takion 15, OpenSSL provider compatibility. Retain stereo and the VIDAA OpenSSL build.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "loss": {"decision": "3D audio gated on Takion 15, OpenSSL provider compatibility. Retain stereo and the VIDAA OpenSSL build.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "redundancy": {"decision": "3D audio gated on Takion 15, OpenSSL provider compatibility. Retain stereo and the VIDAA OpenSSL build.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "psn": {"decision": "3D audio gated on Takion 15, OpenSSL provider compatibility. Retain stereo and the VIDAA OpenSSL build.", "test": "test_psn.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "telemetry": {"decision": "3D audio gated on Takion 15, OpenSSL provider compatibility. Retain stereo and the VIDAA OpenSSL build.", "test": "test_lanlog.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "dualsense-output": {"decision": "3D audio gated on Takion 15, OpenSSL provider compatibility. Retain stereo and the VIDAA OpenSSL build.", "test": "test_dualsense.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."}
+    },
+    "15144b4ce8291ede40d12877465685af5fe89488": {
+      "recovery": {"decision": "FEC now handles up to 512 units. Use the Core scalar add_scaled on unaligned ARM regions only.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "cancel": {"decision": "FEC now handles up to 512 units. Use the Core scalar add_scaled on unaligned ARM regions only.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "prohibited": {"decision": "FEC now handles up to 512 units. Use the Core scalar add_scaled on unaligned ARM regions only.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "loss": {"decision": "FEC now handles up to 512 units. Use the Core scalar add_scaled on unaligned ARM regions only.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "redundancy": {"decision": "FEC now handles up to 512 units. Use the Core scalar add_scaled on unaligned ARM regions only.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "psn": {"decision": "FEC now handles up to 512 units. Use the Core scalar add_scaled on unaligned ARM regions only.", "test": "test_psn.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "telemetry": {"decision": "FEC now handles up to 512 units. Use the Core scalar add_scaled on unaligned ARM regions only.", "test": "test_lanlog.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "dualsense-output": {"decision": "FEC now handles up to 512 units. Use the Core scalar add_scaled on unaligned ARM regions only.", "test": "test_dualsense.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."}
+    },
+    "4b371b98d2cbf35558a39e1e88e525f7b1343a16": {
+      "recovery": {"decision": "Accept large-frame repaired/lost counters. Core retains responsibility for packet recovery.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "cancel": {"decision": "Accept large-frame repaired/lost counters. Core retains responsibility for packet recovery.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "prohibited": {"decision": "Accept large-frame repaired/lost counters. Core retains responsibility for packet recovery.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "loss": {"decision": "Accept large-frame repaired/lost counters. Core retains responsibility for packet recovery.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "redundancy": {"decision": "Accept large-frame repaired/lost counters. Core retains responsibility for packet recovery.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "psn": {"decision": "Accept large-frame repaired/lost counters. Core retains responsibility for packet recovery.", "test": "test_psn.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "telemetry": {"decision": "Accept large-frame repaired/lost counters. Core retains responsibility for packet recovery.", "test": "test_lanlog.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "dualsense-output": {"decision": "Accept large-frame repaired/lost counters. Core retains responsibility for packet recovery.", "test": "test_dualsense.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."}
+    },
+    "4fa018d1193fc296b2ecae4f77399e55dc586bf4": {
+      "recovery": {"decision": "Preserve PS5 stream-info bitrate declaration. No additional application ACK.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "cancel": {"decision": "Preserve PS5 stream-info bitrate declaration. No additional application ACK.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "prohibited": {"decision": "Preserve PS5 stream-info bitrate declaration. No additional application ACK.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "loss": {"decision": "Preserve PS5 stream-info bitrate declaration. No additional application ACK.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "redundancy": {"decision": "Preserve PS5 stream-info bitrate declaration. No additional application ACK.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "psn": {"decision": "Preserve PS5 stream-info bitrate declaration. No additional application ACK.", "test": "test_psn.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "telemetry": {"decision": "Preserve PS5 stream-info bitrate declaration. No additional application ACK.", "test": "test_lanlog.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "dualsense-output": {"decision": "Preserve PS5 stream-info bitrate declaration. No additional application ACK.", "test": "test_dualsense.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."}
+    },
+    "d15662dce2b301b822911422d3f6dec84da98232": {
+      "recovery": {"decision": "Adopt PS5 Senkusha preflight and slow-link limit. Verify timeouts and actual start rate on TV.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "cancel": {"decision": "Adopt PS5 Senkusha preflight and slow-link limit. Verify timeouts and actual start rate on TV.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "prohibited": {"decision": "Adopt PS5 Senkusha preflight and slow-link limit. Verify timeouts and actual start rate on TV.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "loss": {"decision": "Adopt PS5 Senkusha preflight and slow-link limit. Verify timeouts and actual start rate on TV.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "redundancy": {"decision": "Adopt PS5 Senkusha preflight and slow-link limit. Verify timeouts and actual start rate on TV.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "psn": {"decision": "Adopt PS5 Senkusha preflight and slow-link limit. Verify timeouts and actual start rate on TV.", "test": "test_psn.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "telemetry": {"decision": "Adopt PS5 Senkusha preflight and slow-link limit. Verify timeouts and actual start rate on TV.", "test": "test_lanlog.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
+      "dualsense-output": {"decision": "Adopt PS5 Senkusha preflight and slow-link limit. Verify timeouts and actual start rate on TV.", "test": "test_dualsense.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."}
+    },
     "cc0652a6f605d095f405eece65459bdadead5482": {
       "recovery": {"decision": "Reviewed. On-console 30 fps bitrate cap of 100 Mbit/s; VIDAA quality_rates top out at 50 Mbit/s, so requested pictures are unchanged.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
       "cancel": {"decision": "Reviewed. Bitrate cap only; start and cancellation paths are unchanged.", "test": "test_core_bridge.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
@@ -228,8 +281,7 @@
       "redundancy": {"decision": "Reviewed. Bitrate cap only; FEC is unchanged.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
       "psn": {"decision": "Reviewed. Bitrate cap only; account and pairing are unchanged.", "test": "test_psn.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
       "telemetry": {"decision": "Reviewed. Bitrate cap only; statistics and journal are unchanged.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
-      "dualsense-output": {"decision": "Reviewed. Bitrate cap only; controller feedback is unchanged.", "test": "test_dualsense.c", "result": "Linux and ARM QEMU suites pass with the pinned core"},
-      "controller-speaker": {"decision": "Reviewed. Bitrate cap only; LAN speaker lanes stay cloud-only upstream.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites pass with the pinned core"}
+      "dualsense-output": {"decision": "Reviewed. Bitrate cap only; controller feedback is unchanged.", "test": "test_dualsense.c", "result": "Linux and ARM QEMU suites pass with the pinned core"}
     }
   }
 }

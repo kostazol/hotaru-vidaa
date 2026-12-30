@@ -1,5 +1,5 @@
 /* Session-only, allowlisted diagnostics. Do not copy console replies, input,
- * OAuth parameters, paths, libchiaki messages or device identifiers here. */
+ * OAuth parameters, paths, protocol messages or device identifiers here. */
 #include "hotaru.h"
 #include "version.h"
 #include <stdio.h>
@@ -127,8 +127,9 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
     const VideoWindow *w = &v->window;
     const MediaStats *d = &v->media;
     const AnnexBInfo *a = &v->info;
+    const RxMetrics *r = &w->rx;
     int n = snprintf(out, LAN_REPORT_SIZE,
-        "%s\nT7 %u %u %u %u %u %u\n"
+        "%s\nT10 %u %u %u %u %u %u\n"
         "W %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "AV %u %u %u %u %u %u %u\n"
         "MI2 %u %u %u %u %u %u %u %u %u\n"
@@ -137,9 +138,13 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         "RX4 %u %u %u %u\n"
         "OUT3 %u %u %u %u %u %u %u %u\n"
         "DS3 %u %u %u %u %u %u %u %u\n"
-        "CORE %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
+        "CORE %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
+        "UDP %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
+        "EDGE %u %u %u %u %u %u %u %u %u %u %u %u\n"
+        "BATCH %u %u %u %u\n"
+        "PIPE %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "PLAY %u %u %u %u %u %u %u %u %u %u\n"
-        "HDRCAP %u %u\nLANES %u %u %u %u",
+        "HDRCAP %u %u",
         m->report, v->rcvbuf_before, v->rcvbuf_target, v->rcvbuf_after, (unsigned)v->rcvbuf_set,
         (unsigned)v->drops_known, v->socket_drops,
         w->number, w->ms, w->frames, w->kib, w->fps10, w->kbps, w->lost, w->fec, w->restarts,
@@ -166,12 +171,17 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         v->core.rx_jitter_us, v->core.rx_lost,
         v->core.vm_throughput_bps, v->core.vm_send_interval_us, v->core.vm_recv_interval_us,
         v->core.vm_transfer_time_us, v->core.late_reads, v->core.longest_read_gap_us,
-        v->core.audio_lane_mask, v->core.speaker_lane_units,
+        r->flags, r->packets, r->stamped, r->invalid, r->truncated, r->ingress_us,
+        r->ingress50, r->ingress100, r->read_us, r->read50, r->read100, r->oldest_us, r->queued20,
+        r->ingress_at, r->read_at, r->pair_valid, r->pair_gap_us, r->before_us, r->after_us,
+        r->video_packets, r->video_us, r->video_at, r->sound_packets, r->sound_us, r->sound_at,
+        r->ingress_batch, r->ingress_pause_us, r->read_batch, r->read_pause_us,
+        w->end_ms, w->number ? m->last_report - w->end_ms : 0u,
+        r->assembled, r->assembly_us, r->assembly_at, r->matched, r->delivery_us, r->delivery_at,
+        w->frame_at, w->sound_blocks, w->sound_gap_ms, w->sound_at, w->submit_at, w->poll_ms,
         m->pad_mask, v->seats.joined, v->seats.pin, v->seats.missing, v->seats.refused,
         d->pcm_underruns, v->seats.inputs[0], v->seats.inputs[1], v->seats.inputs[2], v->seats.inputs[3],
-        (unsigned)m->panel_hdr.state, (unsigned)m->panel_hdr.flags,
-        (unsigned)v->core.audio_lanes_present, v->core.main_lane_units,
-        v->core.speaker_tag_units, v->core.speaker_callback_units);
+        (unsigned)m->panel_hdr.state, (unsigned)m->panel_hdr.flags);
     return n > 0 && n < LAN_REPORT_SIZE;
 }
 

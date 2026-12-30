@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # vidaa/deps.sh - isolated Linux x86_64 -> ARMv7hf build, for Ubuntu 24.04 or WSL Ubuntu.
-# Run with: bash vidaa/deps.sh. Requires git submodules as described in check_source below.
+# Run with: bash vidaa/deps.sh. The C libraries come from deps.lock.
 # Only unpack build tools into a private work tree. No host package installation or root.
 set -euo pipefail
 umask 077
@@ -9,25 +9,6 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 python3 -B "$root/vidaa/hotaru.py" check
 state=$root/vidaa/deps_state.py
 key=$(python3 -B "$state" key)
-
-# Build a source snapshot from the gitlinks, so local experiments never change the static libraries.
-# git -c core.autocrlf=false submodule update --init --depth 1 -- chiaki-ng
-# git -C chiaki-ng -c core.autocrlf=false submodule update --init --depth 1 -- \
-#     third-party/nanopb third-party/jerasure third-party/gf-complete
-submodules=(nanopb jerasure gf-complete)
-chiaki=$root/chiaki-ng
-sha=$(git -C "$root" rev-parse :chiaki-ng)
-check_source() {
-    [[ $(git -C "$1" rev-parse HEAD) == "$2" ]] || {
-        echo "Expected $1 at $2. Initialize the submodules first." >&2; exit 1;
-    }
-}
-check_source "$chiaki" "$sha"
-declare -A revisions
-for name in "${submodules[@]}"; do
-    revisions[$name]=$(git -C "$chiaki" rev-parse "$sha:third-party/$name")
-    check_source "$chiaki/third-party/$name" "${revisions[$name]}"
-done
 
 out=${HOTARU_DEPS_OUT:-$root/out/vidaa-deps}
 [[ $out == /* ]] || { echo "HOTARU_DEPS_OUT must be absolute" >&2; exit 1; }
@@ -93,14 +74,12 @@ done
 cat > "$work/env.sh" <<EOF
 export PATH="$bin:\$PATH"
 export LD_LIBRARY_PATH="$sdk/usr/lib/x86_64-linux-gnu"
-export PYTHONPATH="$sdk/usr/lib/python3/dist-packages"
 export CC="$bin/$target-gcc" CXX="$bin/$target-g++" AR="$bin/$target-ar" READELF="$bin/$target-readelf"
 export SYSROOT="$sdk" CROSS_COMPILE="$bin/$target-"
 EOF
 # shellcheck source=/dev/null
 source "$work/env.sh"
 cmake --version
-protoc --version
 pkg-config --version
 "$CC" --version
 printf 'int main(void){return 0;}\n' | "$CC" -x c - -o test-arm
@@ -188,144 +167,58 @@ library() {
     fi
 }
 library json-c json-c-json-c-0.17-20230812 -DBUILD_STATIC_LIBS=ON -DBUILD_APPS=OFF -DDISABLE_WERROR=ON
-library miniupnpc miniupnp-miniupnpc_2_2_7/miniupnpc -DUPNPC_BUILD_STATIC=ON -DUPNPC_BUILD_SHARED=OFF \
-    -DUPNPC_BUILD_TESTS=OFF -DUPNPC_BUILD_SAMPLE=OFF
-library event libevent-2.1.12-stable -DEVENT__LIBRARY_TYPE=STATIC -DEVENT__DISABLE_OPENSSL=ON \
-    -DEVENT__DISABLE_MBEDTLS=ON -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_REGRESS=ON \
-    -DEVENT__DISABLE_SAMPLES=ON -DEVENT__DISABLE_BENCHMARK=ON
-source_dir="$work/src/chiaki-$sha"
-if [[ ! -e $source_dir/.ready ]]; then
-    echo "Preparing chiaki-ng $sha"
-    mkdir -p "$source_dir/third-party"
-    git -C "$chiaki" archive "$sha" CMakeLists.txt COPYING cmake lib third-party/CMakeLists.txt | tar -xf - -C "$source_dir"
-    # Apply to the private archive, never to the user's submodule checkout.
-    for patch in "$root"/vidaa/patches/chiaki/*.patch; do
-        echo "Applying ${patch##*/}"
-        git -C "$source_dir" apply -p1 --whitespace=error "$patch"
-    done
-    # Build the HTTPS client from a pinned release in the private source snapshot.
-    cp -R "$work/src/curl-8.24.0" "$source_dir/third-party/curl"
-    for name in "${submodules[@]}"; do
-        mkdir -p "$source_dir/third-party/$name"
-        git -C "$chiaki/third-party/$name" archive "${revisions[$name]}" | tar -xf - -C "$source_dir/third-party/$name"
-    done
-    # pthread_clockjoin_np requires glibc >= 2.31. On 2.28 use the same interval on CLOCK_REALTIME.
-    python3 - "$source_dir/lib/src/thread.c" <<'PY'
-from pathlib import Path
-import sys
-path = Path(sys.argv[1])
-text = path.read_text()
-old = """set_timeout(&timeout, timeout_ms);
-\tint r = pthread_clockjoin_np(thread->thread, retval, CLOCK_MONOTONIC, &timeout);"""
-new = """clock_gettime(CLOCK_REALTIME, &timeout);
-\ttimeout.tv_sec += timeout_ms / 1000;
-\ttimeout.tv_nsec += (timeout_ms % 1000) * 1000000;
-\tif (timeout.tv_nsec >= 1000000000) {
-\t\ttimeout.tv_nsec -= 1000000000;
-\t\ttimeout.tv_sec++;
-\t}
-\tint r = pthread_timedjoin_np(thread->thread, retval, &timeout);"""
-if text.count(old) != 1:
-    raise SystemExit("Review timed join compatibility for this chiaki-ng revision")
-path.write_text(text.replace(old, new))
-PY
-    touch "$source_dir/.ready"
-fi
-build=$work/build/chiaki-$sha
-export NANOPB_PB2_TEMP_DIR=$work/build
-cmake -S "$source_dir" -B "$build" "${cmake_args[@]}" \
-    -DPROTOC="$bin/protoc" -DPKG_CONFIG_EXECUTABLE="$bin/pkg-config" \
-    -DOPENSSL_ROOT_DIR="$stage" -DOPENSSL_USE_STATIC_LIBS=TRUE \
-    -DOPENSSL_INCLUDE_DIR="$stage/include" -DOPENSSL_CRYPTO_LIBRARY="$stage/lib/libcrypto.a" \
-    -DOPENSSL_SSL_LIBRARY="$stage/lib/libssl.a" \
-    -DOpus_INCLUDE_DIRS="$stage/include" -DOpus_LIBRARIES="$stage/lib/libopus.a" \
-    -DCHIAKI_ENABLE_GUI=OFF -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_TESTS=OFF \
-    -DCHIAKI_ENABLE_SETSU=OFF -DCHIAKI_ENABLE_STEAMDECK_NATIVE=OFF -DCHIAKI_ENABLE_STEAM_SHORTCUT=OFF \
-    -DCHIAKI_ENABLE_FFMPEG_DECODER=OFF -DCHIAKI_ENABLE_PI_DECODER=OFF -DCHIAKI_ENABLE_SPEEX=OFF \
-    -DCHIAKI_LIB_ENABLE_OPUS=ON -DCHIAKI_USE_SYSTEM_JERASURE=OFF -DCHIAKI_USE_SYSTEM_NANOPB=OFF \
-    -DCHIAKI_USE_SYSTEM_CURL=OFF -Dnanopb_BUILD_GENERATOR=OFF \
+# Core already provides the pairing, transport and FEC implementations.
+library curl curl-8.24.0 -DBUILD_STATIC_LIBS=ON -DBUILD_CURL_EXE=OFF -DHTTP_ONLY=ON \
+    -DENABLE_WEBSOCKETS=ON -DOPENSSL_ROOT_DIR="$stage" -DOPENSSL_USE_STATIC_LIBS=TRUE \
     -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DUSE_LIBIDN2=OFF \
     -DCURL_USE_OPENSSL=ON -DENABLE_THREADED_RESOLVER=ON -DCURL_USE_LIBUV=OFF \
     -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBSSH=OFF -DCURL_USE_GSSAPI=OFF \
     -DENABLE_ARES=OFF -DCURL_DISABLE_LDAP=ON -DCURL_USE_PKGCONFIG=OFF \
     -DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -DCURL_CA_PATH=/etc/ssl/certs -DCURL_CA_FALLBACK=ON \
     -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF -DPICKY_COMPILER=OFF
-cp -R "$source_dir/lib/include/chiaki" "$stage/include/"
-cp "$build/lib/include/chiaki/config.h" "$stage/include/chiaki/"
-cp -R "$source_dir/third-party/curl/include/curl" "$stage/include/"
-cmake --build "$build" -j "$jobs" --target chiaki-lib
-archives=(libchiaki.a libcurl.a libjerasure.a libgf_complete.a libprotobuf-nanopb.a)
-for name in "${archives[@]}"; do
-    archive=$(find "$build" -type f -name "$name" -print -quit)
-    cp "$archive" "$stage/lib/$name"
-done
-archives+=(libjson-c.a libminiupnpc.a libevent.a libopus.a libssl.a libcrypto.a libavcodec.a libavutil.a)
+archives=(libcurl.a libjson-c.a libopus.a libssl.a libcrypto.a libavcodec.a libavutil.a)
 system_libs=(-lpthread -ldl -lrt -lm)
 { printf '@STAGING@/lib/%s ' "${archives[@]}"; echo "${system_libs[*]}"; } > "$stage/link.txt"
-cp "$source_dir/COPYING" "$stage/licenses/chiaki-ng.txt"
-cp "$source_dir/third-party/curl/COPYING" "$stage/licenses/curl.txt"
-cp "$source_dir/third-party/nanopb/LICENSE.txt" "$stage/licenses/nanopb.txt"
-for name in gf-complete jerasure; do
-    cp "$source_dir/third-party/$name/COPYING" "$stage/licenses/$name.txt"
-done
+cp src/curl-8.24.0/COPYING "$stage/licenses/curl.txt"
 cp src/openssl-3.5.10/LICENSE.txt "$stage/licenses/openssl.txt"
 cp src/ffmpeg-8.1.4/COPYING.LGPLv2.1 "$stage/licenses/ffmpeg.txt"
 cp downloads/cacert-2026-12-03.pem "$stage/include/vidaa-ca.pem"
 cp src/opus-1.4/COPYING "$stage/licenses/opus.txt"
 cp src/json-c-json-c-0.17-20230812/COPYING "$stage/licenses/json-c.txt"
-cp src/miniupnp-miniupnpc_2_2_7/miniupnpc/LICENSE "$stage/licenses/miniupnpc.txt"
-cp src/libevent-2.1.12-stable/LICENSE "$stage/licenses/libevent.txt"
 
-# Test both the exact link line and the entire libchiaki archive. No access to a console.
+# Link the same C dependencies as the TV client and exercise their public APIs offline.
 cat > link.c <<'EOF'
-/* link.c - exercise library startup and the client's low resolution profile. */
-#include <chiaki/discovery.h>
-#include <chiaki/opusdecoder.h>
-#include <chiaki/regist.h>
-#include <chiaki/session.h>
-#include <chiaki/thread.h>
+#include <curl/curl.h>
+#include <opus/opus.h>
+#include <json-c/json.h>
+#include <libavcodec/avcodec.h>
 #include <stdio.h>
-
-static void *wait_for_gate(void *gate) {
-    if (chiaki_mutex_lock(gate) || chiaki_mutex_unlock(gate)) return NULL;
-    return gate;
-}
-
-static int check_timed_join(void) {
-    ChiakiThread thread;
-    ChiakiMutex gate;
-    void *result = NULL;
-    if (chiaki_mutex_init(&gate, false) || chiaki_mutex_lock(&gate)) return 1;
-    if (chiaki_thread_create(&thread, wait_for_gate, &gate)) return 1;
-    if (chiaki_thread_timedjoin(&thread, NULL, 5) != CHIAKI_ERR_TIMEOUT) return 1;
-    if (chiaki_mutex_unlock(&gate) || chiaki_thread_timedjoin(&thread, &result, 5000)) return 1;
-    return result != &gate || chiaki_mutex_fini(&gate) != CHIAKI_ERR_SUCCESS;
-}
+#include <string.h>
 
 int main(void) {
-    void *volatile symbols[] = {(void *)chiaki_regist_start, (void *)chiaki_session_start,
-                               (void *)chiaki_discovery_wakeup, (void *)chiaki_opus_decoder_init};
-    ChiakiConnectVideoProfile profile = {0};
-    if (!symbols[0] || chiaki_lib_init() != CHIAKI_ERR_SUCCESS) return 1;
-    if (check_timed_join()) return 2;
-    puts("Timed join timeout and completion OK");
-    chiaki_connect_video_profile_preset(&profile, CHIAKI_VIDEO_RESOLUTION_PRESET_720p, CHIAKI_VIDEO_FPS_PRESET_60);
-    printf("libchiaki ARMHF %ux%u %u fps\n", profile.width, profile.height, profile.max_fps);
-    return !(profile.width == 1280 && profile.height == 720 && profile.max_fps == 60);
+    const curl_version_info_data *info = curl_version_info(CURLVERSION_NOW);
+    if (!info || !(info->features & CURL_VERSION_SSL)) return 1;
+    const char *required[] = {"http", "https", "ws", "wss"};
+    for (size_t i = 0; i < sizeof(required) / sizeof(*required); ++i) {
+        const char *const *p = info->protocols;
+        while (*p && strcmp(*p, required[i])) ++p;
+        if (!*p) return 2;
+    }
+    if (!avcodec_find_decoder(AV_CODEC_ID_H264)) return 3;
+    printf("ARMHF curl %s, %s, json-c %s, H.264\n", info->version, opus_get_version_string(), json_c_version());
+    return 0;
 }
 EOF
 read -r -a link < "$stage/link.txt"
 args=("${link[@]//@STAGING@/$stage}")
 "$CC" -std=gnu11 -O2 -Wall -Wextra -Werror -I"$stage/include" link.c "${args[@]}" -s -Wl,--build-id=none -o link
-"$CC" -std=gnu11 -O2 -I"$stage/include" link.c -Wl,--whole-archive "${args[0]}" -Wl,--no-whole-archive \
-    "${args[@]:1}" -s -Wl,--build-id=none -o link-whole
-"$READELF" -h link-whole | grep 'hard-float ABI'
-"$READELF" -l link-whole | grep '/lib/ld-linux-armhf.so.3'
-"$READELF" -d link-whole | grep NEEDED
-if "$READELF" -d link-whole | grep NEEDED | grep -Ev '\[(lib(c|m|dl|rt|pthread|gcc_s)|ld-linux-armhf)\.so\.[0-9]+\]'; then
+"$READELF" -h link | grep 'hard-float ABI'
+"$READELF" -l link | grep '/lib/ld-linux-armhf.so.3'
+"$READELF" -d link | grep NEEDED
+if "$READELF" -d link | grep NEEDED | grep -Ev '\[(lib(c|m|dl|rt|pthread|gcc_s)|ld-linux-armhf)\.so\.[0-9]+\]'; then
     echo "Unexpected shared library" >&2; exit 1
 fi
-latest=$("$READELF" -V link-whole | grep -Eo 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+latest=$("$READELF" -V link | grep -Eo 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
 echo "Newest glibc symbol: $latest"
 [[ $(printf '%s\n' "$latest" GLIBC_2.28 | sort -V | tail -1) == GLIBC_2.28 ]]
 if [[ -n ${QEMU_ARM:-} ]]; then

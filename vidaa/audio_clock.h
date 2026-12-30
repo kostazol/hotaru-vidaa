@@ -16,6 +16,7 @@ static inline uint32_t audio_due(AudioClock *clock, uint32_t arrival, uint32_t n
         clock->started = false;
         return now;
     }
+    bool running = clock->started && clock->limit == limit && buffered > 0;
     uint32_t due = clock->next;
     /* A real empty PCM buffer after a missed deadline needs a fresh anchor.
      * A late batch while ALSA is still playing must NOT pay the delay again. */
@@ -37,5 +38,17 @@ static inline uint32_t audio_due(AudioClock *clock, uint32_t arrival, uint32_t n
     uint64_t step = (uint64_t)clock->frames * 1000 + clock->fraction;
     clock->next = due + (uint32_t)(step / clock->rate);
     clock->fraction = (uint32_t)(step % clock->rate);
-    return (int32_t)(due - now) > buffered ? due - (unsigned)buffered : now;
+    int32_t wait = (int32_t)(due - now) - buffered;
+    if (wait <= 0) return now;
+    /* After an arrival gap, never deliberately drain the last block just
+     * to regain the target delay. Transfer up to two blocks into ALSA early.
+     * The deadline stays on the sample clock, so the lead cannot accumulate.
+     * Leave first fill, manual retargets and large discontinuities alone. */
+    if (running) {
+        int32_t guard = (int32_t)((uint64_t)clock->frames * 2000 / clock->rate);
+        if (guard > 20) guard = 20;
+        int32_t safe_wait = buffered > guard ? buffered - guard : 0;
+        if (wait > safe_wait && wait <= guard) wait = safe_wait;
+    }
+    return now + (uint32_t)wait;
 }

@@ -20,13 +20,13 @@ typedef struct {
     uint8_t stats_corner;
 } Profile;
 
-enum { MENU_RESUME, MENU_DELAY, MENU_QUALITY, MENU_STATS, MENU_RUMBLE, MENU_TOUCH, MENU_RESTART,
+enum { MENU_RESUME, MENU_DELAY, MENU_QUALITY, MENU_STATS, MENU_RUMBLE, MENU_TOUCH, MENU_SECOND, MENU_RESTART,
        MENU_DISCONNECT, MENU_REST, MENU_COUNT };
 
 typedef enum { HOME, SCANNING, ADDRESS, ACCOUNT, PIN, LINKING, CONNECTING, PLAYING, LOGIN, VERIFYING,
                NICKNAME, PHONE_QR, SONY_QR, SONY_CODE, RESOLVING, DIAGNOSTICS, LOG_ADDRESS, QUALITY,
                CHANGE_IP, RELOCATING, WAKING, RETRYING, RESTING, FORGET, SIGN_OUT,
-               PICK_CONSOLE, PICK_PROFILE, SETTINGS, MANAGE, ADD_CONSOLE } Page;
+               PICK_CONSOLE, PICK_PROFILE, SETTINGS, MANAGE, ADD_CONSOLE, LOCAL_NAMES, EDIT_NAME } Page;
 static inline bool vidaa_home_menu(Page page) {
     return page == HOME || page == SETTINGS || page == MANAGE || page == ADD_CONSOLE;
 }
@@ -35,7 +35,7 @@ static inline bool vidaa_ip_field(Page page) {
 }
 static inline bool vidaa_editing(Page page) {
     return vidaa_ip_field(page) || page == ACCOUNT || page == PIN || page == LOGIN ||
-           page == NICKNAME || page == SONY_CODE;
+           page == NICKNAME || page == SONY_CODE || page == EDIT_NAME;
 }
 
 static inline char vidaa_letter(int index, bool uppercase) {
@@ -52,7 +52,7 @@ typedef enum {
     HOME_PLAY, HOME_REST, HOME_CHECK, HOME_SWITCH_PROFILE, HOME_SWITCH_CONSOLE,
     HOME_ADD_PROFILE, HOME_FIND, HOME_MANUAL_IP,
     HOME_LANGUAGE, HOME_FORGET, HOME_ADD_CONSOLE, HOME_CHANGE_IP,
-    HOME_QUALITY, HOME_DIAGNOSTICS, HOME_SIGN_OUT, HOME_SETTINGS, HOME_MANAGE, HOME_ACTION_COUNT
+    HOME_QUALITY, HOME_DIAGNOSTICS, HOME_SIGN_OUT, HOME_SETTINGS, HOME_MANAGE, HOME_NAMES, HOME_ACTION_COUNT
 } HomeAction;
 
 typedef enum { HINT, NO_REPLY, ASLEEP, NETWORK, INVALID, FAILED, LINKED, OFFLINE, NO_VIDEO, NO_STORE,
@@ -61,13 +61,38 @@ typedef enum { HINT, NO_REPLY, ASLEEP, NETWORK, INVALID, FAILED, LINKED, OFFLINE
                ADDRESS_UPDATED, WAKE_TIMEOUT, BUSY_CONSOLE, REFUSED, INCOMPATIBLE, TIMED_OUT,
                REST_FAILED, REST_SENT, REST_CONFIRMED, REST_TIMEOUT, SUSPENDED, WAIT_DECODER, SIGNED_OUT } Notice;
 
-enum { VIDAA_PSN_CODE_MAX = 1024, VIDAA_MAX_CONSOLES = 64 };
+enum { VIDAA_PSN_CODE_MAX = 1024, VIDAA_MAX_CONSOLES = 64, NAME_CHARS = 24, NAME_BYTES = 2*NAME_CHARS+1 };
 
 typedef struct {
     Pair pair;
     bool ps4;
     char name[32], user[32];
+    char console_alias[NAME_BYTES], user_alias[NAME_BYTES];
 } SavedConsoleInfo;
+static inline const char *display_name(const SavedConsoleInfo *entry, bool console) {
+    if (console) return *entry->console_alias ? entry->console_alias : entry->name;
+    return *entry->user_alias ? entry->user_alias : entry->user;
+}
+
+void vidaa_load_names(SavedConsoleInfo *entries, size_t count);
+bool vidaa_save_name(const Pair *pair, bool console, const char *alias);
+
+enum { NAME_KEYS = 50, NAME_LANG = 50, NAME_CASE, NAME_SPACE, NAME_ERASE, NAME_SAVE };
+static inline const char *name_letter(int index, bool russian, bool upper, char glyph[3]) {
+    const char *lower = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя";
+    const char *caps = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ";
+    const char *latin = upper ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "abcdefghijklmnopqrstuvwxyz";
+    if (russian && index < 33) {
+        memcpy(glyph, (upper ? caps : lower)+2*index, 2);
+        glyph[2] = 0;
+    } else {
+        glyph[0] = russian ? "0123456789-_.!()+ "[index-33] :
+                   index < 26 ? latin[index] : "0123456789-_.,!()+=@#&?/"[index-26];
+        glyph[1] = 0;
+    }
+    return glyph;
+}
+
 
 typedef struct {
     Profile settings;
@@ -77,6 +102,9 @@ typedef struct {
     Notice notice;
     int focus;
     char digits[21];
+    char alias[NAME_BYTES];
+    int name_row;
+    bool name_russian;
     char nickname[17], qr_url[768], code[VIDAA_PSN_CODE_MAX + 1];
     bool uppercase, sony, replace_ip;
     Page account_method;
@@ -86,6 +114,8 @@ typedef struct {
     unsigned preset;
     bool stream_menu, rest_confirm;
     int stream_focus;
+    int second_choice, second_preview;
+    bool second_busy;
     bool display_blocked, low_battery, battery_warned;
     uint32_t battery_started, settings_changed;
     bool settings_pending, previous_rumble_off, previous_touch_off;
@@ -130,7 +160,7 @@ static inline bool vidaa_needs_restart(const Model *m) {
     VideoQuality a = vidaa_effective_quality(m), b = m->draft_quality;
     if (m->pair_ps4) b.codec = STREAM_AVC;
     return m->stream_menu && (a.resolution != b.resolution || a.fps != b.fps ||
-           a.bitrate != b.bitrate || a.codec != b.codec || a.stock_buffer != b.stock_buffer ||
+           a.bitrate != b.bitrate || a.codec != b.codec ||
            m->route != m->draft_route);
 }
 
@@ -172,6 +202,19 @@ static inline int vidaa_choices(const Model *m, Page picker, size_t out[VIDAA_MA
     return n;
 }
 
+/* Index zero is automatic assignment. The other choices are pairings on
+ * this PS5 only, never the main account or a user from another console. */
+static inline int vidaa_second_choices(const Model *m, size_t out[VIDAA_MAX_CONSOLES+1]) {
+    int count = 1;
+    if (m->pair_ps4) return count;
+    for (size_t i = 0; i < m->console_count; ++i) {
+        const Pair *p = &m->consoles[i].pair;
+        if (vidaa_same_console(&m->settings.pair, p) && memcmp(m->settings.pair.account, p->account, 8))
+            out[count++] = i;
+    }
+    return count;
+}
+
 static inline int vidaa_home_actions(const Model *m, HomeAction out[HOME_ACTION_COUNT]) {
     int n = 0;
     if (!m->settings.paired || m->page == ADD_CONSOLE) {
@@ -196,20 +239,21 @@ static inline int vidaa_home_actions(const Model *m, HomeAction out[HOME_ACTION_
         out[n++] = HOME_ADD_PROFILE;
         if (profiles) out[n++] = HOME_SWITCH_PROFILE;
         out[n++] = HOME_ADD_CONSOLE;
+        if (m->active_console < m->console_count) out[n++] = HOME_NAMES;
         out[n++] = HOME_CHANGE_IP;
         out[n++] = HOME_FORGET;
         if (m->has_psn) out[n++] = HOME_SIGN_OUT;
         return n;
     }
     out[n++] = HOME_PLAY;
-    /* Rest only when the console answers awake. Manual refresh is always
-     * available except in standby, where Play itself wakes the console. */
-    if (m->console_state == CONSOLE_READY) out[n++] = HOME_REST;
-    else if (m->console_state != CONSOLE_STANDBY) out[n++] = HOME_CHECK;
     out[n++] = profiles ? HOME_SWITCH_PROFILE : HOME_ADD_PROFILE;
     if (vidaa_choices(m, PICK_CONSOLE, rows) > 1) out[n++] = HOME_SWITCH_CONSOLE;
     out[n++] = HOME_QUALITY;
     out[n++] = HOME_SETTINGS;
+    /* Rest only when the console answers awake. Manual refresh is always
+     * available except in standby, where Play itself wakes the console. */
+    if (m->console_state == CONSOLE_READY) out[n++] = HOME_REST;
+    else if (m->console_state != CONSOLE_STANDBY) out[n++] = HOME_CHECK;
     return n;
 }
 

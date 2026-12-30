@@ -1,63 +1,61 @@
 --- a/src/core/net/protocol/remote_play/stream/cauchy_fec8.cpp
 +++ b/src/core/net/protocol/remote_play/stream/cauchy_fec8.cpp
-@@ -5,11 +5,12 @@
- #include <jerasure.h>
- 
- #include <cstdlib>
-+#include <cstring>
-+#include <limits>
-+#include <memory>
- #include <utility>
+@@ -11,7 +11,7 @@
  
  namespace libchiaking::net::protocol::remote_play {
--
+ 
 -static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ >= 16);
++
  
- void CauchyFec8Decoder::FreeMatrix::operator()(int* matrix) const noexcept {
-   std::free(matrix);
-@@ -72,15 +73,40 @@
-       slots[index].emplace(unit_size);
-     }
-     erasures_.push_back(-1);
-+    if (unit_size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-+      return unexpected(CauchyFec8Error::invalid_size);
-+    // Jerasure requires 16-byte aligned regions. ARM32's ordinary allocator
-+    // only guarantees 8-byte alignment; align a bounded scratch region there.
-+    std::vector<std::byte> scratch;
-+    std::byte* aligned = nullptr;
-+    std::size_t stride = 0;
-+    if constexpr (__STDCPP_DEFAULT_NEW_ALIGNMENT__ < 16) {
-+      stride = (unit_size + 15U) & ~std::size_t{15U};
-+      if (stride > (std::numeric_limits<std::size_t>::max() - 15U) / (k + m))
-+        return unexpected(CauchyFec8Error::invalid_size);
-+      scratch.resize(stride * (k + m) + 15U);
-+      void* start = scratch.data();
-+      auto space = scratch.size();
-+      aligned = static_cast<std::byte*>(std::align(16U, stride * (k + m), start, space));
-+      if (!aligned) return unexpected(CauchyFec8Error::invalid_size);
-+      for (std::size_t index = 0; index < k + m; ++index)
-+        std::memcpy(aligned + index * stride, slots[index]->data(), unit_size);
-+    }
-+    auto region = [&](std::size_t index) {
-+      return reinterpret_cast<char*>(aligned ? aligned + index * stride : slots[index]->data());
-+    };
-     for (std::size_t source = 0; source < k; ++source)
--      data_[source] = reinterpret_cast<char*>(slots[source]->data());
-+      data_[source] = region(source);
-     for (std::size_t row = 0; row < m; ++row)
--      coding_[row] = reinterpret_cast<char*>(slots[k + row]->data());
-+      coding_[row] = region(k + row);
-     if (jerasure_matrix_decode(static_cast<int>(k), static_cast<int>(m),
-                                word_size, matrix_.get(), 0, erasures_.data(),
-                                data_.data(), coding_.data(),
-                                static_cast<int>(unit_size)) < 0)
-       return unexpected(CauchyFec8Error::singular);
-+    if (aligned)
-+      for (std::size_t source = 0; source < k; ++source)
-+        std::memcpy(slots[source]->data(), aligned + source * stride, unit_size);
-   }
+ namespace {
  
-   std::vector<std::vector<std::byte>> sources;
+@@ -58,6 +58,19 @@
+   if (factor == 0) return;
+   for (std::size_t index = 0; index < to.size(); ++index)
+     to[index] ^= multiply(factor, from[index]);
++}
++
++// ARMv7 allocations need not have the same offset modulo 16. GF-Complete
++// requires matched SIMD alignment. Use the existing byte operation otherwise.
++void add_region(char* from, int factor, int bytes, char* to, int add) {
++  if ((reinterpret_cast<std::uintptr_t>(from) | reinterpret_cast<std::uintptr_t>(to)) % 16U == 0) {
++    galois_w08_region_multiply(from, factor, bytes, to, add);
++    return;
++  }
++  const auto size = static_cast<std::size_t>(bytes);
++  add_scaled({reinterpret_cast<std::uint8_t*>(to), size},
++             {reinterpret_cast<const std::uint8_t*>(from), size},
++             static_cast<std::uint8_t>(factor));
+ }
+ 
+ }  // namespace
+@@ -196,7 +209,7 @@
+       auto& remainder = remainders.emplace_back(*slots[k + row]);
+       for (std::size_t source = 0; source < k; ++source) {
+         if (!slots[source]) continue;
+-        galois_w08_region_multiply(
++        add_region(
+             reinterpret_cast<char*>(slots[source]->data()),
+             coefficient(row, source, m), bytes,
+             reinterpret_cast<char*>(remainder.data()), 1);
+@@ -207,7 +220,7 @@
+       for (std::size_t row = 0; row < picked_.size(); ++row) {
+         const std::uint8_t factor = inverse_[index * lost.size() + row];
+         if (factor == 0) continue;
+-        galois_w08_region_multiply(
++        add_region(
+             reinterpret_cast<char*>(remainders[row].data()), factor, bytes,
+             reinterpret_cast<char*>(rebuilt.data()), 1);
+       }
+@@ -220,7 +233,7 @@
+     if (k + m > field_size && spare != rows.end()) {
+       std::vector<std::byte> check(unit_size);
+       for (std::size_t source = 0; source < k; ++source)
+-        galois_w08_region_multiply(
++        add_region(
+             reinterpret_cast<char*>(slots[source]->data()),
+             coefficient(*spare, source, m), bytes,
+             reinterpret_cast<char*>(check.data()), 1);
 --- a/src/core/media/adapters/audio_playout.cpp
 +++ b/src/core/media/adapters/audio_playout.cpp
 @@ -156,9 +156,9 @@

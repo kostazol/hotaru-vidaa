@@ -329,21 +329,117 @@ RouteMode vidaa_load_route(void) {
     return ok ? (RouteMode)v : ROUTE_LAN_ONLY;
 }
 
+static bool write_preference(int d, const char *record, const void *bytes, size_t size) {
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, ".prefs-%ld-%u", (long)getpid(), vidaa_time());
+    int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) { close_preserving_errno(d); return false; }
+    bool ok = write(fd, bytes, size) == (ssize_t)size && !fsync(fd);
+    if (ok) ok = !close(fd); else close_preserving_errno(fd);
+    if (ok) ok = !renameat(d, tmp, d, record);
+    if (!ok) unlinkat(d, tmp, 0); else (void)fsync(d);
+    close_preserving_errno(d);
+    return ok;
+}
+
 bool vidaa_save_route(RouteMode mode) {
     if (mode < ROUTE_LAN_ONLY || mode > ROUTE_INTERNET) return false;
     int d = private_dir(vidaa_data_dir(), true);
     if (d < 0) return false;
-    char tmp[64];
-    snprintf(tmp, sizeof tmp, ".route-%ld-%u", (long)getpid(), vidaa_time());
-    int fd = openat(d, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) { close_preserving_errno(d); return false; }
     uint8_t v = (uint8_t)mode;
-    bool ok = write(fd, &v, 1) == 1 && !fsync(fd);
-    if (ok) ok = !close(fd); else close_preserving_errno(fd);
-    if (ok) ok = !renameat(d, tmp, d, ROUTE_RECORD);
-    if (!ok) unlinkat(d, tmp, 0); else (void)fsync(d);
-    close_preserving_errno(d);
-    return ok;
+    return write_preference(d, ROUTE_RECORD, &v, 1);
+}
+
+/* TV-only labels. Store no addresses, registration material or credentials.
+ * A hardware ID scopes both labels. The account selects a single profile. */
+#define NAMES_RECORD "hotaru.names.v1"
+typedef struct {
+    uint8_t mac[6], account[8], console;
+    char alias[NAME_BYTES];
+} LocalName;
+
+/* Only characters present in the TV font and keyboard, up to 24 glyphs. */
+static bool valid_name(const char *s) {
+    if (!memchr(s, 0, NAME_BYTES)) return false;
+    const unsigned char *p = (const unsigned char *)s;
+    for (unsigned n = 0; *p; ++n) {
+        if (n == NAME_CHARS) return false;
+        if (*p >= 32 && *p <= 126) { ++p; continue; }
+        if (!((*p == 0xd0 && (p[1] == 0x81 || (p[1] >= 0x90 && p[1] <= 0xbf))) ||
+              (*p == 0xd1 && ((p[1] >= 0x80 && p[1] <= 0x8f) || p[1] == 0x91)))) return false;
+        p += 2;
+    }
+    return true;
+}
+
+static int read_names(int d, LocalName names[2*VIDAA_MAX_CONSOLES]) {
+    int fd = openat(d, NAMES_RECORD, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat s;
+    bool ok = !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_uid == geteuid() &&
+        (s.st_mode & 0777) == 0600 && s.st_size >= 0 &&
+        (size_t)s.st_size <= 2*VIDAA_MAX_CONSOLES*sizeof *names && !(s.st_size % sizeof *names) &&
+        read(fd, names, s.st_size) == s.st_size;
+    close(fd);
+    if (!ok) return -1;
+    int count = s.st_size/sizeof *names;
+    for (int i = 0; i < count; ++i)
+        if (names[i].console > 1 || !valid_name(names[i].alias)) return -1;
+    return count;
+}
+
+static bool matches_name(const LocalName *n, const Pair *p, bool console) {
+    return n->console == console && !memcmp(n->mac, p->mac, sizeof n->mac) &&
+           (console || !memcmp(n->account, p->account, sizeof n->account));
+}
+
+void vidaa_load_names(SavedConsoleInfo *entries, size_t count) {
+    int d = private_dir(vidaa_data_dir(), false);
+    if (d < 0) return;
+    LocalName names[2*VIDAA_MAX_CONSOLES];
+    int n = read_names(d, names);
+    close(d);
+    if (n < 0) return;
+    for (size_t i = 0; i < count; ++i) {
+        SavedConsoleInfo *e = &entries[i];
+        e->console_alias[0] = e->user_alias[0] = 0;
+        for (int j = 0; j < n; ++j) {
+            bool console = names[j].console;
+            if (matches_name(&names[j], &e->pair, console))
+                strcpy(console ? e->console_alias : e->user_alias, names[j].alias);
+        }
+    }
+}
+
+bool vidaa_save_name(const Pair *pair, bool console, const char *alias) {
+    if (!pair || !alias || strlen(alias) >= NAME_BYTES) return false;
+    LocalName entry = {.console = console};
+    memcpy(entry.mac, pair->mac, sizeof entry.mac);
+    if (!console) memcpy(entry.account, pair->account, sizeof entry.account);
+    strcpy(entry.alias, alias);
+    if (!valid_name(entry.alias)) return false;
+    int d = private_dir(vidaa_data_dir(), *alias != 0);
+    if (d < 0) return !*alias && errno == ENOENT;
+    LocalName names[2*VIDAA_MAX_CONSOLES];
+    int count = read_names(d, names);
+    if (count < 0) { close(d); return false; }
+    int i = 0;
+    while (i < count && !matches_name(&names[i], pair, console)) ++i;
+    if (!*alias) {
+        if (i == count) { close(d); return true; }
+        names[i] = names[--count];
+    } else {
+        if (i == 2*VIDAA_MAX_CONSOLES) { close(d); return false; }
+        names[i] = entry;
+        if (i == count) ++count;
+    }
+    if (!count) {
+        bool ok = !unlinkat(d, NAMES_RECORD, 0);
+        if (ok) (void)fsync(d);
+        close(d);
+        return ok;
+    }
+    return write_preference(d, NAMES_RECORD, names, count*sizeof *names);
 }
 
 /* A bounded, non-identifying breadcrumb for loss of the LAN connection.

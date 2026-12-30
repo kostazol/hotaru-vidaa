@@ -7,6 +7,11 @@ work=$(realpath "$work")
 sha=$(git rev-parse :chiaki-ng-core)
 build="$work/build-$sha"
 source_dir="$work/src-$sha"
+patchset=$(cd "$root/vidaa/patches/core" && sha256sum *.patch | sha256sum | cut -d' ' -f1)
+[[ -f $source_dir/.vidaa-patches && $(cat "$source_dir/.vidaa-patches") == "$patchset" ]] || {
+    echo 'Rebuild Core with the current VIDAA patches before linking.' >&2
+    exit 1
+}
 export ZIG_GLOBAL_CACHE_DIR="$work/global-cache" ZIG_LOCAL_CACHE_DIR="$work/local-cache"
 mkdir -p out/vidaa
 "$work/bin/zig-c++" -std=c++23 -O2 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections \

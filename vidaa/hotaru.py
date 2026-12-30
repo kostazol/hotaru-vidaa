@@ -20,7 +20,7 @@ DIRECT = {
     "src/media/feeder.h": "hotaru_queue.c, test_hotaru_queue.c",
     "src/media/pacer.c": "remote.c, adaptive stream pacing",
     "src/media/pacer.h": "remote.c, adaptive stream pacing",
-    "chiaki-ng": "deps.sh, remote.c, test_remote.c, test_pad.c, THIRD_PARTY_NOTICES.md",
+    "chiaki-ng-core": "core-build.sh, core_bridge.cpp, test_core_bridge.c, THIRD_PARTY_NOTICES.md",
     "LICENSE": "package.py, THIRD_PARTY_NOTICES.md",
 }
 # Hints for human review, never a filter for applying patches.
@@ -66,7 +66,7 @@ def manifest(root):
     if "libraries" in data and set(data["libraries"]) != {"chiaki-ng", "chiaki-ng-core"}:
         raise ValueError("Check both library review cursors")
     for value in [data["reviewed"], *inputs.values(), *data.get("libraries", {}).values(),
-                  data.get("reviewed_gitlink", inputs["chiaki-ng"])]:
+                  data.get("reviewed_gitlink", inputs["chiaki-ng-core"])]:
         if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{40}", value):
             raise ValueError("Use full Git object IDs in hotaru.json")
     return data
@@ -78,7 +78,7 @@ def check(root, inputs):
     entries = git(root, "ls-files", "--stage", "--", *inputs).decode().splitlines()
     expected = []
     for path, oid in inputs.items():
-        mode = "160000" if path == "chiaki-ng" else "100644"
+        mode = "160000" if path == "chiaki-ng-core" else "100644"
         expected.append(f"{mode} {oid} 0\t{path}")
     if sorted(entries) != sorted(expected):
         diff = sorted(set(expected) - set(entries))
@@ -87,9 +87,9 @@ def check(root, inputs):
         file = root / path
         if file.is_symlink():
             raise ValueError(f"Unexpected symlink: {path}")
-        if path == "chiaki-ng":
+        if path == "chiaki-ng-core":
             if not (file / ".git").exists() or git(file, "rev-parse", "HEAD").decode().strip() != oid:
-                raise ValueError("Initialize chiaki-ng at the pinned gitlink (see vidaa/README.md)")
+                raise ValueError("Initialize chiaki-ng-core at the pinned gitlink (see vidaa/README.md)")
         elif file.read_bytes().replace(b"\r\n", b"\n") != git(root, "cat-file", "blob", oid):
             raise ValueError(f"Local change in {path}. Keep VIDAA changes in the adapter")
 
@@ -201,7 +201,7 @@ def review_update(root, data, scenarios, previous, libraries):
 
 
 def library_report(data, scenarios, libraries):
-    lines = [f"Hotaru gitlink {data['reviewed_gitlink']}, VIDAA gitlink {data['inputs']['chiaki-ng']}"]
+    lines = [f"Hotaru gitlink {data['reviewed_gitlink']}, VIDAA Core {data['inputs']['chiaki-ng-core']}"]
     for name, base in data["libraries"].items():
         folder = libraries.get(name)
         if not folder or not (folder / ".git").exists():
@@ -249,6 +249,9 @@ def report(root, data, target, since=None, scenarios=()):
     tree = git(root, "ls-tree", tip, "--", *DIRECT).decode().splitlines()
     objects = {row.split("\t")[1]: row.split()[2] for row in tree}
     for path, current in data["inputs"].items():
+        # Core is independently pinned. Only compare it if upstream also has a Core pin.
+        if path == "chiaki-ng-core" and path not in objects:
+            continue
         proposed = objects.get(path, "MISSING")
         if proposed != current:
             lines.append(f"PIN {path}  {current} -> {proposed}")
@@ -283,7 +286,7 @@ def main():
     review = commands.add_parser("report", help="compare two local Hotaru commits without applying changes")
     for command in (verify, review):
         command.add_argument("--chiaki", type=Path, default=ROOT / "chiaki-ng")
-        command.add_argument("--core", type=Path, default=os.getenv("HOTARU_CORE"),
+        command.add_argument("--core", type=Path, default=os.getenv("HOTARU_CORE", ROOT / "chiaki-ng-core"),
                              help="independent chiaki-ng-core checkout")
     commands.add_parser("fingerprints", help="print hashes to record alongside actual device evidence")
     review.add_argument("target", nargs="?", default="upstream/main")

@@ -29,6 +29,7 @@ typedef struct {
     void (*seat_triggers)(unsigned seat, const TriggerEffects *, void *);
     void (*seat_lightbar)(unsigned seat, uint8_t, uint8_t, uint8_t, void *);
     void (*seat_player_leds)(unsigned seat, uint8_t, void *);
+    bool measure_lan;
 } CoreCallbacks;
 
 typedef struct {
@@ -45,9 +46,7 @@ typedef struct {
     uint32_t vm_throughput_bps, vm_send_interval_us, vm_recv_interval_us, vm_transfer_time_us;
     bool socket_present;
     uint32_t socket_buffer, late_reads, longest_read_gap_us;
-    uint32_t audio_lane_mask, speaker_lane_units;
-    bool audio_lanes_present; /* A complete report was seen, including audio_lanes=none. */
-    uint32_t main_lane_units, speaker_tag_units, speaker_callback_units;
+    RxMetrics rx;
 } CoreStats;
 
 typedef struct {

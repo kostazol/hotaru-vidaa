@@ -42,6 +42,13 @@ libs=(libcurl.a libjson-c.a libopus.a libssl.a libcrypto.a libavcodec.a libavuti
     -Wl,-rpath,'$ORIGIN' -L"$out" -lhotaru-core -o "$out/hotaru" \
     "${libs[@]/#/$deps/lib/}" -lpthread -ldl -lrt -lm
 "${CROSS_COMPILE}strip" "$out/libhotaru-core.so"
+# Inspect symbols before stripping. The executable must import Core and must
+# not silently acquire a static legacy session implementation.
+"$READELF" -d "$out/hotaru" | grep -F 'Shared library: [libhotaru-core.so]'
+if "$READELF" -Ws "$out/hotaru" "$out/libhotaru-core.so" | grep -E ' chiaki_(session|regist|takion|stream_connection)_'; then
+    echo 'Unexpected legacy Remote Play implementation' >&2
+    exit 1
+fi
 "${CROSS_COMPILE}strip" "$out/hotaru"
 "$READELF" -h "$out/hotaru" | grep 'hard-float ABI'
 "$READELF" -l "$out/hotaru" | grep '/lib/ld-linux-armhf.so.3'

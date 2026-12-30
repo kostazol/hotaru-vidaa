@@ -20,12 +20,13 @@ for unit in panel panel_edid media annexb display pad phone storage pacer; do
     cc -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit"
 done
 cc -std=c11 "${common[@]}" -pthread vidaa/test_dualsense.c -ldl -o "$tests/dualsense"
+c++ -std=c++17 "${common[@]}" -pthread vidaa/test_rx.cpp -o "$tests/rx"
 c++ -std=c++14 "${common[@]}" -isystem "$work/boost/usr/include" vidaa/test_lifecycle.cpp -ldl -o "$tests/lifecycle"
 for unit in lookup psn lanlog; do
     cc -std=c11 "${common[@]}" -I"$out" -isystem "$deps/include" "vidaa/test_$unit.c" -o "$tests/$unit" \
         -l:libcurl.so.4 -l:libjson-c.so.5 -lcrypto
 done
-for unit in queue model storage display panel panel_edid media annexb pacer pad dualsense lifecycle lookup phone psn lanlog; do "$tests/$unit"; done
+for unit in rx queue model storage display panel panel_edid media annexb pacer pad dualsense lifecycle lookup phone psn lanlog; do "$tests/$unit"; done
 "$tests/draw" dump
 python3 -B - <<'PY'
 from pathlib import Path
@@ -49,6 +50,7 @@ compile_queue_test "$CC" -arm
 "$CC" -std=c11 "${common[@]}" -I"$out" vidaa/test_model.c vidaa/model.c vidaa/diagnostics.c vidaa/settings.c -o "$tests/model-arm"
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" vidaa/test_software.c vidaa/software.c \
     -o "$tests/software-arm" "${libs[@]//@STAGING@/$deps}"
+"$CXX" -std=c++17 "${common[@]}" -pthread vidaa/test_rx.cpp -o "$tests/rx-arm"
 "$CXX" -std=c++14 "${common[@]}" -isystem "$work/boost/usr/include" vidaa/test_lifecycle.cpp -ldl -o "$tests/lifecycle-arm"
 for unit in panel panel_edid media annexb display pad phone storage pacer; do
     "$CC" -std=c11 "${common[@]}" -isystem "$deps/include" "vidaa/test_$unit.c" -ldl -o "$tests/$unit-arm"
@@ -64,7 +66,7 @@ lib="$SYSROOT/usr/arm-linux-gnueabihf/lib"
 for unit in model storage core; do
     "${QEMU_ARM:-qemu-arm}" -L / "$lib/ld-linux-armhf.so.3" --library-path "$lib" "$tests/$unit-arm"
 done
-for unit in queue display panel panel_edid media annexb pacer software pad dualsense lifecycle session lookup phone psn lanlog; do "${qemu[@]}" "$tests/$unit-arm"; done
+for unit in rx queue display panel panel_edid media annexb pacer software pad dualsense lifecycle session lookup phone psn lanlog; do "${qemu[@]}" "$tests/$unit-arm"; done
 "${qemu[@]}" "$out/hotaru" --version
 rc=0
 "${qemu[@]}" "$out/hotaru" || rc=$?
