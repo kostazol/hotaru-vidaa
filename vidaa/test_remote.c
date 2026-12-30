@@ -137,6 +137,8 @@ static unsigned home_requests;
 bool core_go_home(void) { ++home_requests; return true; }
 bool core_connecting(void) { return stats.connecting; }
 CoreStats core_stats(void) { return stats; }
+static unsigned disabled_metrics;
+void core_disable_lan_metrics(void) { ++disabled_metrics; }
 void core_stop(void) {
     joining = true;
     while (block_join) usleep(1000);
@@ -479,7 +481,26 @@ static void check_cancel_and_media(Pair *p) {
     assert(remote_rest() && rests==1);
     stop_and_drain();
 }
+static void check_lan_metrics(Pair *p) {
+    unsigned before = disabled_metrics;
+    test_logging = LOG_CONNECTING;
+    assert(remote_connect(p, (VideoQuality){.smoothing=QUALITY_AUTO}) == WAIT && net.measure_lan);
+    connected(p);
+    test_logging = LOG_ACTIVE;
+    assert(remote_poll(p)==WAIT && disabled_metrics==before);
+    test_logging = LOG_CONNECTING;
+    assert(remote_poll(p)==WAIT && disabled_metrics==before);
+    test_logging = LOG_ACTIVE;
+    assert(remote_poll(p)==WAIT && disabled_metrics==before);
+    test_logging = LOG_FAILED;
+    assert(remote_poll(p)==WAIT && disabled_metrics==before+1);
+    assert(remote_poll(p)==WAIT && disabled_metrics==before+1);
+    stop_and_drain();
+    test_logging = LOG_OFF;
+}
+
 static void check_audio_reserve(Pair *p) {
+    unsigned before = disabled_metrics;
     test_logging = LOG_ACTIVE;
     assert(remote_connect(p, (VideoQuality){.smoothing=QUALITY_AUTO}) == WAIT && net.measure_lan);
     assert(trace_enabled && net.trace == lanlog_video);
@@ -488,6 +509,7 @@ static void check_audio_reserve(Pair *p) {
     stats.rx_received = 4321;
     test_logging = LOG_OFF;
     connected(p);
+    assert(disabled_metrics==before+1);
     assert(g_video.recovery.dependency_rejections==35 && g_video.core.rx_received==4321);
     /* No queued media in this fixture. Exercise the PCM path directly. */
     CoreAudioFormat header = {.channels=2, .rate=48000, .frames=480, .raw_pcm=true};
@@ -770,9 +792,14 @@ int main(void) {
     assert(presented_calls > 0);
     expect_cpu=false; allow_media=true;
     fail_start=true;
+    unsigned disabled_before = disabled_metrics;
+    test_logging = LOG_CONNECTING;
     assert(remote_connect(&p,(VideoQuality){0})==IO_ERROR && !opened && !g_queue);
+    assert(net.measure_lan && disabled_metrics==disabled_before+1 && !trace_enabled);
+    test_logging = LOG_OFF;
     fail_start=false;
     check_cancel_and_media(&p);
+    check_lan_metrics(&p);
     check_audio_reserve(&p);
     check_extra_seats(&p);
     check_output_recovery(&p);
@@ -794,16 +821,20 @@ int main(void) {
     /* WAN route delegates to core_start_wan without opening a LAN probe. */
     assert(remote_wan_ready(&p));
     remote_set_route(ROUTE_AUTO);
-    assert(remote_connect(&p, (VideoQuality){0}) == WAIT && opened);
+    test_logging = LOG_ACTIVE;
+    assert(remote_connect(&p, (VideoQuality){0}) == WAIT && opened && net.measure_lan);
     fail_start = true;
     net.event(RP_TIMEOUT, 0, net_token);
     assert(remote_poll(&p) == IO_ERROR && remote_closing());
+    assert(!net.measure_lan && !trace_enabled && !g_measuring_lan);
     stop_and_drain();
     assert(!opened && !g_queue && !g_active);
     fail_start = false;
     remote_set_route(ROUTE_INTERNET);
     unsigned wan_before = wan_starts;
     assert(remote_connect(&p,(VideoQuality){0})==WAIT && wan_starts == wan_before + 1);
+    assert(!net.measure_lan && !trace_enabled && !g_measuring_lan);
+    test_logging = LOG_OFF;
     remote_set_route(ROUTE_LAN_ONLY);
     remote_set_rumble(false);
     assert(!g_rumble_enabled);

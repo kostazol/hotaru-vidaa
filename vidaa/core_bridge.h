@@ -112,6 +112,7 @@ void core_video_rejected(uint16_t frame, int cause);
 bool core_rest(void);
 bool core_connecting(void);
 CoreStats core_stats(void);
+void core_disable_lan_metrics(void);
 void core_stop(void);
 #ifdef __cplusplus
 }

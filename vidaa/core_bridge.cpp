@@ -753,7 +753,6 @@ CORE_EXPORT Result core_start(const Pair *pair, unsigned height, unsigned fps, u
     if (active || !pair || !cb || codec > 2) return IO_ERROR;
     try {
         auto attempt = std::make_unique<Attempt>(*cb, token);
-        rx_monitor.reset(cb->measure_lan ? pair->ip : nullptr, cb->trace);
         if (!attempt->context.open(MediaHealthPlatform::Route::local)) return IO_ERROR;
         auto player = attempt->context.player(*pair);
         auto console = attempt->context.restore(*pair);
@@ -765,6 +764,7 @@ CORE_EXPORT Result core_start(const Pair *pair, unsigned height, unsigned fps, u
         preferences.sound = SoundRequest::create(2)->with_audio_profiles(false);
         preferences.output = *OutputRequest::create(1920, false);
         preferences.reconnect_after_drop = true;
+        rx_monitor.reset(cb->measure_lan ? pair->ip : nullptr, cb->trace);
         auto started = attempt->context.core->play().start_on_console(player, console, preferences, *attempt, *attempt);
         if (!started) return started.error().kind() == StartRefusal::Kind::busy ? RP_IN_USE : REQUEST_FAILED;
         attempt->session = *started;
@@ -1018,6 +1018,8 @@ CORE_EXPORT CoreStats core_stats(void) {
     } catch (...) {}
     return result;
 }
+CORE_EXPORT void core_disable_lan_metrics(void) { rx_monitor.disable(); }
+
 CORE_EXPORT void core_stop(void) {
     if (!active) return;
     active->cancel.request_stop();

@@ -30,7 +30,7 @@ cat > "$work/core-exports.map" <<'EOF'
           core_rest_start; core_input_seat; core_go_home;
           core_seat_add; core_seat_remove; core_seat_pin; core_seat_count;
           core_pin; core_request_idr; core_video_presented; core_video_rejected; core_rest;
-          core_connecting; core_stats; core_stop;
+          core_connecting; core_stats; core_disable_lan_metrics; core_stop;
   local: *;
 };
 EOF

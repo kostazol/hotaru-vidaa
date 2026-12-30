@@ -275,6 +275,10 @@ class RxMonitor {
                from.sin_addr.s_addr == peer_;
     }
 public:
+    // Callbacks already in flight may finish. Leave peer, trace and socket
+    // state intact until the workers have joined and reset() is safe.
+    void disable() noexcept { enabled_ = false; }
+
     void reset(const char *ip, VideoTrace trace = nullptr) {
         enabled_ = false;
         std::lock_guard<std::mutex> guard(lock_);
@@ -291,7 +295,7 @@ public:
     bool attach(int fd, const sockaddr_storage *src) {
         if (!enabled_) return false;
         std::lock_guard<std::mutex> guard(lock_);
-        if (attached_ || !accepts(src)) return false;
+        if (!enabled_ || attached_ || !accepts(src)) return false;
         unsigned flags = RX_ENABLED | RX_ATTACHED;
         int one = 1;
         if (setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &one, sizeof one) == 0) flags |= RX_NANO;
@@ -345,6 +349,7 @@ public:
     }
 
     RxMetrics take() {
+        if (!enabled_) return {};
         std::lock_guard<std::mutex> guard(lock_);
         return data_.take();
     }

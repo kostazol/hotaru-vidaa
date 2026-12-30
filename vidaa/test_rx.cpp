@@ -205,6 +205,10 @@ static void loopback() {
     }
     assert(idle.pair_gap_us >= 100000 && queued.after_us >= 100000);
     assert(queued.read_us >= queued.pair_gap_us + 80000);
+    m.disable();
+    send(); read();
+    auto stopped = m.take();
+    assert(!stopped.flags && !stopped.packets);
     close(rx);
     close(tx);
 }
@@ -227,6 +231,15 @@ int main() {
     m.recovery(TRACE_DEPENDENCY, 65535, 1);
     m.frame(65535, true);
     assert(events[TRACE_ASSEMBLED]==1 && events[TRACE_DELIVERED]==1 && events[TRACE_DEPENDENCY]==1);
+    m.disable();
+    m.disable();
+    m.frame(65535, false);
+    m.recovery(TRACE_DEPENDENCY, 65535, 1);
+    m.frame(65535, true);
+    assert(events[TRACE_ASSEMBLED]==1 && events[TRACE_DELIVERED]==1 && events[TRACE_DEPENDENCY]==1);
+    m.reset("127.0.0.1", collect);
+    m.frame(65535, true);
+    assert(events[TRACE_DELIVERED]==2 && m.take().flags == RX_ENABLED);
     intervals();
     sender_clock();
     timestamps();

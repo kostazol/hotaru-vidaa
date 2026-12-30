@@ -7,12 +7,12 @@
       "tests": ["test_hotaru_queue.c"], "tv": "pending"
     },
     {
-      "id": "pacing", "status": "adapted", "behavior": "Live buffer increases, automatic reserve with faster decay after two minutes of stable arrivals, 30/60 and fractional rate drift, burst pacing and recovery after missed deadlines",
+      "id": "pacing", "status": "adapted", "behavior": "Single VIDAA scheduler for live buffer increases, automatic reserve with faster decay after two minutes of stable arrivals, 30/60 and fractional rate drift, burst pacing and recovery after missed deadlines",
       "source": ["src/media/pacer.c","src/media/pacer.h"], "adapters": ["remote.c","vidaa_pacer.h","quality.h"],
       "tests": ["test_pacer.c","test_remote.c","test_model.c","test_storage.c"], "tv": "pending"
     },
     {
-      "id": "socket", "status": "adapted", "behavior": "Core-managed UDP buffer, opt-in matched sender and ingress intervals, receive backlog and socket drop diagnostics",
+      "id": "socket", "status": "adapted", "behavior": "Core-managed UDP buffer, opt-in matched sender and ingress intervals, receive backlog and socket drops, keep measurements through retries and stop on permanent log shutdown",
       "source": ["src/chiaki/session_real.c"], "adapters": ["core_bridge.cpp","remote.c","rx_metrics.h","rx_timing.hpp","patches/core/02-udp-timing.patch","patches/core/04-sender-clock.patch"],
       "tests": ["test_rx.cpp","test_core_bridge.c","test_remote.c"], "tv": "pending"
     },
@@ -32,7 +32,7 @@
       "tests": ["test_media.c"], "tv": "pending"
     },
     {
-      "id": "hdr", "status": "adapted", "behavior": "Check internal panel HDR10 metadata at startup separately from stream SPS and preserve manual PS5 HDR selection",
+      "id": "hdr", "status": "adapted", "behavior": "Check internal panel EDID for HDR10 metadata at startup separately from stream SPS and preserve manual PS5 HDR selection",
       "source": ["src/media/ndl.c","src/chiaki/session_real.c"], "adapters": ["annexb.h","media.c","model.c","hotaru.h","main.c","panel.c","panel.h","panel_edid.h"],
       "tests": ["test_annexb.c","test_media.c","test_model.c","test_panel.c","test_panel_edid.c","test_lanlog.c"], "tv": "pending"
     },
@@ -168,7 +168,7 @@
       "tests": ["test_draw.c","test_phone.c"], "tv": "pending"
     },
     {
-      "id": "storage", "status": "adapted", "behavior": "Read HT01-06, persist explicit choices and stats corner in HT07, share TV player aliases by account across consoles, retain console aliases by hardware ID, read legacy names, keep the selected pair together, prefer a sibling after removal and preserve profiles on invalid addresses or failed writes",
+      "id": "storage", "status": "adapted", "behavior": "Read HT01-06, preserve the legacy UDP byte independently of quality, persist explicit choices and stats corner in HT07, share TV player aliases by account across consoles, retain console aliases by hardware ID, read legacy names, keep the selected pair together, prefer a sibling after removal and preserve profiles on invalid addresses or failed writes",
       "source": ["src/config/config.c","src/app.c"], "adapters": ["directory.h","settings.c","model.c","main.c","remote.c","remote.h","core_bridge.cpp","core_stores.hpp"],
       "tests": ["test_storage.c","test_model.c","test_core_bridge.c","test_remote.c"], "tv": "pending"
     },
@@ -178,12 +178,12 @@
       "tests": ["test_lifecycle.cpp","test_model.c","test_display.c","test_lanlog.c","test_remote.c","test_pad.c"], "tv": "pending"
     },
     {
-      "id": "telemetry", "status": "adapted", "behavior": "Keep the 12-row QR, export T11 sender intervals, recovery counters and a bounded one-second context on each side of a local output stall",
+      "id": "telemetry", "status": "adapted", "behavior": "Keep the 12-row QR and T11 socket field order, export sender intervals, recovery counters and a bounded one-second context on each side of a local output stall",
       "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["draw.c","diagnostics.c","lanlog.c","lanlog.h","remote.c","remote.h","media.c","core_bridge.cpp","core_bridge.h","core_network_health.hpp","main.c","pad.c","panel.c","panel.h","rx_timing.hpp","recovery.h","freeze.h"],
       "tests": ["test_draw.c","test_lanlog.c","test_metrics.inc","test_remote.c","test_core_network.cpp","test_rx.cpp","test_media.c","test_pad.c","test_panel.c"], "tv": "pending"
     },
     {
-      "id": "dualsense-output", "status": "adapted", "behavior": "Optional matched DualSense USB or Bluetooth trigger, waveform, intensity, lightbar and player LED output",
+      "id": "dualsense-output", "status": "adapted", "behavior": "Uniform per-seat DualSense output including the primary pad, optional matched USB or Bluetooth trigger, waveform, intensity, lightbar and player LED output",
       "source": ["chiaki-ng","src/input/gamepad.c","src/chiaki/session_real.c"], "adapters": ["dualsense.c","dualsense.h","pad.c","remote.c","main.c","core_bridge.cpp"],
       "tests": ["test_dualsense.c","test_remote.c","test_pad.c"], "tv": "pending"
     },

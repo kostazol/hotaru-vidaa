@@ -24,6 +24,7 @@ static OpusDecoder *g_decoder;
 static bool g_raw_pcm;
 static VidaaMediaQueue *g_queue;
 static bool g_registering, g_active, g_live, g_wait_pin, g_stereo, g_releasing, g_headless_rest;
+static bool g_measuring_lan;
 /* The UI owns all transitions. During shutdown it only reads this snapshot,
  * never any of the resources being joined or released by the worker. */
 static struct {
@@ -879,11 +880,13 @@ static Result connect_impl(const Pair *p, VideoQuality quality, bool force_wan) 
         ? core_start_wan(p, height, fps, mbps, quality.codec, &callbacks, token)
         : core_start(p, height, fps, mbps, quality.codec, &stream, token);
     if (started != WAIT) {
+        if (stream.measure_lan) core_disable_lan_metrics();
         lanlog_capture_end(vidaa_time());
         strcpy(g_video.failure, "Session start");
         release_media();
         return started;
     }
+    g_measuring_lan = stream.measure_lan;
     g_active = true;
     return WAIT;
 }
@@ -912,6 +915,14 @@ Result remote_rest_console(const Pair *p) {
 }
 
 Result remote_poll(Pair *target) {
+    if (g_measuring_lan) {
+        /* LOG_CONNECTING also covers retries of a running capture. */
+        LanlogState logging = lanlog_state();
+        if (logging == LOG_OFF || logging == LOG_FAILED) {
+            core_disable_lan_metrics();
+            g_measuring_lan = false;
+        }
+    }
     Result r = next_result();
     uint32_t now = vidaa_time();
     if (r == PAIRED) *target = g_new;
@@ -929,6 +940,7 @@ Result remote_poll(Pair *target) {
     } else if (g_route == ROUTE_AUTO && !g_wan_tried && !g_live && !g_headless_rest &&
                (r == RP_TIMEOUT || r == REQUEST_FAILED) && remote_wan_ready(&g_connect_pair)) {
         lanlog_capture(false);
+        g_measuring_lan = false;
         core_stop();
         g_wan_tried = true;
         g_connect_at = now;
@@ -1308,7 +1320,7 @@ void remote_stop(void) {
     g_close.headless = g_headless_rest;
     g_close.started = false;
     atomic_store(&g_close.done, false);
-    g_active = g_live = g_registering = g_headless_rest = false;
+    g_active = g_live = g_registering = g_headless_rest = g_measuring_lan = false;
     g_releasing = true;
     remote_cleanup();
 }
