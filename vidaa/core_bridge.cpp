@@ -3,6 +3,7 @@
 #include "delivered_frames.hpp"
 #include "rx_timing.hpp"
 #include "core_stores.hpp"
+#include "core_identity.hpp"
 #include <libchiaking/chiaki_ng.hpp>
 #include <libchiaking/platform/default.hpp>
 #include <libchiaking/platform/storage/default.hpp>
@@ -553,24 +554,6 @@ struct QrJob {
 };
 std::unique_ptr<QrJob> qr_job;
 
-std::string random_uuid(platform::SecureRandomProvider& rng) {
-    std::array<std::byte, 16> raw{};
-    if (!rng.fill_bytes(raw)) return "00000000-0000-4000-8000-000000000001";
-    raw[6] = (raw[6] & std::byte{0x0f}) | std::byte{0x40};
-    raw[8] = (raw[8] & std::byte{0x3f}) | std::byte{0x80};
-    char out[40];
-    std::snprintf(out, sizeof out,
-                  "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                  std::to_integer<unsigned>(raw[0]), std::to_integer<unsigned>(raw[1]),
-                  std::to_integer<unsigned>(raw[2]), std::to_integer<unsigned>(raw[3]),
-                  std::to_integer<unsigned>(raw[4]), std::to_integer<unsigned>(raw[5]),
-                  std::to_integer<unsigned>(raw[6]), std::to_integer<unsigned>(raw[7]),
-                  std::to_integer<unsigned>(raw[8]), std::to_integer<unsigned>(raw[9]),
-                  std::to_integer<unsigned>(raw[10]), std::to_integer<unsigned>(raw[11]),
-                  std::to_integer<unsigned>(raw[12]), std::to_integer<unsigned>(raw[13]),
-                  std::to_integer<unsigned>(raw[14]), std::to_integer<unsigned>(raw[15]));
-    return out;
-}
 }
 
 CORE_EXPORT bool core_psn_qr_start(void) {
@@ -585,16 +568,15 @@ CORE_EXPORT bool core_psn_qr_start(void) {
                 static_cast<void>(j->context.core->users().welcome_back());
                 static_cast<void>(j->context.core->consoles().remember_saved());
                 platform::SystemSecureRandom rng;
-                auto dev = users::DeviceId::generate(rng);
-                if (!dev) {
+                auto identity = hotaru::QrIdentity::generate(rng);
+                if (!identity) {
                     std::lock_guard<std::mutex> g(j->lock);
                     j->status.step = CORE_QR_FAILED;
                     return;
                 }
-                auto uuid = random_uuid(rng);
                 auto opts = users::QrSignInOptions{}.device_name("VIDAA TV");
                 auto res = j->context.core->users().sign_in_with_qr(
-                    *dev, uuid, j->cancel.token(),
+                    identity->device, identity->uuid, j->cancel.token(),
                     [j](const users::QrSignInState& st) {
                         std::lock_guard<std::mutex> g(j->lock);
                         switch (st.step()) {
@@ -699,14 +681,21 @@ CORE_EXPORT bool core_pair_start(const Pair *pair, uint32_t pin, const CoreCallb
     if (active || !pair || !cb) return false;
     try {
         auto attempt = std::make_unique<Attempt>(*cb, token, true);
+        std::optional<HardwareId> expected;
+        if (std::any_of(std::begin(pair->mac), std::end(pair->mac), [](uint8_t b) { return b != 0; })) {
+            expected = HardwareId::from_bytes(std::as_bytes(std::span(pair->mac)));
+            if (!expected) return false;
+            attempt->context.consoles = std::make_unique<libchiaking::testing::InMemoryConsoleStore>(
+                attempt->context.platform.threading());
+        }
         if (!attempt->context.open()) return false;
         auto *a = attempt.get();
         Pair target = *pair;
-        a->pairing = std::thread([a, target, pin]() mutable {
+        a->pairing = std::thread([a, target, pin, expected, gen = current_generation()]() mutable {
             bool ok = false;
+            Result failure = DENIED;
             try {
                 auto player = a->context.player(target);
-                auto gen = current_generation();
                 auto host = Host::create(target.ip, gen);
                 auto code = PairingPin::create(pin);
                 if (player && host && code) {
@@ -718,6 +707,17 @@ CORE_EXPORT bool core_pair_start(const Pair *pair, uint32_t pin, const CoreCallb
                         if (loaded) {
                             for (const auto& sp : loaded->pairings) {
                                 if (sp.account == acc && sp.console == id) {
+                                    if (a->cancel.token().stop_requested()) break;
+                                    if (expected) {
+                                        failure = PAIR_NOT_SAVED;
+                                        hotaru::stores::FileConsoleStore durable(a->context.data_dir);
+                                        const auto added = hotaru::add_profile(
+                                            a->context.data_dir.empty() ? nullptr : &durable, *expected, gen, sp);
+                                        if (added != hotaru::AddProfile::accepted) {
+                                            if (added == hotaru::AddProfile::wrong_console) failure = PAIR_WRONG_HOST;
+                                            break;
+                                        }
+                                    }
                                     std::memcpy(target.mac, id.bytes().data(), sizeof target.mac);
                                     std::memcpy(target.registration, sp.keys.registration_key().data(), sizeof target.registration);
                                     std::memcpy(target.key, sp.keys.remote_play_key().data(), sizeof target.key);
@@ -729,8 +729,9 @@ CORE_EXPORT bool core_pair_start(const Pair *pair, uint32_t pin, const CoreCallb
                     }
                 }
             } catch (...) { ok = false; }
-            if (a->cb.paired) a->cb.paired(ok ? &target : nullptr, a->token);
-            std::memset(&target, 0, sizeof target);
+            if (!ok && failure != DENIED && a->cb.event) a->cb.event(failure, 0, a->token);
+            else if (a->cb.paired) a->cb.paired(ok ? &target : nullptr, a->token);
+            hotaru::stores::wipe(&target, sizeof target);
         });
         active = std::move(attempt);
         return true;

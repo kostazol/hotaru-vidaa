@@ -470,6 +470,8 @@ Result remote_connect_wan(const Pair *p, VideoQuality q) {
 bool remote_wan_ready(const Pair *p) { (void)p; return wan_ready; }
 bool remote_link(const Pair *p, uint32_t pin) {
     assert(!closing && !active && !strcmp(p->ip, HOST) && !memcmp(p->account, link_result->account, 8) && pin == 1234567);
+    if (link_result != &paired)
+        assert(!memcmp(p->mac, link_result->mac, sizeof p->mac));
     active = allow_link;
     return active;
 }
@@ -2146,6 +2148,19 @@ static void selector_test(void) {
     link_result = &saved_profiles[1].pair;
     allow_link = true;
     type(&m, "01234567");
+    /* A different console can answer the PIN after successful discovery.
+     * Both error paths leave the original profile active and reusable. */
+    const Result errors[] = {PAIR_WRONG_HOST, PAIR_NOT_SAVED};
+    for (unsigned i = 0; i < 2; ++i) {
+        Model failed = m;
+        choose(&failed, 12);
+        assert(active && failed.page == LINKING);
+        next_result = errors[i];
+        vidaa_tick(&failed);
+        assert(!active && failed.page == HOME && !failed.adding_profile);
+        assert(failed.notice == (i ? CANNOT_SAVE : WRONG_HOST));
+        assert(saved_count == 1 && !memcmp(&failed.settings.pair, &paired, sizeof paired));
+    }
     choose(&m, 12);
     assert(m.page == LINKING && active);
     saved_count = 2;

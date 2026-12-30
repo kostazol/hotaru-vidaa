@@ -759,6 +759,16 @@ static void submit(Model *m) {
         if (remote_closing()) m->notice = WAIT_DECODER;
         else {
             remote_set_ps4(m->target_ps4);
+            /* The PIN can be accepted by another console after a DHCP change.
+             * Pass the selected identity to Core before it can persist the keys. */
+            if (m->adding_profile) {
+                const Pair *expected = directory_device(m);
+                if (!memcmp(expected->mac, (uint8_t[6]){0}, sizeof expected->mac)) {
+                    page(m, HOME, WRONG_HOST);
+                    return;
+                }
+                memcpy(m->target.mac, expected->mac, sizeof m->target.mac);
+            } else memset(m->target.mac, 0, sizeof m->target.mac);
             if (remote_link(&m->target, (uint32_t)strtoul(s, NULL, 10))) page(m, LINKING, HINT);
             else page(m, PIN, FAILED);
         }
@@ -1898,7 +1908,9 @@ void vidaa_tick(Model *m) {
             page(m, LOGIN, r == BAD_LOGIN_PIN ? TRY_PIN : HINT);
         } else if (m->page == LINKING) {
             remote_stop();
-            page(m, PIN, FAILED);
+            if (r == PAIR_WRONG_HOST) page(m, HOME, WRONG_HOST);
+            else if (r == PAIR_NOT_SAVED) page(m, HOME, CANNOT_SAVE);
+            else page(m, PIN, FAILED);
         } else connect_failed(m, r, false);
     }
 }

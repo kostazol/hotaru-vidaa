@@ -202,6 +202,7 @@ bool remote_link(const Pair *p, uint32_t pin) {
     remote_cleanup();
     if (g_registering || g_active || g_releasing || !vidaa_private(p->ip) || pin > 99999999) return false;
     void *token = begin_attempt();
+    atomic_store(&g_stopping, false);
     g_registering = core_pair_start(p, pin, &callbacks, token);
     return g_registering;
 }

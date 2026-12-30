@@ -52,8 +52,13 @@ void core_seat_pin(unsigned seat, const char *pin) {
 bool core_psn_qr_start(void) { return false; }
 CoreQrStep core_psn_qr_poll(CoreQrStatus *out) { if (out) memset(out, 0, sizeof *out); return CORE_QR_IDLE; }
 void core_psn_qr_cancel(void) {}
+static Result pairing_error;
 bool core_pair_start(const Pair *p, uint32_t pin, const CoreCallbacks *cb, void *token) {
     assert(pin == 12345 && p->account[0] == 2 && p->account[1] == 1);
+    if (pairing_error) {
+        cb->event(pairing_error, 0, token);
+        return true;
+    }
     Pair result = *p;
     memcpy(result.registration, "1234", 5);
     result.key[0] = 5;
@@ -777,6 +782,16 @@ int main(void) {
     assert(remote_link(&p,12345) && remote_poll(&p)==PAIRED);
     assert(p.key[0]==5 && p.registration[0]=='1' && p.mac[5]==6);
     stop_and_drain();
+    /* A new pairing must receive its own terminal events after a prior stop. */
+    const Result errors[] = {PAIR_WRONG_HOST, PAIR_NOT_SAVED};
+    for (unsigned i = 0; i < 2; ++i) {
+        pairing_error = errors[i];
+        Pair initial = p;
+        assert(remote_link(&p, 12345) && remote_poll(&p) == pairing_error);
+        assert(!memcmp(&initial, &p, sizeof p));
+        stop_and_drain();
+    }
+    pairing_error = WAIT;
     assert(remote_wake(&p));
     assert(remote_connect(&p,(VideoQuality){0})==VIDEO_FAIL);
     allow_cpu=expect_cpu=true;
