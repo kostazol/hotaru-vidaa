@@ -1,5 +1,5 @@
 {
-  "reviewed": "9f80f93820af958cc08d7721824fba0bfa38490f",
+  "reviewed": "9968d428e85d570332df8e4c8a8f086032ea9921",
   "reviewed_gitlink": "43728af2e639fecb8a7af1cd68c29820a40de973",
   "libraries": {
     "chiaki-ng": "def191b43e20712294dea77eab97b6696a145924",
@@ -8,7 +8,8 @@
   "inputs": {
     "src/input/haptic.c": "5ab101fe7d6740b5cb2499d8bf29cfdf28176a25",
     "src/input/haptic.h": "6fbeb1f919543040045f0ecf119cef50662eb58e",
-    "src/chiaki/session_real.c": "03889a5894f889bf29ad37d2a20b01a65c7f049f",
+    "src/input/dstrigger.c": "797af3610329e10485283d9101b60a56154a140c",
+    "src/input/dstrigger.h": "047817d94c0d7afd1b56ab2cf04fab1d619bf2d9",
     "src/vendor/qrcodegen.c": "2cf0e24d93dbe923de84196df8b472a1e1a9ffbb",
     "src/vendor/qrcodegen.h": "55e024eae09906eea114671625a89b44cde796d0",
     "LICENSES/qrcodegen.txt": "a7c67967fb36a21626124db34b2c46e1714e515b",

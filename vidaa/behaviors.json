@@ -1,5 +1,5 @@
 {
-  "revision": "9f80f93820af958cc08d7721824fba0bfa38490f",
+  "revision": "9968d428e85d570332df8e4c8a8f086032ea9921",
   "scenarios": [
     {
       "id": "queue", "status": "direct", "behavior": "Bounded, ordered media workers preserving video frame indices and up to 40 queued audio blocks including a burst",
@@ -159,8 +159,8 @@
     },
     {
       "id": "psn", "status": "adapted", "behavior": "Sony device login, saved PSN sessions, masked decimal account IDs, confirmed online ID lookup against saved accounts and local sign-out preserving LAN pairs",
-      "source": ["src/chiaki/session_real.c","src/ui/register.c","chiaki-ng"], "adapters": ["directory.h","psn.c","lookup.c","resources.py","core_bridge.cpp","core_stores.hpp","draw.c","model.c","remote.c"],
-      "tests": ["test_psn.c","test_lookup.c","test_core_bridge.c","test_model.c","test_draw.c"], "tv": "pending"
+      "source": ["src/chiaki/session_real.c","src/ui/register.c","chiaki-ng"], "adapters": ["directory.h","psn.c","psn_oauth.h","lookup.c","core_bridge.cpp","core_stores.hpp","core_identity.hpp","draw.c","model.c","remote.c"],
+      "tests": ["test_psn.c","test_lookup.c","test_core_identity.cpp","test_core_bridge.c","test_model.c","test_draw.c"], "tv": "pending"
     },
     {
       "id": "qr", "status": "direct", "behavior": "Encode phone, Sony and diagnostic QR payloads and keep a four-module quiet zone at both TV resolutions",
@@ -169,8 +169,8 @@
     },
     {
       "id": "storage", "status": "adapted", "behavior": "Read HT01-06, preserve the legacy UDP byte independently of quality, persist explicit choices and stats corner in HT07, share TV player aliases by account across consoles, retain console aliases by hardware ID, read legacy names, keep the selected pair together, prefer a sibling after removal and preserve profiles on invalid addresses or failed writes",
-      "source": ["src/config/config.c","src/app.c"], "adapters": ["directory.h","settings.c","model.c","main.c","remote.c","remote.h","core_bridge.cpp","core_stores.hpp"],
-      "tests": ["test_storage.c","test_model.c","test_core_bridge.c","test_remote.c"], "tv": "pending"
+      "source": ["src/config/config.c","src/app.c"], "adapters": ["directory.h","settings.c","model.c","main.c","remote.c","remote.h","core_bridge.cpp","core_stores.hpp","core_identity.hpp"],
+      "tests": ["test_storage.c","test_model.c","test_core_identity.cpp","test_core_bridge.c","test_remote.c"], "tv": "pending"
     },
     {
       "id": "focus", "status": "adapted", "behavior": "Pause input on every seat during overlays and release resources on application suspension",
@@ -184,8 +184,19 @@
     },
     {
       "id": "dualsense-output", "status": "adapted", "behavior": "Uniform per-seat DualSense output including the primary pad, optional matched USB or Bluetooth trigger, waveform, intensity, lightbar and player LED output",
-      "source": ["chiaki-ng","src/input/gamepad.c","src/chiaki/session_real.c"], "adapters": ["dualsense.c","dualsense.h","pad.c","remote.c","main.c","core_bridge.cpp"],
+      "source": ["chiaki-ng","src/input/gamepad.c","src/chiaki/session_real.c","src/chiaki/session.h","src/input/input.c","src/input/input.h","src/input/input_internal.h","src/ui/stream_menu.c","src/input/dstrigger.c","src/input/dstrigger.h"], "adapters": ["dualsense.c","dualsense.h","pad.c","remote.c","main.c","core_bridge.cpp","core_bridge.h"],
       "tests": ["test_dualsense.c","test_remote.c","test_pad.c"], "tv": "pending"
+    },
+    {
+      "id": "trigger-report", "status": "direct", "behavior": "Use Hotaru's DualSense report writer and CRC with power, per-player LEDs and the padded USB report",
+      "source": ["src/input/dstrigger.c","src/input/dstrigger.h"], "adapters": ["dualsense.c","dualsense.h"],
+      "tests": ["test_dualsense.c"], "tv": "pending"
+    },
+    {
+      "id": "battery", "status": "adapted", "behavior": "Per-device 15% and 10% warnings, critical reminder, charging suppression, reconnect and menu handling",
+      "source": ["src/ui/batt_notice.c","src/ui/batt_notice.h","src/input/gamepad.c","src/input/input.c","src/input/input.h","src/input/input_internal.h","src/platform/display.h","src/platform/display.c","src/main.c","tests/host/harness.c"],
+      "adapters": ["battery.h","pad.c","pad.h","hotaru.h","model.c","draw.c","main.c","display.c"],
+      "tests": ["test_model.c","test_pad.c","test_draw.c","test_display.c"], "tv": "pending"
     },
     {
       "id": "panel", "status": "deferred", "behavior": "Automatic HDR and low-latency display mode",
@@ -213,6 +224,81 @@
     }
   ],
   "decisions": {
+    "a93e8c6b8c41f4cbc69c813454468e0e69349484": {
+      "battery": {"decision": "Adapt the two-step warning with a 15% first threshold and track every attached device.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "controller": {"decision": "Use local evdev device ownership and retain input while sampling feedback state.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "dualsense-output": {"decision": "Keep per-device feedback independent of charging and battery reads.", "test": "test_dualsense.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "evdev-resync": {"decision": "Keep the existing per-device SYN_DROPPED recovery and bounded name handling.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "file:AGENTS.md": {"decision": "Use the VIDAA adapter and local verification rules.", "result": "Reviewed separately from the VIDAA build."},
+      "file:docs/STATUS.md": {"decision": "Reflect the warning policy in VIDAA documentation with local thresholds and multiple pads.", "result": "Reviewed separately from the VIDAA build."},
+      "file:docs/user-guide.md": {"decision": "Reflect the warning policy in VIDAA documentation with local thresholds and multiple pads.", "result": "Reviewed separately from the VIDAA build."},
+      "focus": {"decision": "Keep DirectFB overlay visibility separate from focus and controller capture.", "test": "test_lifecycle.cpp", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "live-save": {"decision": "Retain HT07 settings and retry writes independently of controller notifications.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "pad-options": {"decision": "Keep VIDAA feedback preferences and controller menus.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "pad-selection": {"decision": "Retain explicit seat assignments and reconnection for four controllers.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "remote-digits": {"decision": "Keep native keypad capture and duplicate key suppression.", "test": "test_display.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "rumble": {"decision": "Retain the per-seat rumble converter and independent trigger intensity.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "short-tap": {"decision": "Keep the input event queue separate from battery and HID output.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "touch": {"decision": "Retain per-seat touch tracking on VIDAA.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "verify-address": {"decision": "The new battery fixtures do not change discovery. Retain the address verification tests.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."}
+    },
+    "846c86aea2d3d18a9d64d4bd861d497503a45cb8": {
+      "file:.github/actions/build-ipk/action.yml": {"decision": "Keep Linux runner, SDK and IPK automation upstream. VIDAA builds locally.", "result": "Reviewed separately from the VIDAA build."},
+      "file:.github/workflows/ci.yml": {"decision": "Keep Linux runner, SDK and IPK automation upstream. VIDAA builds locally.", "result": "Reviewed separately from the VIDAA build."},
+      "file:.github/workflows/prerelease.yml": {"decision": "Keep Linux runner, SDK and IPK automation upstream. VIDAA builds locally.", "result": "Reviewed separately from the VIDAA build."},
+      "file:.github/workflows/release.yml": {"decision": "Keep Linux runner, SDK and IPK automation upstream. VIDAA builds locally.", "result": "Reviewed separately from the VIDAA build."},
+      "file:AGENTS.md": {"decision": "Keep Linux runner, SDK and IPK automation upstream. VIDAA builds locally.", "result": "Reviewed separately from the VIDAA build."},
+      "file:build.sh": {"decision": "Keep Linux runner, SDK and IPK automation upstream. VIDAA builds locally.", "result": "Reviewed separately from the VIDAA build."},
+      "file:scripts/webos-sdk.sh": {"decision": "Keep Linux runner, SDK and IPK automation upstream. VIDAA builds locally.", "result": "Reviewed separately from the VIDAA build."}
+    },
+    "9026598cd6752a83d76521ce82e55048511e5499": {
+      "evdev-resync": {"decision": "The changed ioctl shim is webOS-test-only. Keep the bounded VIDAA evdev test double.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."}
+    },
+    "2abcba1b0c4b7537ac40469b8103fc6109035f95": {
+      "file:release-notes/v0.5.0.md": {"decision": "Reviewed the webOS 0.5.0 notes. Keep the VIDAA package identity and release cycle.", "result": "Reviewed separately from the VIDAA build."}
+    },
+    "9968d428e85d570332df8e4c8a8f086032ea9921": {
+      "audio": {"decision": "Continue decoding the main stream separately from haptic samples.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "battery": {"decision": "Keep per-pad battery state alongside trigger updates and menu changes.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "cancel": {"decision": "Discard old feedback by attempt token on stop and reset the stop flag before pairing.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "controller": {"decision": "Use local evdev device ownership and retain input while sampling feedback state.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "cpu": {"decision": "Keep AVC fallback independent of feedback delivery.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "discovery": {"decision": "Retain generation-aware discovery and direct IP setup.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "dualsense-output": {"decision": "Share HID reports while keeping separate output workers, LEDs and HD feedback for each pad.", "test": "test_dualsense.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "evdev-resync": {"decision": "Keep the existing per-device SYN_DROPPED recovery and bounded name handling.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "file:AGENTS.md": {"decision": "Use the VIDAA adapter and local verification rules.", "result": "Reviewed separately from the VIDAA build."},
+      "file:README.md": {"decision": "Review DualSense behavior for VIDAA. Keep webOS-specific device claims and instructions upstream.", "result": "Reviewed separately from the VIDAA build."},
+      "file:docs/STATUS.md": {"decision": "Review DualSense behavior for VIDAA. Keep webOS-specific device claims and instructions upstream.", "result": "Reviewed separately from the VIDAA build."},
+      "file:docs/TV-CHECKS.md": {"decision": "Review DualSense behavior for VIDAA. Keep webOS-specific device claims and instructions upstream.", "result": "Reviewed separately from the VIDAA build."},
+      "file:docs/dualsense-map-linux-observed.txt": {"decision": "Use as reference for HID fields only. Keep the VIDAA transport lengths.", "result": "Reviewed separately from the VIDAA build."},
+      "file:docs/user-guide.md": {"decision": "Review DualSense behavior for VIDAA. Keep webOS-specific device claims and instructions upstream.", "result": "Reviewed separately from the VIDAA build."},
+      "hdr": {"decision": "Keep MI capability checks and the PS5 HEVC preference.", "test": "test_annexb.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "home-rest": {"decision": "Leave the headless standby session independent of pad feedback.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "home-status": {"decision": "Keep the per-console status and wake actions.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "live-save": {"decision": "Retain HT07 settings and retry writes independently of controller notifications.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "loss": {"decision": "Keep the Core loss counters separate from controller events.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "menu": {"decision": "Use the existing VIDAA stream overlay and remote navigation.", "test": "test_draw.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "pad-options": {"decision": "Keep VIDAA feedback preferences and controller menus.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "pad-selection": {"decision": "Retain explicit seat assignments and reconnection for four controllers.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "prohibited": {"decision": "Keep protected content blanking independent of rumble and warnings.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "psn": {"decision": "Use the Core device login and a fixed LAN account-ID configuration independent of the LG session source.", "test": "test_psn.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "quality": {"decision": "Keep the console-specific codec defaults and Auto reserve.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "reconnect": {"decision": "Use attempt-scoped input and reset feedback power for a new session.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "recovery": {"decision": "Keep video recovery in Core and existing decoder feedback.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "redundancy": {"decision": "Keep current Core input delivery. No duplicate legacy session.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "remote-digits": {"decision": "Keep native keypad capture and duplicate key suppression.", "test": "test_display.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "rumble": {"decision": "Retain the per-seat rumble converter and independent trigger intensity.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "session": {"decision": "Map trigger power from Core, coalesce output per pad and ignore stale callbacks.", "test": "test_remote.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "short-tap": {"decision": "Keep the input event queue separate from battery and HID output.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "socket": {"decision": "Preserve the opt-in LAN measurement path and UDP timing.", "test": "test_rx.cpp", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "storage": {"decision": "Keep TV aliases and promote the selected new pairing only after checking its device ID.", "test": "test_storage.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "telemetry": {"decision": "Keep the T11 field order and Wi-Fi freeze traces unchanged.", "test": "test_draw.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "touch": {"decision": "Retain per-seat touch tracking on VIDAA.", "test": "test_pad.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "trigger-report": {"decision": "Compile dstrigger.c as-is for both transports and finalize the VIDAA LEDs, USB padding and Bluetooth CRC.", "test": "test_dualsense.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "verify-address": {"decision": "Verify the hardware ID again before accepting a new profile on a saved console.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "wake": {"decision": "Retain the verified PS4 and PS5 wake paths.", "test": "test_model.c", "result": "Linux and ARM QEMU suites passed. TV pending."},
+      "wan": {"decision": "Keep saved PSN identifiers and account-specific WAN routing.", "test": "test_core_bridge.c", "result": "Linux and ARM QEMU suites passed. TV pending."}
+    },
     "bed5c800ae2ffd0e075bea7fdaa0c76d7f3ccfcf": {
       "recovery": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},
       "cancel": {"decision": "Kakusan H.264 Main level 5.1. Kakusan stays disabled for VIDAA.", "test": "test_remote.c", "result": "VIDAA 0.2.5 Linux and ARM QEMU suites passed. TV pending."},

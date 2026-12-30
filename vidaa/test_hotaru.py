@@ -11,16 +11,26 @@ import hotaru
 class AdapterTests(unittest.TestCase):
     def test_direct_sources_also_get_behavior_routes(self):
         hint = hotaru.route("src/chiaki/session_real.c")
-        self.assertIn("PSN OAuth", hint)
+        self.assertNotIn("DIRECT", hint)
+        self.assertNotIn("src/chiaki/session_real.c", hotaru.INPUTS)
         self.assertIn("LAN session", hint)
+        self.assertIn("DIRECT", hotaru.route("src/input/dstrigger.c"))
+        self.assertIn("REFERENCE", hotaru.route("src/media/pacer.c"))
+        self.assertIn("LICENSE", hotaru.route("LICENSES/qrcodegen.txt"))
+        self.assertIn("CORE", hotaru.route("chiaki-ng-core"))
         self.assertIn("controller:", hotaru.route("src/input/haptic.c"))
+
+    def test_direct_inputs_match_production_build(self):
+        script = (hotaru.ROOT / "vidaa/build.sh").read_text(encoding="utf-8")
+        compiled = set(re.findall(r"-c (src/[\w./-]+\.c)\b", script))
+        self.assertEqual(compiled, {path for path in hotaru.DIRECT if path.endswith(".c")})
 
     def test_coverage_cannot_drop_core_scenarios(self):
         rows = hotaru.behaviors(hotaru.ROOT, hotaru.manifest(hotaru.ROOT)["reviewed"])
         expected = set("session timing pacing audio storage wake recovery reconnect hdr "
                        "discovery controller menu telemetry touch haptics psn focus quality cpu qr queue "
                        "rumble cancel prohibited loss redundancy verify-address evdev-resync short-tap "
-                       "pad-options pad-selection live-save remote-digits".split())
+                       "pad-options pad-selection live-save remote-digits trigger-report battery".split())
         self.assertLessEqual(expected, {row["id"] for row in rows if row["status"] in {"direct", "adapted"}})
         socket = next(row for row in rows if row["id"] == "socket")
         self.assertEqual(socket["status"], "adapted")
@@ -79,14 +89,14 @@ class HotaruTests(unittest.TestCase):
         self.pin(first)
         self.feeder = self.root / "src/media/feeder.c"
         self.feeder.parent.mkdir(parents=True)
-        for name in hotaru.DIRECT:
+        for name in [*hotaru.INPUTS, "src/chiaki/session_real.c"]:
             if name != "chiaki-ng-core":
                 (self.root / name).parent.mkdir(parents=True, exist_ok=True)
                 (self.root / name).write_bytes(b"fixture\n")
         self.git("add", "src", "LICENSE", "LICENSES")
         self.base = commit(self.root, "base")
         self.data = {"reviewed": self.base, "inputs": {
-            name: self.git("rev-parse", ":" + name).decode().strip() for name in hotaru.DIRECT
+            name: self.git("rev-parse", ":" + name).decode().strip() for name in hotaru.INPUTS
         }}
         (self.root / "vidaa").mkdir()
         (self.root / "vidaa/hotaru.json").write_text(json.dumps(self.data))
@@ -136,14 +146,92 @@ class HotaruTests(unittest.TestCase):
         deferred = hotaru.report(self.root, self.data, tip, since=tip)
         self.assertIn("No new commits", deferred)
         self.assertIn("PIN chiaki-ng", deferred)
+        for role in ("DIRECT", "REFERENCE", "LICENSE", "CORE"):
+            self.assertIn(f"INPUTS {role}:", deferred)
         with self.assertRaisesRegex(ValueError, "does not descend"):
             hotaru.report(self.root, self.data, self.base, since=tip)
+
+    def test_portable_store_comparison_survives_review(self):
+        source = self.root / "src/chiaki/core_stores.hpp"
+        local = self.root / "vidaa/core_stores.hpp"
+        source.write_bytes(b"portable\n")
+        local.write_bytes(b"portable\r\n")
+        self.git("add", "src")
+        tip = commit(self.root, "portable store", "-p", self.base)
+        self.data["reviewed"] = tip
+        self.assertIn("core_stores.hpp: identical", hotaru.report(self.root, self.data, tip))
+        local.write_bytes(b"changed")
+        self.assertIn("core_stores.hpp: differs", hotaru.report(self.root, self.data, tip))
 
     def test_incomplete_pins_are_rejected(self):
         del self.data["inputs"]["LICENSE"]
         (self.root / "vidaa/hotaru.json").write_text(json.dumps(self.data))
         with self.assertRaisesRegex(ValueError, "direct inputs"):
             hotaru.manifest(self.root)
+
+    def test_upstream_switches_from_legacy_to_independent_core_pin(self):
+        old = self.data["inputs"]["chiaki-ng-core"]
+        self.git("update-index", "--force-remove", "chiaki-ng-core")
+        self.git("update-index", "--add", "--cacheinfo", "160000", old, "chiaki-ng")
+        legacy = commit(self.root, "legacy", "-p", self.base)
+        data = dict(self.data, reviewed=legacy, reviewed_gitlink=old,
+                    libraries={"chiaki-ng": old, "chiaki-ng-core": old})
+        self.git("update-index", "--force-remove", "chiaki-ng")
+        newer = "3" * 40
+        self.pin(newer)
+        tip = commit(self.root, "modern", "-p", legacy)
+        updated = dict(data, reviewed=tip, reviewed_gitlink=newer)
+        text = hotaru.report(self.root, data, tip)
+        self.assertIn(f"Hotaru gitlink chiaki-ng {old} -> chiaki-ng-core {newer}", text)
+        self.assertIn(f"PIN chiaki-ng-core  {old} -> {newer}", text)
+        with self.assertRaisesRegex(ValueError, "gitlink mismatch"):
+            hotaru.review_update(self.root, dict(updated, reviewed_gitlink=old), [], data, {})
+        row = dict(id="session", source=["chiaki-ng-core"], tests=["test_remote.c"])
+        entry = dict(decision="reviewed", result="passed", test="test_remote.c")
+        decisions = {tip: {"file:chiaki-ng": entry, "session": entry}}
+        (self.root / "vidaa/behaviors.json").write_text(json.dumps({"decisions": decisions}))
+        hotaru.review_update(self.root, updated, [row], data, {})
+        self.assertEqual(updated["inputs"]["chiaki-ng-core"], old)
+        with self.assertRaisesRegex(ValueError, "Missing source"):
+            hotaru.review_update(self.root, updated, [dict(row, source=["src/typo.c"])], data, {})
+
+    def test_absent_or_ambiguous_upstream_engine_prevents_advancing(self):
+        old = self.data["inputs"]["chiaki-ng-core"]
+        data = dict(self.data, reviewed_gitlink=old, libraries={"chiaki-ng": old, "chiaki-ng-core": old})
+        self.git("update-index", "--add", "--cacheinfo", "160000", old, "chiaki-ng")
+        both = commit(self.root, "both", "-p", self.base)
+        self.git("update-index", "--force-remove", "chiaki-ng", "chiaki-ng-core")
+        (self.root / "chiaki-ng").write_bytes(b"not a gitlink")
+        self.git("add", "chiaki-ng")
+        neither = commit(self.root, "neither", "-p", self.base)
+        for tip, warning in ((both, "ambiguous"), (neither, "missing")):
+            with self.subTest(warning=warning):
+                self.assertIn(warning, hotaru.report(self.root, data, tip))
+                with self.assertRaisesRegex(ValueError, warning):
+                    hotaru.review_update(self.root, dict(data, reviewed=tip), [], data, {})
+
+    def test_new_path_and_revert_require_separate_decisions(self):
+        old = self.data["inputs"]["chiaki-ng-core"]
+        data = dict(self.data, reviewed_gitlink=old, libraries={"chiaki-ng": old, "chiaki-ng-core": old})
+        name = "src/input/temporary.c"
+        (self.root / name).touch()
+        self.git("add", name)
+        add = commit(self.root, "experimental", "-p", self.base)
+        self.git("update-index", "--force-remove", name)
+        undo = commit(self.root, "drop", "-p", add)
+        text = hotaru.report(self.root, data, undo)
+        self.assertIn(f"{add} '{name}'  UNASSIGNED [NEW]", text)
+        self.assertIn(f"{undo} '{name}'  UNASSIGNED", text)
+        self.assertEqual(text.count("[NEW]"), 1)
+        entry = {"file:" + name: dict(decision="unused", result="checked")}
+        decisions = {undo: entry}
+        matrix = self.root / "vidaa/behaviors.json"
+        matrix.write_text(json.dumps({"decisions": decisions}))
+        with self.assertRaisesRegex(ValueError, add):
+            hotaru.review_update(self.root, dict(data, reviewed=undo), [], data, {})
+        decisions[add] = entry
+        matrix.write_text(json.dumps({"decisions": decisions}))
+        hotaru.review_update(self.root, dict(data, reviewed=undo), [], data, {})
 
     def test_test_only_and_unassigned_paths_require_review(self):
         test = self.root / "tests/input.c"
@@ -175,16 +263,37 @@ class HotaruTests(unittest.TestCase):
         hotaru.git(self.lib, "add", "library.c")
         tip = commit(self.lib, "independent library change", "-p", base)
         hotaru.git(self.lib, "update-ref", "refs/remotes/origin/main", tip)
-        row = dict(id="session", source=["chiaki-ng"], tests=["test_remote.c"])
+        row = dict(id="session", source=["chiaki-ng-core"], tests=["test_remote.c"])
         data = dict(self.data, reviewed_gitlink=base, libraries={"chiaki-ng": base, "chiaki-ng-core": base})
         libs = {"chiaki-ng": self.lib}
-        text = hotaru.library_report(data, [row], libs)
-        self.assertIn(f"{tip} 'library.c'  session -> test_remote.c", text)
+        legacy = dict(row, id="legacy", source=["chiaki-ng"])
+        text = hotaru.library_report(data, [row, legacy], libs)
+        self.assertIn(f"{tip} 'library.c'  session -> test_remote.c | legacy -> test_remote.c [NEW]", text)
         self.assertIn("NOT CHECKED", text)
         updated = dict(data, libraries={**data["libraries"], "chiaki-ng": tip})
         (self.root / "vidaa/behaviors.json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "missing review decision"):
             hotaru.review_update(self.root, updated, [row], data, libs)
+
+    def test_device_evidence_follows_runtime_inputs_only(self):
+        row = dict(source=["src/input/dstrigger.c", "src/media/pacer.c", "chiaki-ng"],
+                   adapters=[], tests=[])
+        def fingerprint():
+            return hotaru.tv_fingerprint(self.root, row)
+        original = fingerprint()
+        (self.root / "src/media/pacer.c").write_bytes(b"reference only")
+        self.assertEqual(original, fingerprint())
+        (self.root / "src/input/dstrigger.c").write_bytes(b"controller update")
+        direct = fingerprint()
+        self.assertNotEqual(original, direct)
+        self.data["inputs"]["chiaki-ng-core"] = "1" * 40
+        (self.root / "vidaa/hotaru.json").write_text(json.dumps(self.data))
+        new_core = fingerprint()
+        self.assertNotEqual(direct, new_core)
+        patches = self.root / "vidaa/patches/core"
+        patches.mkdir(parents=True)
+        (patches / "test.patch").write_text("adapter")
+        self.assertNotEqual(new_core, fingerprint())
 
     def test_behavior_debt_and_reverted_changes_stay_visible(self):
         row = dict(id="session", behavior="Handle connection errors", status="deferred",

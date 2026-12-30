@@ -9,22 +9,32 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+ENGINES = ("chiaki-ng", "chiaki-ng-core")
 DIRECT = {
     "src/input/haptic.c": "haptic samples to rumble: remote.c, test_remote.c",
     "src/input/haptic.h": "haptic samples to rumble: remote.c, test_remote.c",
-    "src/chiaki/session_real.c": "PSN OAuth definitions: resources.py, psn.c, test_psn.c. Review session changes separately.",
+    "src/input/dstrigger.c": "DualSense trigger reports: dualsense.c, test_dualsense.c",
+    "src/input/dstrigger.h": "DualSense trigger reports: dualsense.c, test_dualsense.c",
     "src/vendor/qrcodegen.c": "QR encoding: draw.c, test_draw.c",
     "src/vendor/qrcodegen.h": "QR encoding: draw.c, test_draw.c",
-    "LICENSES/qrcodegen.txt": "package.py, THIRD_PARTY_NOTICES.md",
     "src/media/feeder.c": "hotaru_queue.c, compat/SDL.h, test_hotaru_queue.c",
     "src/media/feeder.h": "hotaru_queue.c, test_hotaru_queue.c",
-    "src/media/pacer.c": "remote.c, adaptive stream pacing",
-    "src/media/pacer.h": "remote.c, adaptive stream pacing",
-    "chiaki-ng-core": "core-build.sh, core_bridge.cpp, test_core_bridge.c, THIRD_PARTY_NOTICES.md",
-    "LICENSE": "package.py, THIRD_PARTY_NOTICES.md",
 }
+# All of these are pinned. Only DIRECT is compiled from Hotaru's sources.
+ROLES = {
+    "DIRECT": DIRECT,
+    "REFERENCE": {"src/media/pacer.c": "compare with vidaa_pacer.h, test_pacer.c",
+                  "src/media/pacer.h": "compare with vidaa_pacer.h, test_pacer.c"},
+    "LICENSE": {"LICENSE": "package.py, THIRD_PARTY_NOTICES.md",
+                "LICENSES/qrcodegen.txt": "package.py, THIRD_PARTY_NOTICES.md"},
+    "CORE": {"chiaki-ng-core": "core-build.sh, core_bridge.cpp, test_core_bridge.c, THIRD_PARTY_NOTICES.md"},
+}
+INPUTS = {path: f"{role}: {hint}" for role, files in ROLES.items() for path, hint in files.items()}
 # Hints for human review, never a filter for applying patches.
 ROUTES = [
+    (("src/chiaki/core_stores.hpp",), "compare portable store with vidaa/core_stores.hpp, test_core_identity.cpp"),
+    (("src/chiaki/session_real.c",), "PSN sign-in behaviour: psn.c, test_psn.c, test_core_bridge.c"),
+    (("chiaki-ng",), "review the upstream engine independently from the VIDAA Core pin"),
     (("src/chiaki/", "src/app."), "LAN session: remote.c, search.c, model.c, test_remote.c, test_model.c"),
     (("src/input/",), "controller: pad.c, remote.c, test_pad.c"),
     (("src/media/",), "timing and playback: hotaru_queue.c, media.c, software.c, test_media.c, test_software.c"),
@@ -43,8 +53,8 @@ ROUTES = [
 
 def route(path):
     hints = []
-    if path in DIRECT:
-        hints.append("DIRECT: " + DIRECT[path])
+    if path in INPUTS:
+        hints.append(INPUTS[path])
     for prefixes, hint in ROUTES:
         if path.startswith(prefixes):
             hints.append(hint)
@@ -61,9 +71,9 @@ def git(root, *args):
 def manifest(root):
     data = json.loads((root / "vidaa/hotaru.json").read_text(encoding="utf-8"))
     inputs = data["inputs"]
-    if not isinstance(inputs, dict) or inputs.keys() != DIRECT.keys():
+    if not isinstance(inputs, dict) or inputs.keys() != INPUTS.keys():
         raise ValueError("Check the direct inputs in hotaru.json and hotaru.py")
-    if "libraries" in data and set(data["libraries"]) != {"chiaki-ng", "chiaki-ng-core"}:
+    if "libraries" in data and set(data["libraries"]) != set(ENGINES):
         raise ValueError("Check both library review cursors")
     for value in [data["reviewed"], *inputs.values(), *data.get("libraries", {}).values(),
                   data.get("reviewed_gitlink", inputs["chiaki-ng-core"])]:
@@ -100,9 +110,16 @@ def resolve(root, ref):
 
 def tv_fingerprint(root, row):
     digest = hashlib.sha256()
-    for name in sorted(set(row["adapters"] + row["tests"])):
+    files = {"vidaa/" + path for path in row["adapters"] + row["tests"]}
+    # A new upstream implementation invalidates the device result even when
+    # the adapter stayed unchanged. Review-only changes must not invalidate it.
+    files.update(set(row["source"]).intersection(DIRECT))
+    if "core_bridge.cpp" in row["adapters"] or set(row["source"]).intersection(ENGINES):
+        digest.update(manifest(root)["inputs"]["chiaki-ng-core"].encode())
+        files.update(p.relative_to(root).as_posix() for p in (root / "vidaa/patches/core").glob("*.patch"))
+    for name in sorted(files):
         digest.update(name.encode() + b"\0")
-        digest.update(hashlib.sha256((root / "vidaa" / name).read_bytes().replace(b"\r\n", b"\n")).digest())
+        digest.update(hashlib.sha256((root / name).read_bytes().replace(b"\r\n", b"\n")).digest())
     return digest.hexdigest()
 
 
@@ -146,22 +163,29 @@ def behaviors(root, reviewed):
     return rows
 
 
-def change_rows(root, base, tip, scenarios, library=False):
+def changed_files(root, base, tip, scenarios, library=False):
     """Keep renames, merges, tests and later reversions visible individually."""
     git(root, "merge-base", "--is-ancestor", base, tip)
     span = base + ".." + tip
     for oid in git(root, "rev-list", "--reverse", "--topo-order", span).decode().splitlines():
-        names = git(root, "diff-tree", "-m", "-r", "--root", "--no-commit-id", "--name-only",
-                    "--no-renames", "-z", oid, "--").decode(errors="replace").split("\0")
-        for path in sorted(set(names) - {""}):
-            source = "chiaki-ng" if library else path
-            matches = [row for row in scenarios if source in row["source"]]
-            yield oid, path, matches
+        fields = git(root, "diff-tree", "-m", "-r", "--root", "--no-commit-id", "--name-status",
+                     "--no-renames", "--ignore-submodules=none", "-z", oid, "--").decode(errors="replace").split("\0")
+        # A merge may introduce a path relative to just one of its parents.
+        added = {path for status, path in zip(fields[::2], fields[1::2]) if status == "A"}
+        for path in sorted(set(fields[1::2])):
+            sources = ENGINES if library else (path,)
+            matches = [row for row in scenarios if any(source in row["source"] for source in sources)]
+            yield oid, path, matches, path in added
 
 
-def describe(oid, path, matches):
+def change_rows(root, base, tip, scenarios, library=False):
+    for oid, path, matches, _ in changed_files(root, base, tip, scenarios, library):
+        yield oid, path, matches
+
+
+def describe(oid, path, matches, added=False):
     links = [f"{row['id']} -> {', '.join(row['tests']) or row.get('reason')}" for row in matches]
-    return f"{oid} {path!r}  " + (" | ".join(links) or "UNASSIGNED")
+    return f"{oid} {path!r}  " + (" | ".join(links) or "UNASSIGNED") + (" [NEW]" if added else "")
 
 
 def verify_decisions(changes, decisions):
@@ -177,16 +201,36 @@ def verify_decisions(changes, decisions):
                 raise ValueError(f"{oid} {key}: record the verification result")
 
 
+def upstream_engine(root, revision):
+    rows = git(root, "ls-tree", revision, "--", *ENGINES).decode().splitlines()
+    links = [(row.split()[3], row.split()[2]) for row in rows if row.startswith("160000 commit ")]
+    if len(links) != 1:
+        problem = "ambiguous" if links else "missing"
+        raise ValueError(f"{problem} Hotaru engine gitlink at {revision}: expected chiaki-ng or chiaki-ng-core")
+    return links[0]
+
+
+def verify_sources(root, reviewed, scenarios):
+    # Only a review requires the upstream objects. Shallow builds do not.
+    sources = {path for row in scenarios for path in row["source"]}
+    if sources:
+        actual = git(root, "ls-tree", "--name-only", reviewed, "--", *sorted(sources))
+        missing = sources.difference(actual.decode().splitlines())
+        if missing:
+            raise ValueError("Missing source at reviewed revision: " + ", ".join(sorted(missing)))
+
+
 def review_update(root, data, scenarios, previous, libraries):
     """Check proposed cursor advances before commit. Builds need no upstream history."""
     if "libraries" not in data:
         raise ValueError("Both library review cursors are required")
     changes = []
     if previous["reviewed"] != data["reviewed"]:
-        changes.extend(change_rows(root, previous["reviewed"], data["reviewed"], scenarios))
-        pin = git(root, "rev-parse", data["reviewed"] + ":chiaki-ng").decode().strip()
+        name, pin = upstream_engine(root, data["reviewed"])
         if pin != data["reviewed_gitlink"]:
-            raise ValueError("Reviewed Hotaru gitlink mismatch")
+            raise ValueError(f"Reviewed Hotaru gitlink mismatch for {name}: expected {pin}")
+        verify_sources(root, data["reviewed"], scenarios)
+        changes.extend(change_rows(root, previous["reviewed"], data["reviewed"], scenarios))
     elif previous.get("reviewed_gitlink", data["reviewed_gitlink"]) != data["reviewed_gitlink"]:
         raise ValueError("Reviewed gitlink changed without Hotaru review")
     for name, tip in data["libraries"].items():
@@ -214,7 +258,7 @@ def library_report(data, scenarios, libraries):
             continue
         lines.append(f"{name} {base}..{tip}")
         if base != tip:
-            lines.extend(describe(*change) for change in change_rows(folder, base, tip, scenarios, library=True))
+            lines.extend(describe(*change) for change in changed_files(folder, base, tip, scenarios, library=True))
     return "\n".join(lines)
 
 
@@ -226,6 +270,14 @@ def report(root, data, target, since=None, scenarios=()):
     except ValueError as exc:
         raise ValueError("Target does not descend from review base. Check history and fetch depth") from exc
     lines = [f"Hotaru {base}..{tip}"]
+    lines.extend(f"INPUTS {role}: {', '.join(paths)}" for role, paths in ROLES.items())
+    try:
+        before = upstream_engine(root, base)
+        after = upstream_engine(root, tip) if base != tip else before
+        lines.append("Hotaru gitlink " + " ".join(before) + (" -> " + " ".join(after) if before != after else ""))
+    except ValueError as exc:
+        # Keep the actual changes available for review. Advancing the cursor still fails.
+        lines.append(f"WARNING: {exc}")
     touched = set()
     if base == tip:
         lines.append("No new commits in this range.")
@@ -234,9 +286,9 @@ def report(root, data, target, since=None, scenarios=()):
         # A later revert can hide an important fix in a cumulative diff.
         lines.append(git(root, "log", "--reverse", "--topo-order", "--format=%h %s", span, "--")
                      .decode(errors="replace").rstrip())
-        for oid, path, matches in change_rows(root, base, tip, scenarios):
+        for oid, path, matches, added in changed_files(root, base, tip, scenarios):
             touched.add(path)
-            lines.append(describe(oid, path, matches))
+            lines.append(describe(oid, path, matches, added))
         # Treat renames as both a deletion and an addition so both routes get reviewed.
         fields = git(root, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
                      "--name-status", "-z", base, tip, "--").decode(errors="replace").split("\0")
@@ -246,8 +298,17 @@ def report(root, data, target, since=None, scenarios=()):
         for hint, paths in groups.items():
             lines.extend([hint, *paths])
     # Deferred updates stay visible after the review cursor has moved.
-    tree = git(root, "ls-tree", tip, "--", *DIRECT).decode().splitlines()
-    objects = {row.split("\t")[1]: row.split()[2] for row in tree}
+    # #54 started with the VIDAA store. Report when upstream can replace our
+    # local copy, even when the file appeared before the current review range.
+    store = "src/chiaki/core_stores.hpp"
+    tree = git(root, "ls-tree", tip, "--", *INPUTS, store).decode().splitlines()
+    objects = {row.split("\t")[1]: row.split()[2] for row in tree
+               if row.split("\t")[1] != "chiaki-ng-core" or row.startswith("160000 commit ")}
+    if store in objects and (root / "vidaa/core_stores.hpp").is_file():
+        local = (root / "vidaa/core_stores.hpp").read_bytes().replace(b"\r\n", b"\n")
+        same = local == git(root, "cat-file", "blob", objects[store])
+        lines.append(f"PORTABLE {store} vs vidaa/core_stores.hpp: " +
+                     ("identical" if same else "differs, check migration and account isolation"))
     for path, current in data["inputs"].items():
         # Core is independently pinned. Only compare it if upstream also has a Core pin.
         if path == "chiaki-ng-core" and path not in objects:
@@ -256,13 +317,7 @@ def report(root, data, target, since=None, scenarios=()):
         if proposed != current:
             lines.append(f"PIN {path}  {current} -> {proposed}")
     if scenarios:
-        # The source commit may be absent from a shallow build checkout.
-        # Validate source paths here, where a history review already requires it.
-        sources = {path for row in scenarios for path in row["source"]}
-        actual = git(root, "ls-tree", "--name-only", data["reviewed"], "--", *sorted(sources))
-        missing = sources.difference(actual.decode().splitlines())
-        if missing:
-            raise ValueError("Missing source at reviewed revision: " + ", ".join(sorted(missing)))
+        verify_sources(root, data["reviewed"], scenarios)
         lines.append(f"Behavior review: {len(scenarios)} scenarios in vidaa/behaviors.json")
         for row in scenarios:
             changed = touched.intersection(row["source"])
