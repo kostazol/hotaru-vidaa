@@ -118,8 +118,7 @@ typedef struct {
     uint8_t extra[6 + 1 + 1 + 16];
 } Stored;
 _Static_assert(sizeof(Record) == 68 && sizeof(Stored) == 92, "settings layout");
-_Static_assert(sizeof(VideoQuality) == 6 && offsetof(VideoQuality, codec) == 4 &&
-               offsetof(VideoQuality, stock_buffer) == 5, "quality layout");
+_Static_assert(sizeof(VideoQuality) == 5 && offsetof(VideoQuality, codec) == 4, "quality layout");
 
 static bool decode_record(const Stored *full, size_t size, Profile *p) {
     if (size == sizeof(Record)) return !memcmp(full->base.magic, "HT01", 4);
@@ -132,6 +131,8 @@ static bool decode_record(const Stored *full, size_t size, Profile *p) {
     else return false;
     if (size != sizeof(Record) + width + sizeof p->log_ip) return false;
     VideoQuality quality = {0};
+    uint8_t legacy_buffer = width >= 6 ? full->extra[5] : 0;
+    if (legacy_buffer > 1) return false;
     uint8_t options = width >= 7 ? full->extra[6] : 0;
     uint8_t corner = width == 8 ? full->extra[7] : STATS_OFF;
     if ((options & ~(RUMBLE_OFF | TOUCH_OFF)) || corner >= STATS_COUNT) return false;
@@ -147,6 +148,7 @@ static bool decode_record(const Stored *full, size_t size, Profile *p) {
         if (quality.codec == STREAM_AVC) quality.codec = defaults.codec;
     }
     p->quality = quality;
+    p->legacy_buffer = legacy_buffer;
     p->stats_corner = corner;
     p->rumble_off = options & RUMBLE_OFF;
     p->touch_off = options & TOUCH_OFF;
@@ -197,13 +199,15 @@ static bool read_record(int d, Profile *p) {
 
 static bool write_record(int d, const Profile *p) {
     if ((p->paired && !storable_pair(&p->pair)) || p->stats_corner >= STATS_COUNT ||
-        !quality_valid(p->quality) || p->log_ip[15] || (p->log_ip[0] && !vidaa_private(p->log_ip))) {
+        !quality_valid(p->quality) || p->legacy_buffer > 1 || p->log_ip[15] ||
+        (p->log_ip[0] && !vidaa_private(p->log_ip))) {
         errno = EINVAL;
         return false;
     }
     Stored r = {.base = {.magic = "HT07", .english = p->english, .paired = p->paired}};
     if (p->paired) r.base.pair = p->pair;
     memcpy(r.extra, &p->quality, sizeof p->quality);
+    r.extra[5] = p->legacy_buffer;
     r.extra[6] = (p->rumble_off ? RUMBLE_OFF : 0) | (p->touch_off ? TOUCH_OFF : 0);
     r.extra[7] = p->stats_corner;
     memcpy(r.extra + 8, p->log_ip, strlen(p->log_ip));

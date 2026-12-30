@@ -36,9 +36,8 @@ static const char report[] = VIDAA_VERSION "  VIDAA\nStore 0  Paired 1  MI 720p6
 
 static void schema(void) {
     Model m = {.pad_mask=3, .last_report=10004, .panel_hdr={.state=1,.flags=7}, .video = {
-        .core={.available=true,.socket_present=true},
-        .rcvbuf_before=204800, .rcvbuf_target=4194304, .rcvbuf_after=8388608,
-        .rcvbuf_set=true, .drops_known=true, .socket_drops=3,
+        .core={.available=true,.socket_present=true,.socket_buffer=8388608},
+        .drops_known=true, .socket_drops=3,
         .window={.number=42,.ms=1001,.frames=60,.kib=1960,.fps10=599,.kbps=16040,.lost=1,.restarts=2,
                      .packets=1500,.packet_gap_ms=107,.packet_gap50=1,.packet_gap100=1,
                  .end_ms=10000,.frame_at=9472,.sound_blocks=100,.sound_gap_ms=106,.sound_at=9472,
@@ -155,7 +154,7 @@ static void schema(void) {
     full.video.core.vm_throughput_bps = full.video.core.vm_send_interval_us = UINT32_MAX;
     full.video.core.vm_recv_interval_us = full.video.core.vm_transfer_time_us = UINT32_MAX;
     full.video.core.late_reads = full.video.core.longest_read_gap_us = UINT32_MAX;
-    full.video.rcvbuf_before = full.video.rcvbuf_target = full.video.rcvbuf_after = full.video.socket_drops = UINT32_MAX;
+    full.video.core.socket_buffer = full.video.socket_drops = UINT32_MAX;
     full.video.queue_ms = full.video.delay_ms = full.video.audio_drops = full.video.audio_peak = UINT32_MAX;
     full.video.audio_skips = full.video.audio_errors = full.video.idr_requests = UINT32_MAX;
     full.video.media.ready = full.video.media.ready_ms = full.video.media.clock_samples = UINT32_MAX;

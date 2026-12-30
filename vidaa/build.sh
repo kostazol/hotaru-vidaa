@@ -27,9 +27,8 @@ flags=(-Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -fvisibilit
 # Only upstream's feeder sees the SDL compatibility header.
 "$CC" -std=c11 "${flags[@]}" -Ividaa/compat -c src/media/feeder.c -o "$out/feeder.o"
 "$CC" -std=c11 "${flags[@]}" -c src/vendor/qrcodegen.c -o "$out/qrcodegen.o"
-"$CC" -std=c11 "${flags[@]}" -c src/media/pacer.c -o "$out/pacer.o"
 "$CC" -std=c11 "${flags[@]}" -c src/input/haptic.c -o "$out/haptic.o"
-objects=("$out/feeder.o" "$out/qrcodegen.o" "$out/pacer.o" "$out/haptic.o")
+objects=("$out/feeder.o" "$out/qrcodegen.o" "$out/haptic.o")
 for src in vidaa/{main,panel,display,model,draw,diagnostics,lanlog,settings,pad,dualsense,search,remote,media,software,hotaru_queue,http,lookup,phone,psn}.c; do
     obj="$out/$(basename "$src" .c).o"
     "$CC" -std=gnu11 "$src" -c -o "$obj" "${flags[@]}" -I"$out" -include "$out/version.h" -isystem "$deps/include"
@@ -45,6 +44,20 @@ libs=(libcurl.a libjson-c.a libopus.a libssl.a libcrypto.a libavcodec.a libavuti
 # Inspect symbols before stripping. The executable must import Core and must
 # not silently acquire a static legacy session implementation.
 "$READELF" -d "$out/hotaru" | grep -F 'Shared library: [libhotaru-core.so]'
+# The bridge is private to this executable. Test helpers and retired entry
+# points must not become part of the production ABI.
+"$READELF" --dyn-syms -W "$out/hotaru" "$out/libhotaru-core.so" | awk '
+    $8 ~ /^core_/ {
+        if ($7 == "UND") used[$8] = 1
+        else exported[$8] = 1
+    }
+    END {
+        for (s in exported) if (!(s in used)) {
+            print "Unused Core export:", s
+            failed = 1
+        }
+        exit failed
+    }'
 if "$READELF" -Ws "$out/hotaru" "$out/libhotaru-core.so" | grep -E ' chiaki_(session|regist|takion|stream_connection)_'; then
     echo 'Unexpected legacy Remote Play implementation' >&2
     exit 1

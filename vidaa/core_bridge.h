@@ -17,13 +17,9 @@ typedef struct {
     void (*gap)(void *);
     void (*format)(CoreAudioFormat, void *);
     bool (*audio)(const uint8_t *, size_t, void *);
-    void (*haptics)(const uint8_t *, size_t, void *);
-    void (*rumble)(uint8_t, uint8_t, void *);
-    void (*triggers)(const TriggerEffects *, void *);
-    void (*lightbar)(uint8_t, uint8_t, uint8_t, void *);
-    void (*player_leds)(uint8_t, void *);
     void (*blocked)(bool, void *);
     void (*seat_event)(unsigned seat, bool joined, int refusal, void *);
+    /* Seat zero is the primary controller for every feedback channel. */
     void (*seat_haptics)(unsigned seat, const uint8_t *, size_t, void *);
     void (*seat_rumble)(unsigned seat, uint8_t, uint8_t, void *);
     void (*seat_triggers)(unsigned seat, const TriggerEffects *, void *);
@@ -50,11 +46,6 @@ typedef struct {
     RxMetrics rx;
     RecoveryStats recovery;
 } CoreStats;
-
-typedef struct {
-    bool available, corrupt;
-    uint32_t users, consoles, pairings;
-} CoreStoreInfo;
 
 typedef struct {
     Pair pair;
@@ -89,10 +80,8 @@ typedef struct {
 bool core_init(void);
 void core_set_data_dir(const char *dir);
 void core_set_ps4(bool ps4);
-CoreStoreInfo core_store_info(const char *dir);
 bool core_migrate_pair(const char *dir, const Pair *pair);
 size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max);
-bool core_save_console(const char *dir, const CoreConsoleEntry *entry);
 bool core_update_console_address(const Pair *pair, bool ps4);
 bool core_remove_console(const char *dir, const uint8_t account[8], const uint8_t mac[6]);
 size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max);
@@ -109,9 +98,7 @@ Result core_start(const Pair *, unsigned height, unsigned fps, unsigned mbps,
 Result core_start_wan(const Pair *, unsigned height, unsigned fps, unsigned mbps,
                       unsigned codec, const CoreCallbacks *, void *);
 bool core_wan_ready(const char *dir, const uint8_t account[8], const uint8_t mac[6]);
-int core_nat_type(void);
 Result core_rest_start(const Pair *, const CoreCallbacks *, void *);
-void core_input(const VidaaPad *);
 void core_input_seat(unsigned seat, const VidaaPad *);
 bool core_go_home(void);
 bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account);

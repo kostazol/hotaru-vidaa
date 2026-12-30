@@ -35,7 +35,6 @@ class AdapterTests(unittest.TestCase):
             for name in includes.findall(path.read_text(encoding="utf-8")):
                 if "src/" in name:
                     self.assertIn((path.name, name), {("hotaru_queue.c", "../src/media/feeder.h"),
-                                                     ("remote.c", "../src/media/pacer.h"),
                                                      ("remote.c", "../src/input/haptic.h"),
                                                      ("draw.c", "../src/vendor/qrcodegen.h")})
                 self.assertNotIn("chiaki/", name, path.name)
@@ -48,6 +47,7 @@ class AdapterTests(unittest.TestCase):
         root = hotaru.ROOT / "vidaa"
         for script in ("build.sh", "core-link.sh", "core-build.sh", "deps.sh", "test.sh"):
             source = (root / script).read_text(encoding="utf-8")
+            self.assertNotIn("src/media/pacer.c", source, script)
             self.assertNotRegex(source, r"(?m)^[^#\n]*(?:chiaki-ng/|libchiaki\.a|-lchiaki\b|patches/chiaki/)")
 
     def test_chiaki_notice_follows_the_gitlink(self):

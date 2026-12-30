@@ -81,7 +81,8 @@ static void check_short_write(const Profile *p) {
 static void check_saved(int d, const Profile *p) {
     unsigned char expected[92] = "HT07\1\1";
     memcpy(expected + 6, &fixture.pair, 62);
-    memcpy(expected + 68, &p->quality, 6);
+    memcpy(expected + 68, &p->quality, 5);
+    expected[73] = p->legacy_buffer;
     expected[74] = p->rumble_off | (p->touch_off << 1);
     expected[75] = p->stats_corner;
     memcpy(expected + 76, p->log_ip, strlen(p->log_ip));
@@ -89,7 +90,8 @@ static void check_saved(int d, const Profile *p) {
     check_bytes(d, expected, sizeof expected);
     Profile next;
     assert(vidaa_load(&next) && next.english && next.paired && !memcmp(&next.pair, &fixture.pair, 62));
-    assert(!memcmp(&next.quality, &p->quality, 6) && !strcmp(next.log_ip, p->log_ip));
+    assert(!memcmp(&next.quality, &p->quality, 5) && !strcmp(next.log_ip, p->log_ip));
+    assert(next.legacy_buffer == p->legacy_buffer);
     assert(next.stats_corner == p->stats_corner && next.touch_off == p->touch_off &&
            next.rumble_off == p->rumble_off);
 }
@@ -148,7 +150,7 @@ static void formats(const char *path) {
     data[72] = STREAM_HEVC;
     put_bytes(d, data, 89);
     assert(vidaa_load(&p) && p.quality.codec == STREAM_HEVC && quality_mbps(p.quality) == 12);
-    assert(!p.quality.stock_buffer && !strcmp(p.log_ip, address));
+    assert(!p.legacy_buffer && !strcmp(p.log_ip, address));
     assert(!p.touch_off && !p.rumble_off);
     check_saved(d, &p);
     data[71] = 0;
@@ -165,7 +167,7 @@ static void formats(const char *path) {
     data[73] = 1;
     memcpy(data + 74, address, sizeof address);
     put_bytes(d, data, 90);
-    assert(vidaa_load(&p) && p.quality.stock_buffer && quality_delay(p.quality) == 150);
+    assert(vidaa_load(&p) && p.legacy_buffer && quality_delay(p.quality) == 150);
     assert(!p.touch_off && !p.rumble_off);
     assert(p.quality.codec == STREAM_HEVC && !strcmp(p.log_ip, address));
     check_saved(d, &p);
@@ -177,7 +179,7 @@ static void formats(const char *path) {
         options[74] = flags;
         put_bytes(d, options, 91);
         assert(vidaa_load(&p) && p.rumble_off == !!(flags & 1) && p.touch_off == !!(flags & 2));
-        assert(p.quality.stock_buffer && quality_delay(p.quality) == 150 && p.quality.codec == STREAM_HEVC);
+        assert(p.legacy_buffer && quality_delay(p.quality) == 150 && p.quality.codec == STREAM_HEVC);
         assert(!strcmp(p.log_ip, address) && p.english && p.paired && !memcmp(&p.pair, &fixture.pair, 62));
         assert(p.stats_corner == STATS_OFF);
         check_saved(d, &p);
@@ -215,7 +217,7 @@ static void formats(const char *path) {
     put_bytes(d, data, 89);
     assert(!vidaa_load(&p) && vidaa_storage_error() == EBADMSG);
     put_bytes(d, data, 90);
-    assert(vidaa_load(&p) && !p.quality.stock_buffer && quality_delay(p.quality) == 200);
+    assert(vidaa_load(&p) && !p.legacy_buffer && quality_delay(p.quality) == 200);
     p.quality.smoothing = 5;
     assert(vidaa_save(&p) && vidaa_load(&p) && quality_delay(p.quality) == 100);
     p.quality.smoothing = 6;
@@ -236,9 +238,11 @@ static void formats(const char *path) {
     p = fixture;
     p.quality.codec = STREAM_HEVC;
     assert(vidaa_save(&p) && vidaa_load(&p) && p.quality.codec == STREAM_HEVC && !p.log_ip[0]);
-    p.quality = (VideoQuality){.stock_buffer=1};
-    assert(vidaa_save(&p) && vidaa_load(&p) && p.quality.stock_buffer && !p.log_ip[0]);
-    p.quality.stock_buffer = 0;
+    p.legacy_buffer = 2;
+    assert(!vidaa_save(&p) && vidaa_storage_error() == EINVAL);
+    p.legacy_buffer = 1;
+    assert(vidaa_save(&p) && vidaa_load(&p) && p.legacy_buffer && !p.log_ip[0]);
+    p.legacy_buffer = 0;
     memcpy(p.log_ip, address, sizeof address);
     for (unsigned corner = STATS_OFF; corner < STATS_COUNT; ++corner) {
         p.stats_corner = corner;

@@ -23,14 +23,12 @@ static void paired(const Pair *pair, void *token) {
 }
 
 static void check_imported_ps5(const Pair *pair) {
-    CoreStoreInfo info = core_store_info(NULL);
-    assert(info.available && !info.corrupt && info.consoles == 1 && info.pairings == 1 && info.users == 1);
-    CoreConsoleEntry console;
-    CoreUserEntry user;
-    assert(core_list_consoles(NULL, &console, 1) == 1 && !console.ps4);
-    assert(!memcmp(&console.pair, pair, sizeof *pair));
-    assert(core_list_users(NULL, &user, 1) == 1 && !user.signed_in);
-    assert(!memcmp(user.account, pair->account, sizeof user.account));
+    CoreConsoleEntry consoles[2];
+    CoreUserEntry users[2];
+    assert(core_list_consoles(NULL, consoles, 2) == 1 && !consoles[0].ps4);
+    assert(!memcmp(&consoles[0].pair, pair, sizeof *pair));
+    assert(core_list_users(NULL, users, 2) == 1 && !users[0].signed_in);
+    assert(!memcmp(users[0].account, pair->account, sizeof users[0].account));
     assert(!core_has_psn_session(NULL) && !core_wan_ready(NULL, pair->account, pair->mac));
 }
 
@@ -47,7 +45,7 @@ static void upgrade_launch(const char *dir, const uint8_t old[91], enum UpgradeS
         assert(!memcmp(p.pair.registration, old + 30, 16) && !memcmp(p.pair.key, old + 46, 16));
         assert(!memcmp(p.pair.mac, old + 62, 6) && !memcmp(p.log_ip, old + 75, 16));
         assert(quality_height(p.quality) == 1080 && quality_fps(p.quality) == 30 && quality_mbps(p.quality) == 50);
-        assert(p.quality.smoothing == QUALITY_AUTO && p.quality.codec == STREAM_HDR && p.quality.stock_buffer);
+        assert(p.quality.smoothing == QUALITY_AUTO && p.quality.codec == STREAM_HDR && p.legacy_buffer);
         assert(p.rumble_off && !p.touch_off && vidaa_load_route() == ROUTE_LAN_ONLY);
         assert(p.stats_corner == (step == REOPEN_HT07 ? STATS_BOTTOM_LEFT : STATS_OFF));
         const char *path = vidaa_data_dir();
@@ -58,8 +56,9 @@ static void upgrade_launch(const char *dir, const uint8_t old[91], enum UpgradeS
             struct rlimit limit = {0, 0};
             assert(signal(SIGXFSZ, SIG_IGN) != SIG_ERR && !setrlimit(RLIMIT_FSIZE, &limit));
             assert(!core_migrate_pair(path, &p.pair));
-            CoreStoreInfo info = core_store_info(NULL);
-            assert(info.available && !info.corrupt && !info.users && !info.consoles && !info.pairings);
+            CoreUserEntry user;
+            CoreConsoleEntry console;
+            assert(!core_list_users(NULL, &user, 1) && !core_list_consoles(NULL, &console, 1));
             _exit(0);
         }
         if (step != IMPORT_HT06) check_imported_ps5(&p.pair);
@@ -132,33 +131,32 @@ static void check_persistent_stores(void) {
     memset(p.registration, 'R', sizeof p.registration);
     memset(p.key, 0x5a, sizeof p.key);
 
-    /* Empty store starts clean. */
-    CoreStoreInfo info = core_store_info(dir);
-    assert(info.available && !info.corrupt && !info.users && !info.consoles && !info.pairings);
+    CoreUserEntry users[4];
+    CoreConsoleEntry listed[4] = {0};
+    assert(!core_list_users(dir, users, 4) && !core_list_consoles(dir, listed, 4));
 
-    /* Migration is idempotent and creates owner-only dir/files. */
-    assert(core_migrate_pair(dir, &p));
-    assert(core_migrate_pair(dir, &p));
-    info = core_store_info(dir);
-    assert(info.available && !info.corrupt && info.users == 1 && info.consoles == 1 && info.pairings == 1);
-
-    /* Multi-console and multi-user: add a PS4 under a second PSN account. */
-    CoreConsoleEntry ps4 = {.ps4 = true, .name = "Bedroom PS4",
-        .pair = {.ip = "10.20.30.41", .mac = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
-                 .account = {9, 8, 7, 6, 5, 4, 3, 2}}};
-    memset(ps4.pair.registration, 'P', sizeof ps4.pair.registration);
-    memset(ps4.pair.key, 0x42, sizeof ps4.pair.key);
-    assert(core_save_console(dir, &ps4));
-    /* Saving again with empty name must preserve existing console name. */
-    CoreConsoleEntry ps4_update = ps4;
-    ps4_update.name[0] = 0;
-    assert(core_save_console(dir, &ps4_update));
-    assert(core_psn_qr_poll(NULL) == CORE_QR_IDLE);
+    /* HC01 with a named PS4 and no pairings. Import must preserve its
+     * generation, address and name when adding the second user's keys. */
+    const uint8_t hc01[] = {
+        'H','C','0','1', 1,0,0,0, 0xaa,0xbb,0xcc,0xdd,0xee,0xff,
+        2,4, 11,0,0,0,'B','e','d','r','o','o','m',' ','P','S','4',
+        1, 11,0,0,0,'1','0','.','2','0','.','3','0','.','4','1', 0,0,0,0
+    };
+    char path[256];
     uint8_t acc2[8] = {9,8,7,6,5,4,3,2};
     assert(core_save_home_user(dir, acc2, "Player 2"));
-    CoreUserEntry users[4];
-    assert(core_list_users(dir, users, 4) >= 2);
-    CoreConsoleEntry listed[4] = {0};
+    snprintf(path, sizeof path, "%s/core/consoles.bin", dir);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0 && write(fd, hc01, sizeof hc01) == (ssize_t)sizeof hc01 && !close(fd));
+    assert(core_migrate_pair(dir, &p) && core_migrate_pair(dir, &p));
+    assert(core_list_consoles(dir, listed, 4) == 1 && !listed[0].ps4);
+    CoreConsoleEntry ps4 = {.pair = {.ip = "10.20.30.41", .mac = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff}}};
+    memcpy(ps4.pair.account, acc2, sizeof acc2);
+    memset(ps4.pair.registration, 'P', sizeof ps4.pair.registration);
+    memset(ps4.pair.key, 0x42, sizeof ps4.pair.key);
+    assert(core_migrate_pair(dir, &ps4.pair));
+    assert(core_psn_qr_poll(NULL) == CORE_QR_IDLE);
+    assert(core_list_users(dir, users, 4) == 2);
     assert(core_list_consoles(dir, listed, 4) == 2);
     assert(!listed[0].ps4 && listed[1].ps4 && !strcmp(listed[1].name, "Bedroom PS4"));
     assert(!*listed[0].user && !strcmp(listed[1].user, "Player 2"));
@@ -167,9 +165,11 @@ static void check_persistent_stores(void) {
     CoreConsoleEntry sibling = listed[0];
     memcpy(sibling.pair.account, acc2, sizeof acc2);
     ++sibling.pair.key[0];
-    assert(core_save_console(dir, &sibling));
-    info = core_store_info(dir);
-    assert(info.consoles == 2 && info.pairings == 3);
+    assert(core_migrate_pair(dir, &sibling.pair));
+    uint8_t header[8];
+    fd = open(path, O_RDONLY);
+    assert(fd >= 0 && read(fd, header, sizeof header) == (ssize_t)sizeof header && !close(fd));
+    assert(!memcmp(header, "HC01\2\0\0\0", sizeof header));
     assert(core_list_consoles(dir, listed, 4) == 3);
     assert(!listed[2].ps4 && !strcmp(listed[2].user, "Player 2"));
     assert(!memcmp(&listed[2].pair, &sibling.pair, sizeof p));
@@ -188,7 +188,6 @@ static void check_persistent_stores(void) {
     assert(core_remove_console(dir, ps4.pair.account, ps4.pair.mac));
     assert(core_list_consoles(dir, listed, 4) == 1 && !listed[0].ps4);
 
-    char path[256];
     struct stat st;
     snprintf(path, sizeof path, "%s/core", dir);
     assert(stat(path, &st) == 0 && (st.st_mode & 0777) == 0700);
@@ -224,10 +223,9 @@ static void check_persistent_stores(void) {
 
     /* Corrupt file is reported and never overwritten by migration. */
     snprintf(path, sizeof path, "%s/core/consoles.bin", dir);
-    int fd = open(path, O_WRONLY | O_TRUNC);
+    fd = open(path, O_WRONLY | O_TRUNC);
     assert(fd >= 0 && write(fd, "BAD!", 4) == 4 && close(fd) == 0);
-    info = core_store_info(dir);
-    assert(!info.available && info.corrupt);
+    assert(!core_list_consoles(dir, listed, 4));
     assert(!core_migrate_pair(dir, &p));
     char check[8] = {0};
     fd = open(path, O_RDONLY);
@@ -236,9 +234,9 @@ static void check_persistent_stores(void) {
 
     /* Symlink is refused. */
     assert(unlink(path) == 0);
-    assert(symlink("/etc/passwd", path) == 0);
-    info = core_store_info(dir);
-    assert(!info.available && info.corrupt);
+    assert(symlink("missing.bin", path) == 0);
+    assert(!core_list_consoles(dir, listed, 4) && !core_migrate_pair(dir, &p));
+    assert(!lstat(path, &st) && S_ISLNK(st.st_mode));
     assert(unlink(path) == 0);
 
     /* Clean up temp dir. */

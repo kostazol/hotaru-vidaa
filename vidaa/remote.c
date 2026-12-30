@@ -5,7 +5,6 @@
 #include "media.h"
 #include "software.h"
 #include "hotaru_queue.h"
-#include "../src/media/pacer.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -137,7 +136,6 @@ static void close_window(uint32_t now, bool initial) {
         g_video.core.socket_buffer = stats.socket_buffer;
         g_video.core.late_reads = stats.late_reads;
         g_video.core.longest_read_gap_us = stats.longest_read_gap_us;
-        g_video.rcvbuf_after = stats.socket_buffer;
     }
     g_video.queue_drops = current.queue_drops;
     g_video.audio_drops = current.audio_drops;
@@ -187,7 +185,6 @@ void remote_set_ps4(bool ps4) {
 void remote_set_route(RouteMode mode) {
     if (mode >= ROUTE_LAN_ONLY && mode <= ROUTE_INTERNET) g_route = mode;
 }
-RouteMode remote_route(void) { return g_route; }
 bool remote_wan_ready(const Pair *pair) {
     return pair && core_wan_ready(NULL, pair->account, pair->mac);
 }
@@ -221,16 +218,6 @@ static struct {
     uint32_t last, sent;
     bool active;
 } g_rumble;
-static void haptics(const uint8_t *data, size_t size, void *token) {
-    if (token != attempt_token() || !data || size < 4 || size > 4096) return;
-    dualsense_samples(data, size);
-    pthread_mutex_lock(&g_lock);
-    uint8_t level;
-    if (haptic_feed(&g_rumble.acc, data, size, &level)) g_rumble.left = g_rumble.right = level;
-    g_rumble.last = vidaa_time();
-    g_rumble.active = true;
-    pthread_mutex_unlock(&g_lock);
-}
 
 static bool rumble_locked(uint32_t now, uint8_t *left, uint8_t *right) {
     if (g_rumble.active && (int32_t)(now - g_rumble.last) >= 120) {
@@ -269,16 +256,6 @@ static void gap(void *token) {
     if (token != attempt_token() || atomic_load(&g_stopping)) return;
     pthread_mutex_lock(&g_lock);
     ++g_video.fec_failures;
-    pthread_mutex_unlock(&g_lock);
-}
-static void rumble(uint8_t left, uint8_t right, void *token) {
-    if (token != attempt_token() || atomic_load(&g_stopping)) return;
-    pthread_mutex_lock(&g_lock);
-    g_rumble.left = left;
-    g_rumble.right = right;
-    g_rumble.last = vidaa_time();
-    g_rumble.active = true;
-    haptic_reset(&g_rumble.acc);
     pthread_mutex_unlock(&g_lock);
 }
 typedef struct {
@@ -334,7 +311,7 @@ static void reset_extra_seats(void) {
     pthread_mutex_unlock(&g_lock);
 }
 static void seat_haptics(unsigned seat, const uint8_t *data, size_t size, void *token) {
-    if (token != attempt_token() || atomic_load(&g_stopping)) return;
+    if (seat >= VIDAA_MAX_PADS || token != attempt_token() || atomic_load(&g_stopping)) return;
     dualsense_samples_slot(seat, data, size);
     pthread_mutex_lock(&g_lock);
     uint8_t level;
@@ -342,7 +319,7 @@ static void seat_haptics(unsigned seat, const uint8_t *data, size_t size, void *
         if (haptic_feed(&g_rumble.acc, data, size, &level)) g_rumble.left = g_rumble.right = level;
         g_rumble.last = vidaa_time();
         g_rumble.active = true;
-    } else if (seat < VIDAA_MAX_PADS) {
+    } else {
         if (haptic_feed(&g_extra_seats[seat - 1].acc, data, size, &level))
             g_extra_seats[seat - 1].left = g_extra_seats[seat - 1].right = level;
         g_extra_seats[seat - 1].rumble_last = vidaa_time();
@@ -377,15 +354,22 @@ static void seat_event(unsigned seat, bool joined, int refusal, void *token) {
     if (!joined) dualsense_play_slot(seat, false, false);
 }
 static void seat_rumble(unsigned seat, uint8_t left, uint8_t right, void *token) {
-    if (token != attempt_token() || atomic_load(&g_stopping)) return;
-    if (seat == 0) { rumble(left, right, token); return; }
-    if (seat >= VIDAA_MAX_PADS) return;
+    if (seat >= VIDAA_MAX_PADS || token != attempt_token() || atomic_load(&g_stopping)) return;
     pthread_mutex_lock(&g_lock);
-    g_extra_seats[seat - 1].left = left;
-    g_extra_seats[seat - 1].right = right;
-    g_extra_seats[seat - 1].rumble_last = vidaa_time();
-    g_extra_seats[seat - 1].rumble_active = true;
-    haptic_reset(&g_extra_seats[seat - 1].acc);
+    if (seat == 0) {
+        g_rumble.left = left;
+        g_rumble.right = right;
+        g_rumble.last = vidaa_time();
+        g_rumble.active = true;
+        haptic_reset(&g_rumble.acc);
+    } else {
+        ExtraSeat *s = &g_extra_seats[seat - 1];
+        s->left = left;
+        s->right = right;
+        s->rumble_last = vidaa_time();
+        s->rumble_active = true;
+        haptic_reset(&s->acc);
+    }
     pthread_mutex_unlock(&g_lock);
 }
 static void seat_triggers(unsigned seat, const TriggerEffects *effects, void *token) {
@@ -1178,7 +1162,6 @@ void remote_seat_cancel(unsigned seat) {
     if (g_active && !g_headless_rest && seat && seat < VIDAA_MAX_PADS)
         leave_seat(seat, true);
 }
-int remote_nat_type(void) { return core_nat_type(); }
 bool remote_save_home_user(const uint8_t account[8], const char *name) {
     return account && core_save_home_user(NULL, account, name);
 }
@@ -1200,7 +1183,7 @@ void remote_psn_qr_cancel(void) { core_psn_qr_cancel(); }
 void remote_pad(const VidaaPad *p, bool touch_off) {
     if (!g_active || g_headless_rest) return;
     VidaaPad input = p ? filter_input(*p, touch_off) : (VidaaPad){0};
-    core_input(&input);
+    core_input_seat(0, &input);
     if (g_live && p) observe_input(0, &input);
     sync_extra_seats(p != NULL, touch_off);
 }
@@ -1243,12 +1226,6 @@ size_t remote_list_consoles(SavedConsoleInfo *out, size_t max) {
     }
     return n;
 }
-bool remote_save_console(const Pair *pair, bool ps4, const char *name) {
-    if (!pair) return false;
-    CoreConsoleEntry entry = {.pair = *pair, .ps4 = ps4};
-    if (name && *name) snprintf(entry.name, sizeof entry.name, "%s", name);
-    return core_save_console(NULL, &entry);
-}
 bool remote_remove_console(const Pair *pair) {
     return pair && core_remove_console(NULL, pair->account, pair->mac);
 }
@@ -1269,15 +1246,9 @@ void remote_login(const char *pin) {
     core_pin(pin);
 }
 
-static void triggers(const TriggerEffects *effects, void *token) { seat_triggers(0, effects, token); }
-static void lightbar(uint8_t r, uint8_t g, uint8_t b, void *token) { seat_lightbar(0, r, g, b, token); }
-static void player_leds(uint8_t player, void *token) { seat_player_leds(0, player, token); }
-
 static const CoreCallbacks callbacks = {
     .paired = registered, .event = event, .video = video_frame, .gap = gap,
-    .format = audio_header, .audio = audio_frame, .haptics = haptics,
-    .rumble = rumble, .triggers = triggers, .lightbar = lightbar,
-    .player_leds = player_leds, .blocked = display_changed,
+    .format = audio_header, .audio = audio_frame, .blocked = display_changed,
     .seat_event = seat_event, .seat_haptics = seat_haptics, .seat_rumble = seat_rumble,
     .seat_triggers = seat_triggers, .seat_lightbar = seat_lightbar, .seat_player_leds = seat_player_leds,
 };
@@ -1319,7 +1290,7 @@ void remote_stop(void) {
     begin_attempt();
     g_close.leaving_players = false;
     if (g_live && !g_headless_rest) {
-        core_input(&(VidaaPad){0});
+        core_input_seat(0, &(VidaaPad){0});
         for (unsigned seat = 1; seat < VIDAA_MAX_PADS; ++seat) {
             pthread_mutex_lock(&g_lock);
             ExtraSeat *s = &g_extra_seats[seat-1];

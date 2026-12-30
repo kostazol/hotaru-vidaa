@@ -45,7 +45,7 @@ read -r -a libs < "$deps/link.txt"
     -Wl,-rpath,"$PWD/$out" -o "$tests/core-arm"
 compile_queue_test "$CC" -arm
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" \
-    vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c vidaa/dualsense.c src/media/pacer.c src/input/haptic.c "$tests/feeder-arm.o" \
+    vidaa/test_remote.c vidaa/settings.c vidaa/hotaru_queue.c vidaa/dualsense.c src/input/haptic.c "$tests/feeder-arm.o" \
     -o "$tests/session-arm" "$deps/lib/libopus.a" -lpthread -ldl -lm
 "$CC" -std=c11 "${common[@]}" -I"$out" vidaa/test_model.c vidaa/model.c vidaa/diagnostics.c vidaa/settings.c -o "$tests/model-arm"
 "$CC" -std=gnu11 "${common[@]}" -isystem "$deps/include" vidaa/test_software.c vidaa/software.c \

@@ -413,7 +413,6 @@ size_t remote_list_consoles(SavedConsoleInfo *out, size_t max) {
     memcpy(out, saved_profiles, saved_count * sizeof *out);
     return saved_count;
 }
-bool remote_save_console(const Pair *pair, bool ps4, const char *name) { (void)pair; (void)ps4; (void)name; return true; }
 bool remote_remove_console(const Pair *pair) {
     if (remove_failed) return false;
     for (size_t i = 0; i < saved_count; ++i)
@@ -2685,9 +2684,9 @@ static void quality_test(void) {
     assert(m.draft_quality.codec == STREAM_AVC);
     vidaa_key(&m, VIDAA_LEFT);
     vidaa_key(&m, VIDAA_DOWN);
-    assert(m.focus == 5 && !m.draft_quality.stock_buffer);
+    assert(m.focus == 5);
     vidaa_key(&m, VIDAA_OK);
-    assert(!m.draft_quality.stock_buffer && !m.preset);
+    assert(!m.preset);
     vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_DOWN);
     vidaa_key(&m, VIDAA_OK);
@@ -2695,7 +2694,7 @@ static void quality_test(void) {
     assert(vidaa_load(&remembered) && quality_height(remembered.quality) == 1080 &&
            quality_fps(remembered.quality) == 30 && quality_mbps(remembered.quality) == 50 &&
            quality_delay(remembered.quality) == 120 && remembered.quality.codec == STREAM_HDR &&
-           !remembered.quality.stock_buffer && !strcmp(remembered.log_ip, HOST));
+           !remembered.legacy_buffer && !strcmp(remembered.log_ip, HOST));
     assert(vidaa_save(&(Profile){0}));
 }
 

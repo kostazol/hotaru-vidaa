@@ -140,7 +140,8 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         used += len;
     }
     int n = snprintf(out, LAN_REPORT_SIZE,
-        "%s\nT11 %u %u %u %u %u %u\n"
+        /* Preserve the three legacy tuning fields. Core owns the socket. */
+        "%s\nT11 0 0 %u 0 %u %u\n"
         "W %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "AV %u %u %u %u %u %u %u\n"
         "MI2 %u %u %u %u %u %u %u %u %u\n"
@@ -158,7 +159,7 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         "CLOCK %u %u\n%s\n"
         "PLAY %u %u %u %u %u %u %u %u %u %u\n"
         "HDRCAP %u %u",
-        m->report, v->rcvbuf_before, v->rcvbuf_target, v->rcvbuf_after, (unsigned)v->rcvbuf_set,
+        m->report, v->core.socket_buffer,
         (unsigned)v->drops_known, v->socket_drops,
         w->number, w->ms, w->frames, w->kib, w->fps10, w->kbps, w->lost, w->fec, w->restarts,
         (unsigned)w->drops_known, w->drops, w->gap_ms, w->gap50, w->gap100, w->queue_ms,

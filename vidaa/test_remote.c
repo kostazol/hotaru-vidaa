@@ -21,7 +21,6 @@ static atomic_bool block_join, joining;
 bool core_init(void) { return true; }
 void core_set_data_dir(const char *dir) { (void)dir; }
 void core_set_ps4(bool ps4) { (void)ps4; }
-CoreStoreInfo core_store_info(const char *dir) { (void)dir; return (CoreStoreInfo){0}; }
 static unsigned imports;
 static bool import_failed;
 bool core_migrate_pair(const char *dir, const Pair *p) {
@@ -30,7 +29,6 @@ bool core_migrate_pair(const char *dir, const Pair *p) {
     return !import_failed;
 }
 size_t core_list_consoles(const char *dir, CoreConsoleEntry *out, size_t max) { (void)dir; (void)out; (void)max; return 0; }
-bool core_save_console(const char *dir, const CoreConsoleEntry *e) { (void)dir; (void)e; return true; }
 bool core_update_console_address(const Pair *p, bool ps4) { (void)p; (void)ps4; return true; }
 bool core_sign_out_all(const char *dir) { (void)dir; return true; }
 bool core_has_psn_session(const char *dir) { (void)dir; return false; }
@@ -83,14 +81,12 @@ Result core_start_wan(const Pair *p, unsigned height, unsigned fps, unsigned mbp
 bool core_wan_ready(const char *dir, const uint8_t a[8], const uint8_t m[6]) {
     (void)dir; (void)a; (void)m; return true;
 }
-int core_nat_type(void) { return 2; }
 Result core_rest_start(const Pair *p, const CoreCallbacks *cb, void *token) {
     assert(p && cb);
     net = *cb; net_token = token;
     stats = (CoreStats){.available=true,.connecting=true};
     return fail_start ? IO_ERROR : WAIT;
 }
-void core_input(const VidaaPad *p) { input = *p; }
 static unsigned seat_adds, seat_removes;
 static bool refuse_during_add, busy_during_remove;
 static uint8_t seat_account[VIDAA_MAX_PADS];
@@ -248,8 +244,7 @@ static void send_media(void) {
 }
 
 static void check_pacing(unsigned stall, unsigned delay, unsigned expected_resets) {
-    pacer_t pacer;
-    pacer_reset(&pacer);
+    VidaaPacer pacer = {0};
     double period = 1000.0 / 60;
     unsigned previous = 0, resets = 0;
     for (unsigned i = 0; i < 3600; ++i) {
@@ -257,9 +252,12 @@ static void check_pacing(unsigned stall, unsigned delay, unsigned expected_reset
         unsigned phase = sent % 500;
         unsigned arrival = phase < stall ? sent - phase + stall : sent;
         unsigned before = pacer.restarts;
-        unsigned due = (unsigned)pacer_schedule(&pacer, arrival + 1, period, delay) - 1;
-        assert(due >= arrival && due - arrival <= delay);
+        unsigned due = (unsigned)vidaa_pacer_schedule(&pacer, arrival + 1, period, delay, false) - 1;
+        /* Starting inside a burst allows one frame of phase correction
+         * while the VIDAA scheduler learns the arrival timeline. */
+        assert(due >= arrival && due - arrival <= delay + period);
         if (i >= 2400) {
+            assert(due - arrival <= delay);
             resets += pacer.restarts - before;
             if (!expected_resets) assert(due - previous >= 16 && due - previous <= 17);
         }
@@ -512,6 +510,43 @@ static void check_audio_reserve(Pair *p) {
     assert(!trace_enabled);
 }
 
+static void check_seat_feedback(void) {
+    /* Seat 1 is waiting for its PIN. Exercise the primary and seat 2
+     * through the same callbacks without touching the pending seat. */
+    assert(net.seat_haptics && net.seat_rumble && net.seat_triggers &&
+           net.seat_lightbar && net.seat_player_leds);
+    const uint8_t primary[] = {0, 64, 0, 0}, extra[] = {0, 32, 0, 0};
+    const TriggerEffects effects = {.left = {5}, .right = {5}};
+    DualSenseStatus before[3];
+    for (unsigned i = 0; i < 3; ++i) before[i] = dualsense_status_slot(i);
+    for (unsigned i = 0; i < HAPTIC_FRAMES; ++i) {
+        net.seat_haptics(0, primary, sizeof primary, net_token);
+        net.seat_haptics(2, extra, sizeof extra, net_token);
+    }
+    assert(g_rumble.left == 128 && g_rumble.right == 128);
+    assert(g_extra_seats[1].left == 64 && g_extra_seats[1].right == 64);
+    for (unsigned i = 0; i < 3; i += 2) {
+        net.seat_triggers(i, &effects, net_token);
+        net.seat_lightbar(i, 20, 40, 60, net_token);
+        net.seat_player_leds(i, i + 1, net_token);
+    }
+    net.seat_haptics(0, extra, sizeof extra, &net);
+    net.seat_triggers(2, &effects, &net);
+    for (unsigned i = 0; i < 3; ++i) {
+        const DualSenseStatus after = dualsense_status_slot(i);
+        assert(after.effects_received == before[i].effects_received + (i != 1));
+        assert(after.haptics_received == before[i].haptics_received + (i != 1 ? HAPTIC_FRAMES : 0));
+    }
+    net.seat_rumble(0, 20, 30, net_token);
+    net.seat_rumble(2, 40, 50, net_token);
+    net.seat_rumble(0, 0, 0, &net);
+    assert(g_rumble.left == 20 && g_rumble.right == 30);
+    assert(g_extra_seats[1].left == 40 && g_extra_seats[1].right == 50);
+    net.seat_rumble(0, 0, 0, net_token);
+    assert(!g_rumble.left && !g_rumble.right && g_extra_seats[1].right == 50);
+    net.seat_rumble(2, 0, 0, net_token);
+}
+
 static void check_extra_seats(Pair *p) {
     assert(!remote_go_home());
     assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
@@ -552,6 +587,7 @@ static void check_extra_seats(Pair *p) {
     assert(g_extra_seats[0].active && !seat_removes);
     net.seat_event(1, false, -1, net_token);
     net.seat_event(2, true, 0, net_token);
+    check_seat_feedback();
     bool rejected;
     assert(remote_seat_passcode_needed(&rejected) == 1 && !rejected);
     remote_seat_login(1, "0429");
@@ -766,7 +802,6 @@ int main(void) {
     assert(!opened && !g_queue && !g_active);
     fail_start = false;
     remote_set_route(ROUTE_INTERNET);
-    assert(remote_route() == ROUTE_INTERNET);
     unsigned wan_before = wan_starts;
     assert(remote_connect(&p,(VideoQuality){0})==WAIT && wan_starts == wan_before + 1);
     remote_set_route(ROUTE_LAN_ONLY);

@@ -49,9 +49,6 @@ static FILE *fake_fopen(const char *, const char *);
 #undef open
 #undef clock_gettime
 
-void dualsense_attach(const DualSenseIdentity *identity) { (void)identity; }
-void dualsense_detach(void) {}
-DualSenseStatus dualsense_status(void) { return (DualSenseStatus){0}; }
 void dualsense_attach_slot(unsigned slot, const DualSenseIdentity *identity) { (void)slot; (void)identity; }
 void dualsense_detach_slot(unsigned slot) { (void)slot; }
 DualSenseStatus dualsense_status_slot(unsigned slot) { (void)slot; return (DualSenseStatus){0}; }

@@ -294,26 +294,24 @@ public:
         SeatSlot& slot = seats[idx];
         if (const auto *hi = std::get_if<controllers::HapticIntensity>(&feedback.fact)) {
             slot.haptic_level = hi->level;
-            if (slot.haptic_level == controllers::FeedbackIntensity::off) {
-                if (cb.seat_rumble) cb.seat_rumble(idx, 0, 0, token);
-                else if (idx == 0 && cb.rumble) cb.rumble(0, 0, token);
-            }
+            if (slot.haptic_level == controllers::FeedbackIntensity::off && cb.seat_rumble)
+                cb.seat_rumble(idx, 0, 0, token);
         }
         if (const auto *ti = std::get_if<controllers::TriggerIntensity>(&feedback.fact)) {
             slot.trigger_level = ti->level;
-            if (slot.trigger_level == controllers::FeedbackIntensity::off) {
+            if (slot.trigger_level == controllers::FeedbackIntensity::off && cb.seat_triggers) {
                 ::TriggerEffects off{};
                 off.left[0] = off.right[0] = 5;
-                if (cb.seat_triggers) cb.seat_triggers(idx, &off, token);
-                else if (idx == 0 && cb.triggers) cb.triggers(&off, token);
+                cb.seat_triggers(idx, &off, token);
             }
         }
         const int gain = gain_q8(slot.haptic_level);
-        if (const auto *h = std::get_if<controllers::HapticAudio>(&feedback.fact); h && gain && (cb.seat_haptics || (idx == 0 && cb.haptics))) {
+        if (const auto *h = std::get_if<controllers::HapticAudio>(&feedback.fact);
+            h && gain && cb.seat_haptics && h->playable()) {
             auto pcm = h->pcm;
             const uint8_t *data = reinterpret_cast<const uint8_t *>(pcm.data());
             uint8_t scaled[controllers::HapticAudio::max_bytes];
-            if (gain != 256 && pcm.size() <= controllers::HapticAudio::max_bytes && pcm.size() % 2 == 0) {
+            if (gain != 256) {
                 for (std::size_t i = 0; i + 1 < pcm.size(); i += 2) {
                     auto v = static_cast<int16_t>(static_cast<uint16_t>(std::to_integer<uint8_t>(pcm[i])) |
                                                   static_cast<uint16_t>(std::to_integer<uint8_t>(pcm[i + 1])) << 8);
@@ -323,36 +321,27 @@ public:
                 }
                 data = scaled;
             }
-            if (cb.seat_haptics) cb.seat_haptics(idx, data, pcm.size(), token);
-            else if (idx == 0 && cb.haptics) cb.haptics(data, pcm.size(), token);
+            cb.seat_haptics(idx, data, pcm.size(), token);
         }
-        if (const auto *r = std::get_if<controllers::Rumble>(&feedback.fact); r) {
+        if (const auto *r = std::get_if<controllers::Rumble>(&feedback.fact); r && cb.seat_rumble) {
             const auto l = static_cast<uint8_t>(r->left * gain / 256);
             const auto rr = static_cast<uint8_t>(r->right * gain / 256);
-            if (cb.seat_rumble) cb.seat_rumble(idx, l, rr, token);
-            else if (idx == 0 && cb.rumble) cb.rumble(l, rr, token);
+            cb.seat_rumble(idx, l, rr, token);
         }
         if (const auto *t = std::get_if<controllers::TriggerEffects>(&feedback.fact); t &&
-            slot.trigger_level != controllers::FeedbackIntensity::off) {
+            cb.seat_triggers && slot.trigger_level != controllers::FeedbackIntensity::off) {
             auto packed = t->packed();
             ::TriggerEffects out{};
             std::memcpy(out.left, packed.data(), 11);
             std::memcpy(out.right, packed.data() + 11, 11);
-            if (cb.seat_triggers) cb.seat_triggers(idx, &out, token);
-            else if (idx == 0 && cb.triggers) cb.triggers(&out, token);
+            cb.seat_triggers(idx, &out, token);
         }
-        if (const auto *lb = std::get_if<controllers::Lightbar>(&feedback.fact); lb) {
-            if (cb.seat_lightbar) cb.seat_lightbar(idx, lb->colour.red, lb->colour.green, lb->colour.blue, token);
-            else if (idx == 0 && cb.lightbar) cb.lightbar(lb->colour.red, lb->colour.green, lb->colour.blue, token);
-        }
-        if (const auto *sc = std::get_if<controllers::SeatConfirmed>(&feedback.fact); sc) {
-            if (cb.seat_lightbar) cb.seat_lightbar(idx, sc->colour.red, sc->colour.green, sc->colour.blue, token);
-            else if (idx == 0 && cb.lightbar) cb.lightbar(sc->colour.red, sc->colour.green, sc->colour.blue, token);
-        }
-        if (const auto *pl = std::get_if<controllers::PlayerLeds>(&feedback.fact); pl) {
-            if (cb.seat_player_leds) cb.seat_player_leds(idx, pl->player, token);
-            else if (idx == 0 && cb.player_leds) cb.player_leds(pl->player, token);
-        }
+        if (const auto *lb = std::get_if<controllers::Lightbar>(&feedback.fact); lb && cb.seat_lightbar)
+            cb.seat_lightbar(idx, lb->colour.red, lb->colour.green, lb->colour.blue, token);
+        if (const auto *sc = std::get_if<controllers::SeatConfirmed>(&feedback.fact); sc && cb.seat_lightbar)
+            cb.seat_lightbar(idx, sc->colour.red, sc->colour.green, sc->colour.blue, token);
+        if (const auto *pl = std::get_if<controllers::PlayerLeds>(&feedback.fact); pl && cb.seat_player_leds)
+            cb.seat_player_leds(idx, pl->player, token);
         if (std::holds_alternative<controllers::MotionReset>(feedback.fact)) slot.reset_motion = true;
         if (const auto *m = std::get_if<controllers::MotionSettings>(&feedback.fact)) {
             slot.tilt = m->tilt_correction != 0;
@@ -481,55 +470,6 @@ CORE_EXPORT bool core_update_console_address(const Pair *pair, bool ps4) {
         }
     } catch (...) {}
     return false;
-}
-
-CORE_EXPORT bool core_save_console(const char *dir, const CoreConsoleEntry *entry) {
-    if (!entry) return false;
-    std::string target = dir && *dir ? dir : current_data_dir();
-    if (target.empty()) return false;
-    try {
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
-        hotaru_vidaa::stores::FileConsoleStore consoles(target);
-        auto home = creds.load_home_users();
-        auto saved = consoles.load_saved_consoles();
-        if (!home || !saved) return false;
-        auto gen = entry->ps4 ? Generation::ps4 : Generation::ps5;
-        auto id = HardwareId::from_bytes(std::as_bytes(std::span(entry->pair.mac)));
-        auto host = Host::create(entry->pair.ip, gen);
-        if (!id || !host) return false;
-        auto account = AccountId::from_bytes(std::as_bytes(std::span(entry->pair.account)));
-        bool has_user = false;
-        for (const auto& u : *home) if (u.account == account) { has_user = true; break; }
-        if (!has_user && !creds.save(users::SavedHomeUser{account, "Local player"})) return false;
-        Firmware fw = Firmware::newest(gen);
-        std::optional<ConsoleName> name;
-        for (const auto& c : saved->consoles) {
-            if (c.hardware_id == *id) {
-                if (c.firmware.generation() == gen) fw = c.firmware;
-                name = c.name;
-                break;
-            }
-        }
-        if (entry->name[0]) {
-            if (auto renamed = ConsoleName::create(entry->name, ConsoleName::Source::renamed))
-                name = std::move(*renamed);
-        }
-        if (!name) name = ConsoleName::of(gen);
-        uint32_t key_type = 0;
-        std::optional<DeviceUid> uid;
-        for (const auto& sp : saved->pairings) {
-            if (sp.account == account && sp.console == *id) {
-                key_type = sp.keys.key_type();
-                uid = sp.device_uid;
-                break;
-            }
-        }
-        auto keys = PairingKeys::create(std::as_bytes(std::span(entry->pair.registration)),
-                                        std::as_bytes(std::span(entry->pair.key)), key_type);
-        if (!keys) return false;
-        return static_cast<bool>(consoles.save(SavedConsole{*id, fw, std::move(*name), *host})) &&
-               static_cast<bool>(consoles.save(SavedPairing{account, *id, std::move(*keys), uid}));
-    } catch (...) { return false; }
 }
 
 CORE_EXPORT size_t core_list_users(const char *dir, CoreUserEntry *out, size_t max) {
@@ -724,30 +664,6 @@ CORE_EXPORT bool core_remove_console(const char *dir, const uint8_t account[8], 
     } catch (...) { return false; }
 }
 
-CORE_EXPORT CoreStoreInfo core_store_info(const char *dir) {
-    CoreStoreInfo info{};
-    std::string target = dir && *dir ? dir : current_data_dir();
-    if (target.empty()) return info;
-    try {
-        hotaru_vidaa::stores::FileCredentialStore creds(target);
-        hotaru_vidaa::stores::FileConsoleStore consoles(target);
-        auto signed_in = creds.load_saved_users();
-        auto home = creds.load_home_users();
-        auto saved_consoles = consoles.load_saved_consoles();
-        if (!signed_in || !home || !saved_consoles) {
-            info.corrupt = true;
-            return info;
-        }
-        info.available = true;
-        info.users = static_cast<uint32_t>(signed_in->size() + home->size());
-        info.consoles = static_cast<uint32_t>(saved_consoles->consoles.size());
-        info.pairings = static_cast<uint32_t>(saved_consoles->pairings.size());
-    } catch (...) {
-        info.corrupt = true;
-    }
-    return info;
-}
-
 CORE_EXPORT bool core_migrate_pair(const char *dir, const Pair *pair) {
     if (!pair) return false;
     std::string target = dir && *dir ? dir : current_data_dir();
@@ -937,17 +853,6 @@ CORE_EXPORT bool core_wan_ready(const char *dir, const uint8_t account[8], const
     } catch (...) { return false; }
 }
 
-CORE_EXPORT int core_nat_type(void) {
-    try {
-        Context context;
-        if (!context.open()) return 0;
-        platform::StopSource stop;
-        auto res = context.core->play().nat_type(stop.token());
-        if (!res) return 0;
-        return static_cast<int>(*res);
-    } catch (...) { return 0; }
-}
-
 CORE_EXPORT Result core_rest_start(const Pair *pair, const CoreCallbacks *cb, void *token) {
     if (active || !pair || !cb) return IO_ERROR;
     try {
@@ -972,7 +877,6 @@ CORE_EXPORT Result core_rest_start(const Pair *pair, const CoreCallbacks *cb, vo
     } catch (...) { return IO_ERROR; }
 }
 
-CORE_EXPORT void core_input(const VidaaPad *pad) { core_input_seat(0, pad); }
 CORE_EXPORT void core_input_seat(unsigned seat, const VidaaPad *pad) {
     if (active && pad) try { active->pad(seat, *pad); } catch (...) {}
 }

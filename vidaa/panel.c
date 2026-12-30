@@ -10,7 +10,6 @@
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -45,7 +44,7 @@ static bool internal_panel(const char *name) {
     return *index && !index[strspn(index, "0123456789")];
 }
 
-static PanelHdr panel_read(const char *drm, const char *catalog) {
+static PanelHdr panel_read(const char *drm) {
     PanelHdr cap = {0};
     DIR *root = opendir(drm);
     if (!root) check_access(&cap);
@@ -83,23 +82,11 @@ static PanelHdr panel_read(const char *drm, const char *catalog) {
         }
         closedir(root);
     }
-    /* A declaration in the tvinfo catalogue is useful for diagnosing
-     * firmware access, but is not a returned HDR capability value. */
-    char *text = malloc(65537);
-    if (text) {
-        size_t n = read_attr(&cap, AT_FDCWD, catalog, text, 65536);
-        text[n] = 0;
-        if (n) cap.flags |= HDR_CATALOG;
-        if (strstr(text, "\"supportHDR\"")) cap.flags |= HDR_KEY;
-        if (strstr(text, "\"supportHdrAndDolbyVision\"")) cap.flags |= HDR_DV_KEY;
-        free(text);
-    }
     return cap;
 }
 
 PanelHdr panel_probe(void) {
-    PanelHdr cap = panel_read("/sys/class/drm",
-        "/APPS/pkgs/tv.vidaa.jsservice.basic/current/services/tvinfo/tvinfo_biz.json");
+    PanelHdr cap = panel_read("/sys/class/drm");
     fprintf(stderr, "HDRCAP %u %u (startup, %s)\n", (unsigned)cap.state, (unsigned)cap.flags,
             cap.state == PANEL_HDR10_ADVERTISED ? "HDR10 advertised" :
             cap.state == PANEL_OTHER_HDR ? "other HDR metadata" : "unknown");

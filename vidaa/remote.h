@@ -41,9 +41,7 @@ typedef struct {
     unsigned codec, stream;
     uint32_t kib, fec_failures, idr_pending;
     uint32_t received, lost, repaired, queue_drops, queue_peak, gap_ms, push_ms, shown, paced_restarts;
-    /* SO_RCVBUF values in bytes as reported by the kernel, zero if unavailable. */
-    unsigned rcvbuf_before, rcvbuf_target, rcvbuf_after;
-    bool rcvbuf_set, drops_known;
+    bool drops_known;
     uint32_t socket_drops, queue_ms, delay_ms, audio_drops, audio_peak, audio_skips, audio_errors, idr_requests;
     VideoWindow window;
     RecoveryStats recovery;
@@ -86,7 +84,6 @@ bool remote_init(void);
 bool remote_storage_dir(const char *dir, const Pair *legacy_pair);
 void remote_set_ps4(bool ps4);
 void remote_set_route(RouteMode mode);
-RouteMode remote_route(void);
 bool remote_wan_ready(const Pair *pair);
 bool remote_link(const Pair *target, uint32_t pin);
 bool remote_wake(const Pair *pair);
@@ -116,7 +113,6 @@ void remote_wait_for_extra_input(void);
 unsigned remote_seat_passcode_needed(bool *rejected);
 void remote_seat_login(unsigned seat, const char *pin);
 void remote_seat_cancel(unsigned seat);
-int remote_nat_type(void);
 bool remote_save_home_user(const uint8_t account[8], const char *name);
 bool remote_sign_out_all(void);
 bool remote_has_psn_session(void);

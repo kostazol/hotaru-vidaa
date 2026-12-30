@@ -195,7 +195,7 @@ static int capacity(int node) {
 
 PadStatus pad_status(void) {
     PadStatus result = {.connected=g_pad.attached, .battery=-1, .scan_us=g_scan_us, .gap_ms=g_gap_ms};
-    result.ds = dualsense_status();
+    result.ds = dualsense_status_slot(0);
     if (!g_pad.attached) return result;
     result.battery = g_pad.battery;
     result.rumble = g_pad.ff_fd >= 0;
@@ -356,7 +356,7 @@ static void detach(Device *dev) {
         return;
     }
     if (dev->gamepad) {
-        dualsense_detach();
+        dualsense_detach_slot(0);
         pad_rumble(0, 0);
         close_ff();
         for (int i = 0; i < NODE_LIMIT; ++i)
@@ -662,7 +662,7 @@ static bool primary(Device *dev, int fd, int node) {
         DualSenseIdentity output = {.bus=id.bustype, .vendor=id.vendor, .product=id.product};
         memcpy(output.unique, identity.unique, sizeof output.unique);
         memcpy(output.physical, identity.physical, sizeof output.physical);
-        dualsense_attach(&output);
+        dualsense_attach_slot(0, &output);
     }
     return true;
 }

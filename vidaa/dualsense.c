@@ -79,9 +79,6 @@ size_t dualsense_output_report(uint8_t out[78], bool bluetooth, unsigned seq,
     if (bluetooth) append_crc(out, n);
     return n;
 }
-size_t dualsense_trigger_report(uint8_t out[78], bool bluetooth, unsigned seq, const TriggerEffects *effects) {
-    return dualsense_output_report(out, bluetooth, seq, effects, NULL);
-}
 void dualsense_haptic_report(uint8_t out[142], unsigned seq, unsigned packet, const int16_t pcm[64]) {
     memset(out, 0, 142);
     out[0] = 0x32; out[1] = (seq & 15) << 4;
@@ -495,12 +492,3 @@ DualSenseStatus dualsense_status_slot(unsigned slot) {
     pthread_mutex_unlock(&s->lock);
     return result;
 }
-void dualsense_attach(const DualSenseIdentity *identity) { dualsense_attach_slot(0, identity); }
-void dualsense_detach(void) { dualsense_detach_slot(0); }
-void dualsense_play(bool active, bool haptics) { dualsense_play_slot(0, active, haptics); }
-void dualsense_reset(void) { dualsense_reset_slot(0); }
-void dualsense_trigger(const TriggerEffects *effects) { dualsense_trigger_slot(0, effects); }
-void dualsense_lightbar(uint8_t red, uint8_t green, uint8_t blue) { dualsense_lightbar_slot(0, red, green, blue); }
-void dualsense_player_leds(uint8_t player) { dualsense_player_leds_slot(0, player); }
-void dualsense_samples(const uint8_t *pcm, size_t bytes) { dualsense_samples_slot(0, pcm, bytes); }
-DualSenseStatus dualsense_status(void) { return dualsense_status_slot(0); }

@@ -15,6 +15,7 @@ typedef struct {
     bool english, paired;
     Pair pair;
     VideoQuality quality;
+    uint8_t legacy_buffer; /* HT04-HT07 byte 73. Preserved only for round trips. */
     char log_ip[16];
     bool rumble_off, touch_off;
     uint8_t stats_corner;
@@ -202,7 +203,6 @@ bool vidaa_save(const Profile *profile);
 RouteMode vidaa_load_route(void);
 bool vidaa_save_route(RouteMode mode);
 size_t remote_list_consoles(SavedConsoleInfo *out, size_t max);
-bool remote_save_console(const Pair *pair, bool ps4, const char *name);
 bool remote_remove_console(const Pair *pair);
 void vidaa_load_profiles(Model *m);
 

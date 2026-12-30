@@ -139,7 +139,6 @@ static void quality_screens(Model *m, uint32_t *pixels, int w, int h, bool save)
     for (unsigned codec = STREAM_AVC; codec < STREAM_CODEC_COUNT; ++codec) {
         m->page = QUALITY;
         m->draft_quality.codec = codec;
-        m->draft_quality.stock_buffer = codec == STREAM_HEVC;
         for (int i = 0; i <= 7; ++i) {
             m->focus = i;
             vidaa_draw(m, pixels, w, h);
