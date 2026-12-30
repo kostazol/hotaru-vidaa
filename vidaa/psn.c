@@ -3,7 +3,7 @@
 #include "psn.h"
 #include "http.h"
 #include "hotaru.h"
-#include "hotaru_oauth.h"
+#include "psn_oauth.h"
 #include <json-c/json.h>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>

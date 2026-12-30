@@ -19,18 +19,6 @@ notice = Path("/usr/share/doc/fonts-dejavu-core/copyright").read_text()
     f'#define VIDAA_CA_FILE "/APPS/pkgs/{app["package"]}/ca.pem"\n'
 )
 
-# Share the pinned Hotaru OAuth client definitions without building the webOS
-# session manager. No user-specific data is used at build time.
-session = (root / "src/chiaki/session_real.c").read_text(encoding="utf-8")
-start = session.index("#define PSN_CLIENT_ID ")
-oauth = session[start:session.index("\n\n", start)]
-if [line.split()[1] for line in oauth.splitlines() if line.startswith("#define ")] != [
-    "PSN_CLIENT_ID", "PSN_REDIRECT", "PSN_SCOPE", "PSN_AUTH_URL",
-    "PSN_TOKEN_URL", "PSN_CLIENT_SECRET", "PSN_SCOPE_PLAIN",
-]:
-    raise ValueError("Review Hotaru OAuth configuration")
-(out / "hotaru_oauth.h").write_text(oauth + "\n", encoding="utf-8")
-
 # A split directional pad and four action buttons. No platform branding.
 tile = Image.new("RGB", (560, 560), "#0d1b32")
 draw = ImageDraw.Draw(tile)
