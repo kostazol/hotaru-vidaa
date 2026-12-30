@@ -276,6 +276,29 @@ static void formats(const char *path) {
     remove_profile(path);
 }
 
+static void legacy_names(void) {
+    SavedConsoleInfo list[3] = {{.pair = fixture.pair}, {.pair = fixture.pair}, {.pair = fixture.pair}};
+    ++list[1].pair.mac[5];
+    ++list[2].pair.account[0];
+    LocalName old[3] = {
+        {.mac = {1,2,3,4,5,6}, .account = {9}, .alias = "First"},
+        {.mac = {1,2,3,4,5,7}, .account = {9}, .alias = "Second"},
+        {.mac = {1,2,3,4,5,6}, .console = 1, .alias = "Home"}
+    };
+    int d = private_dir(external, false);
+    assert(d >= 0 && write_preference(d, NAMES_RECORD, old, sizeof old));
+    vidaa_load_names(list, 3);
+    assert(!strcmp(list[0].user_alias, "Second") && !strcmp(list[1].user_alias, "Second"));
+    assert(!*list[2].user_alias && !*list[1].console_alias && !strcmp(list[2].console_alias, "Home"));
+    assert(vidaa_save_name(&list[0].pair, false, "New"));
+    vidaa_load_names(list, 3);
+    assert(!strcmp(list[1].user_alias, "New"));
+    assert(vidaa_save_name(&list[1].pair, false, ""));
+    vidaa_load_names(list, 3);
+    assert(!*list[0].user_alias && !*list[1].user_alias && !strcmp(list[0].console_alias, "Home"));
+    assert(vidaa_save_name(&list[0].pair, true, ""));
+}
+
 int main(void) {
     char tmp[] = "/tmp/hotaru-storage-XXXXXX";
     assert(mkdtemp(tmp) && !unsetenv("HOTARU_DATA_DIR"));
@@ -286,6 +309,7 @@ int main(void) {
     launch(false, &fixture);
     launch(true, NULL);
     check_file(external, true);
+    legacy_names();
     assert(access(local, F_OK) < 0 && errno == ENOENT);
     assert(!chmod(external, 0755));
     assert(!vidaa_load(&current) && vidaa_storage_error() == EACCES);

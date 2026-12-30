@@ -5,6 +5,7 @@
 #include "annexb.h"
 #include "media.h"
 #include "rx_metrics.h"
+#include "recovery.h"
 
 typedef struct {
     char ip[16];
@@ -45,6 +46,7 @@ typedef struct {
     bool rcvbuf_set, drops_known;
     uint32_t socket_drops, queue_ms, delay_ms, audio_drops, audio_peak, audio_skips, audio_errors, idr_requests;
     VideoWindow window;
+    RecoveryStats recovery;
     MediaStats media;
     struct {
         unsigned joined, pin, missing, refused;
@@ -109,6 +111,8 @@ void remote_set_rumble(bool enabled);
 unsigned remote_seat_count(void);
 bool remote_seat_needs_account(void);
 bool remote_select_second(const uint8_t *account);
+bool remote_go_home(void);
+void remote_wait_for_extra_input(void);
 unsigned remote_seat_passcode_needed(bool *rejected);
 void remote_seat_login(unsigned seat, const char *pin);
 void remote_seat_cancel(unsigned seat);

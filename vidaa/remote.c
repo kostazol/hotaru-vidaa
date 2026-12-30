@@ -30,7 +30,7 @@ static bool g_registering, g_active, g_live, g_wait_pin, g_stereo, g_releasing, 
 static struct {
     pthread_t thread;
     atomic_bool done;
-    bool started, registration, headless;
+    bool started, registration, headless, leaving_players;
     VideoStatus snapshot;
 } g_close;
 static void *g_media_token;
@@ -107,6 +107,7 @@ static void close_window(uint32_t now, bool initial) {
     g_video.drops_known = (stats.rx.flags & RX_OVERFLOW) != 0;
     g_video.socket_drops = stats.rx.total_drops;
     if (stats.available) {
+        g_video.recovery = stats.recovery;
         g_video.idr_requests = (uint32_t)stats.keyframes;
         g_video.core.available = true;
         g_video.core.assembled_video = (uint32_t)(stats.assembled_video > UINT32_MAX ? UINT32_MAX : stats.assembled_video);
@@ -296,6 +297,9 @@ static uint8_t g_second_account[8];
 /* UI thread only. Keep the previous logical controls locally, never in the
  * report. Count new actuations, not identical polls, idle drift or gyro noise. */
 static uint64_t g_last_controls[VIDAA_MAX_PADS];
+/* On a primary profile change a still-connected idle pad must not sign
+ * the previous user straight back in. These masks belong to the UI thread. */
+static unsigned g_wait_for_press, g_released;
 static void observe_input(unsigned seat, const VidaaPad *pad) {
     uint64_t controls = pad->buttons;
     const int16_t axes[] = { pad->lx, pad->ly, pad->rx, pad->ry };
@@ -322,6 +326,7 @@ static void snapshot_seats_locked(VideoStatus *status) {
 
 static void reset_extra_seats(void) {
     memset(g_last_controls, 0, sizeof g_last_controls);
+    g_wait_for_press = g_released = 0;
     pthread_mutex_lock(&g_lock);
     memset(g_extra_seats, 0, sizeof g_extra_seats);
     g_second_manual = false;
@@ -627,7 +632,9 @@ static void retry_keyframe(uint32_t now) {
     g_idr_attempted = true;
     ++g_idr_tries;
     g_last_idr = now;
-    if (core_request_idr()) ++g_video.idr_requests;
+    bool queued = core_request_idr();
+    lanlog_video(now, TRACE_LOCAL_IDR, 0, queued);
+    if (queued) ++g_video.idr_requests;
 }
 
 static void remember_header(PendingHeader *pending, const uint8_t *bytes, size_t len) {
@@ -711,12 +718,14 @@ static bool video_frame(const uint8_t *buf, size_t len, int32_t lost, bool repai
     bool header = !picture && info.header;
     if (g_rx_header.size) {
         if (!hotaru_queue_video(g_queue, g_rx_header.bytes, g_rx_header.size, epoch, frame)) {
+            lanlog_video(vidaa_time(), TRACE_QUEUE_FULL, frame, 1);
             if (header) remember_header(&g_rx_header, buf, len);
             return false;
         }
         g_rx_header.size = 0;
     }
     if (hotaru_queue_video(g_queue, buf, len, epoch, frame)) return true;
+    lanlog_video(vidaa_time(), TRACE_QUEUE_FULL, frame, header);
     if (header) remember_header(&g_rx_header, buf, len);
     return false;
 }
@@ -740,6 +749,8 @@ static void play_video(const uint8_t *bytes, size_t len, uint32_t arrival, unsig
         g_output_header.size = 0;
     int result = g_output_header.size ? -1 : output_video(bytes, len, due, info.picture);
     uint32_t end = vidaa_time();
+    if (info.picture && result)
+        lanlog_video(begin, result > 0 ? TRACE_SUBMIT : TRACE_DECODE_ERROR, frame, end - begin);
     pthread_mutex_lock(&g_lock);
     record_time(&g_video.queue_ms, &g_peaks.queue_ms, waited);
     record_time(&g_video.push_ms, &g_peaks.push_ms, end - begin);
@@ -878,10 +889,13 @@ static Result connect_impl(const Pair *p, VideoQuality quality, bool force_wan) 
     CoreCallbacks stream = callbacks;
     LanlogState logging = lanlog_state();
     stream.measure_lan = !use_wan && (logging == LOG_ACTIVE || logging == LOG_CONNECTING);
+    lanlog_capture(stream.measure_lan);
+    if (stream.measure_lan) stream.trace = lanlog_video;
     Result started = use_wan
         ? core_start_wan(p, height, fps, mbps, quality.codec, &callbacks, token)
         : core_start(p, height, fps, mbps, quality.codec, &stream, token);
     if (started != WAIT) {
+        lanlog_capture_end(vidaa_time());
         strcpy(g_video.failure, "Session start");
         release_media();
         return started;
@@ -930,6 +944,7 @@ Result remote_poll(Pair *target) {
         close_window(now, true);
     } else if (g_route == ROUTE_AUTO && !g_wan_tried && !g_live && !g_headless_rest &&
                (r == RP_TIMEOUT || r == REQUEST_FAILED) && remote_wan_ready(&g_connect_pair)) {
+        lanlog_capture(false);
         core_stop();
         g_wan_tried = true;
         g_connect_at = now;
@@ -1032,7 +1047,18 @@ bool remote_select_second(const uint8_t *account) {
     else memset(g_second_account, 0, 8);
     pthread_mutex_unlock(&g_lock);
     if (changed && !keep) leave_seat(1, false);
+    if (account) g_wait_for_press &= ~(1u << 1);
     return true;
+}
+
+bool remote_go_home(void) {
+    return g_live && !g_headless_rest && !atomic_load(&g_stopping) && core_go_home();
+}
+
+void remote_wait_for_extra_input(void) {
+    if (!g_live || g_ps4 || g_headless_rest) return;
+    g_wait_for_press = ((1u << VIDAA_MAX_PADS) - 1u) & ~1u;
+    g_released = 0;
 }
 
 static void join_seat(unsigned seat, uint32_t now) {
@@ -1086,8 +1112,14 @@ static void sync_extra_seats(bool playing, bool touch_off) {
         VidaaPad pad;
         if (!pad_slot_poll(seat, &pad)) {
             g_last_controls[seat] = 0;
+            g_released |= 1u << seat;
             if (tracked) leave_seat(seat, false);
             continue;
+        }
+        if (!active && (g_wait_for_press & (1u << seat))) {
+            if (!pad.buttons) g_released |= 1u << seat;
+            if (!pad.buttons || !(g_released & (1u << seat))) continue;
+            g_wait_for_press &= ~(1u << seat);
         }
         if (remove_pending) {
             leave_seat(seat, cancelled);
@@ -1252,6 +1284,11 @@ static const CoreCallbacks callbacks = {
 
 static void *close_attempt(void *unused) {
     (void)unused;
+    /* remove_player empties the local seat immediately but queues the wire
+     * request. Give the session thread a bounded opportunity to send it
+     * before leave() cancels the link. This is not a console logout ACK. */
+    if (g_close.leaving_players)
+        nanosleep(&(struct timespec){.tv_nsec = 100000000}, NULL);
     core_stop();
     if (!g_close.registration && !g_close.headless) release_media();
     memset(&g_new, 0, sizeof g_new);
@@ -1276,11 +1313,26 @@ bool remote_cleanup(void) {
 
 void remote_stop(void) {
     if (g_releasing || (!g_active && !g_registering)) return;
+    lanlog_capture_end(vidaa_time());
+    g_close.snapshot = remote_video_status();
     atomic_store(&g_stopping, true);
     begin_attempt();
+    g_close.leaving_players = false;
+    if (g_live && !g_headless_rest) {
+        core_input(&(VidaaPad){0});
+        for (unsigned seat = 1; seat < VIDAA_MAX_PADS; ++seat) {
+            pthread_mutex_lock(&g_lock);
+            ExtraSeat *s = &g_extra_seats[seat-1];
+            bool held = s->active || s->remove_pending;
+            pthread_mutex_unlock(&g_lock);
+            if (!held) continue;
+            core_input_seat(seat, &(VidaaPad){0});
+            if (core_seat_remove(seat)) g_close.leaving_players = true;
+            pad_slot_rumble(seat, 0, 0);
+        }
+    }
     for (unsigned s = 0; s < VIDAA_MAX_PADS; ++s) dualsense_play_slot(s, false, false);
     reset_extra_seats();
-    g_close.snapshot = remote_video_status();
     g_close.registration = g_registering;
     g_close.headless = g_headless_rest;
     g_close.started = false;

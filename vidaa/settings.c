@@ -351,7 +351,7 @@ bool vidaa_save_route(RouteMode mode) {
 }
 
 /* TV-only labels. Store no addresses, registration material or credentials.
- * A hardware ID scopes both labels. The account selects a single profile. */
+ * Keep the v1 layout. Player aliases follow the account across hardware. */
 #define NAMES_RECORD "hotaru.names.v1"
 typedef struct {
     uint8_t mac[6], account[8], console;
@@ -389,8 +389,8 @@ static int read_names(int d, LocalName names[2*VIDAA_MAX_CONSOLES]) {
 }
 
 static bool matches_name(const LocalName *n, const Pair *p, bool console) {
-    return n->console == console && !memcmp(n->mac, p->mac, sizeof n->mac) &&
-           (console || !memcmp(n->account, p->account, sizeof n->account));
+    return n->console == console && (console ? !memcmp(n->mac, p->mac, sizeof n->mac) :
+           !memcmp(n->account, p->account, sizeof n->account));
 }
 
 void vidaa_load_names(SavedConsoleInfo *entries, size_t count) {
@@ -414,8 +414,8 @@ void vidaa_load_names(SavedConsoleInfo *entries, size_t count) {
 bool vidaa_save_name(const Pair *pair, bool console, const char *alias) {
     if (!pair || !alias || strlen(alias) >= NAME_BYTES) return false;
     LocalName entry = {.console = console};
-    memcpy(entry.mac, pair->mac, sizeof entry.mac);
-    if (!console) memcpy(entry.account, pair->account, sizeof entry.account);
+    if (console) memcpy(entry.mac, pair->mac, sizeof entry.mac);
+    else memcpy(entry.account, pair->account, sizeof entry.account);
     strcpy(entry.alias, alias);
     if (!valid_name(entry.alias)) return false;
     int d = private_dir(vidaa_data_dir(), *alias != 0);
@@ -423,16 +423,16 @@ bool vidaa_save_name(const Pair *pair, bool console, const char *alias) {
     LocalName names[2*VIDAA_MAX_CONSOLES];
     int count = read_names(d, names);
     if (count < 0) { close(d); return false; }
-    int i = 0;
-    while (i < count && !matches_name(&names[i], pair, console)) ++i;
-    if (!*alias) {
-        if (i == count) { close(d); return true; }
-        names[i] = names[--count];
-    } else {
-        if (i == 2*VIDAA_MAX_CONSOLES) { close(d); return false; }
-        names[i] = entry;
-        if (i == count) ++count;
-    }
+    /* For conflicting legacy names the last record wins on read. Collapse
+     * those records only when this account is explicitly renamed or cleared. */
+    int kept = 0;
+    for (int i = 0; i < count; ++i)
+        if (!matches_name(&names[i], pair, console)) names[kept++] = names[i];
+    if (*alias) {
+        if (kept == 2*VIDAA_MAX_CONSOLES) { close(d); return false; }
+        names[kept++] = entry;
+    } else if (kept == count) { close(d); return true; }
+    count = kept;
     if (!count) {
         bool ok = !unlinkat(d, NAMES_RECORD, 0);
         if (ok) (void)fsync(d);

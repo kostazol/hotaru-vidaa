@@ -269,6 +269,7 @@ int main(void) {
     assert(!core_seat_add(0, true, NULL) && !core_seat_add(1, true, NULL));
     assert(!core_seat_remove(0) && !core_seat_remove(1));
     assert(core_seat_count() == 0);
+    assert(!core_go_home());
     core_video_presented();
     core_video_rejected(0xffff, -1);
     assert(!core_stats().available);

@@ -48,6 +48,7 @@ static void schema(void) {
                       .ingress_at=9470,.read_at=9471,.pair_valid=1,.pair_gap_us=105000,.before_us=200,.after_us=1200,
                       .video_packets=1500,.video_us=107000,.video_at=9470,.sound_packets=100,.sound_us=105000,.sound_at=9470,
                       .ingress_batch=112,.ingress_pause_us=105000,.read_batch=110,.read_pause_us=106000,
+                      .headers=1590,.clock_count=1,.clocks={{9470,105000,7,1,1250,112,102500}},
                       .assembled=60,.assembly_us=107000,.assembly_at=9471,.matched=60,.delivery_us=1200,.delivery_at=9472},
                  .drops_known=true,.drops=3,.gap_ms=107,.gap50=2,.gap100=1,.queue_ms=8,.push_ms=3},
         .queue_ms=20,.delay_ms=57,.audio_peak=2,.audio_skips=1,.idr_requests=3,
@@ -62,6 +63,11 @@ static void schema(void) {
 #include "test_metrics.inc"
     ;
     assert(!strcmp(wire + strlen(m.report), expected));
+    m.video.core.rx_received = 123456;
+    m.video.recovery = (RecoveryStats){7,35,3,14,2,6,9};
+    assert(wire_report(&m, wire) && is_report(wire));
+    assert(strstr(wire, "\nREC 123456 7 35 3 14 2 6 9\n"));
+    assert(!strstr(m.report, "REC ") && !strstr(m.report, "TRACE "));
     /* A PIN prompt is only a mask on the wire. Neither QR variant carries
      * the PLAY extension or the code entered by the player. */
     strcpy(m.digits, "95270314");
@@ -174,14 +180,24 @@ static void schema(void) {
     memset(&full.video.window.rx, 0xff, sizeof full.video.window.rx);
     full.video.window.rx.flags = 23;
     full.video.window.rx.pair_valid = 1;
+    full.video.window.rx.clock_count = RX_CLOCK_CAP;
+    for (unsigned i = 0; i < RX_CLOCK_CAP; ++i) full.video.window.rx.clocks[i].flags = 7;
     full.video.window.end_ms = full.video.window.frame_at = full.video.window.sound_blocks = UINT32_MAX;
     full.video.window.sound_gap_ms = full.video.window.sound_at = full.video.window.submit_at = UINT32_MAX;
     full.video.window.poll_ms = UINT32_MAX;
+    full.video.core.rx_received = UINT32_MAX;
+    memset(&full.video.recovery, 0xff, sizeof full.video.recovery);
     char big[LAN_REPORT_SIZE];
     assert(wire_report(&full, big) && is_report(big));
-    /* Verify that even the final T10 rows survived the worst case. */
+    /* Verify that even the final T11 rows survived the worst case. */
     assert(strstr(big, "\nPLAY ") && strstr(big, " 4294967295 4294967295\nHDRCAP 2 255"));
-    assert(strlen(big) + strlen("4294967295 4294967295\n") < BODY_SIZE && BODY_SIZE <= 2336);
+    assert(strlen(big) < LAN_REPORT_SIZE && BODY_SIZE <= 28672);
+    char *bad = strstr(big, "\nGAPS 8 ");
+    assert(bad);
+    bad[6] = '9';
+    assert(!is_report(big));
+    ++full.video.window.rx.clock_count;
+    assert(!wire_report(&full, big));
     char *end = strstr(wire, "PAD ");
     assert(end);
     strcpy(end, "PAD 1 0 1 1 2 4294967296");
@@ -409,12 +425,76 @@ static void retries_and_expiry(void) {
     cleared(LOG_OFF);
 }
 
+static void freeze_history(uint32_t base) {
+    FreezeTrace t = {0};
+    TraceEvent out[TRACE_CAP+1];
+    /* A full second of 60fps, including bursts at ingress, is uneventful. */
+    for (unsigned i = 0; i <= 125; ++i) {
+        uint32_t now = base + i*16;
+        if (!(i%25)) trace_record(&t, (TraceEvent){now, 82000, TRACE_UDP, 0});
+        for (unsigned k = TRACE_ASSEMBLED; k <= TRACE_SUBMIT; ++k)
+            trace_record(&t, (TraceEvent){now, 1, k, i});
+    }
+    trace_watch(&t, base+2049);
+    assert(!trace_take(&t, out));
+    trace_watch(&t, base+2050);
+    unsigned n = trace_take(&t, out);
+    assert(n > 180 && out[0].ms == base+1008 && out[n-1].kind == TRACE_STALL);
+    assert(!trace_take(&t, out));
+    trace_record(&t, (TraceEvent){base+2160, 160625, TRACE_UDP, 0});
+    trace_record(&t, (TraceEvent){base+2161, 126, TRACE_FEC, 126});
+    trace_record(&t, (TraceEvent){base+2162, 0, TRACE_IDR_QUEUED, 0});
+    for (unsigned i=0; i<35; ++i)
+        trace_record(&t, (TraceEvent){base+2170+i*9, 1, TRACE_DEPENDENCY, 127+i});
+    trace_record(&t, (TraceEvent){base+2500, 0, TRACE_RESUMED, 162});
+    trace_record(&t, (TraceEvent){base+2501, 2, TRACE_SUBMIT, 162});
+    assert(trace_take(&t, out) == 41 && out[39].kind == TRACE_GAP && out[39].detail == 501);
+    /* Second freeze extends the tail. No duplicated prefix across reports. */
+    trace_record(&t, (TraceEvent){base+2601, 1, TRACE_SUBMIT, 163});
+    assert(trace_take(&t, out)==2 && out[0].detail==100);
+    for (unsigned i=1;i<=50;++i)
+        trace_record(&t, (TraceEvent){base+2601+i*20, 1, TRACE_SUBMIT, 163+i});
+    trace_record(&t, (TraceEvent){base+3602, 0, TRACE_ASSEMBLED, 214});
+    assert(trace_take(&t, out)==50 && out[49].ms==base+3601 && t.count==1);
+    trace_watch(&t, base+3651);
+    trace_watch(&t, base+7000);
+    trace_record(&t, (TraceEvent){base+7200, 0, TRACE_DELIVERED, 215});
+    assert(trace_take(&t, out)==3 && out[1].kind==TRACE_STALL && out[2].ms==base+7200);
+}
+
+static void freeze_wire(void) {
+    assert(lanlog_begin(HOST, 0));
+    identify(1);
+    lanlog_capture(true);
+    lanlog_video(0, TRACE_SUBMIT, 1, 1);
+    lanlog_video(50, TRACE_SUBMIT, 2, 1);
+    lanlog_send(report, 51);
+    assert(strstr(sender.events[0], "\nTRACE 3 0 4 1 1 50 16 2 50 50 4 2 1"));
+    for (unsigned i=0; i<TRACE_CAP+8; ++i)
+        lanlog_video(60, TRACE_DEPENDENCY, UINT16_MAX, UINT32_MAX);
+    lanlog_send(report, 65);
+    assert(strstr(sender.events[1], "\nTRACE 768 60 19 0 8 60 10 65535 4294967295"));
+    lanlog_capture_end(99);
+    lanlog_video(100, TRACE_SUBMIT, 9, 0);
+    lanlog_send(report, 100);
+    assert(strstr(sender.events[2], "\nTRACE 1 99 20 0 0"));
+    lanlog_capture(true);
+    lanlog_video(120, TRACE_ASSEMBLED, 3, 0);
+    lanlog_send(report, 121);
+    assert(!strstr(sender.events[3], "\nTRACE"));
+    lanlog_stop();
+    assert(!history.count && !atomic_load(&capturing));
+}
+
 int main(void) {
+    freeze_history(0);
+    freeze_history(UINT32_MAX-2200);
     schema();
     explicit_destination();
     strict_handshake();
     snapshots();
     retries_and_expiry();
+    freeze_wire();
     puts("PASS: LAN reports, private destinations, strict handshake, bounded queue, timeout, retry and cleanup");
     return 0;
 }

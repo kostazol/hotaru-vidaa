@@ -30,6 +30,7 @@ typedef struct {
     void (*seat_lightbar)(unsigned seat, uint8_t, uint8_t, uint8_t, void *);
     void (*seat_player_leds)(unsigned seat, uint8_t, void *);
     bool measure_lan;
+    VideoTrace trace;
 } CoreCallbacks;
 
 typedef struct {
@@ -47,6 +48,7 @@ typedef struct {
     bool socket_present;
     uint32_t socket_buffer, late_reads, longest_read_gap_us;
     RxMetrics rx;
+    RecoveryStats recovery;
 } CoreStats;
 
 typedef struct {
@@ -111,6 +113,7 @@ int core_nat_type(void);
 Result core_rest_start(const Pair *, const CoreCallbacks *, void *);
 void core_input(const VidaaPad *);
 void core_input_seat(unsigned seat, const VidaaPad *);
+bool core_go_home(void);
 bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account);
 bool core_seat_remove(unsigned seat);
 void core_seat_pin(unsigned seat, const char *pin);

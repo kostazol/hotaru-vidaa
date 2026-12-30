@@ -27,7 +27,7 @@ cat > "$work/core-exports.map" <<'EOF'
           core_list_users; core_save_home_user; core_sign_out_all; core_has_psn_session;
           core_psn_qr_start; core_psn_qr_poll; core_psn_qr_cancel;
           core_pair_start; core_wake; core_start; core_start_wan; core_wan_ready;
-          core_nat_type; core_rest_start; core_input; core_input_seat;
+          core_nat_type; core_rest_start; core_input; core_input_seat; core_go_home;
           core_seat_add; core_seat_remove; core_seat_pin; core_seat_count;
           core_pin; core_request_idr; core_video_presented; core_video_rejected; core_rest;
           core_connecting; core_stats; core_stop;

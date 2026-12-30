@@ -137,6 +137,8 @@ void core_video_rejected(uint16_t frame, int cause) {
     ++rejected_calls;
 }
 bool core_rest(void) { ++rests; return true; }
+static unsigned home_requests;
+bool core_go_home(void) { ++home_requests; return true; }
 bool core_connecting(void) { return stats.connecting; }
 CoreStats core_stats(void) { return stats; }
 void core_stop(void) {
@@ -147,6 +149,12 @@ void core_stop(void) {
 #include "remote.c"
 static LanlogState test_logging;
 LanlogState lanlog_state(void) { return test_logging; }
+static bool trace_enabled;
+void lanlog_capture(bool enable) { trace_enabled = enable; }
+void lanlog_capture_end(uint32_t now) { (void)now; trace_enabled = false; }
+void lanlog_video(uint32_t ms, unsigned kind, uint16_t frame, uint32_t detail) {
+    (void)ms; (void)kind; (void)frame; (void)detail;
+}
 
 static void stop_and_drain(void) {
     remote_stop();
@@ -476,8 +484,13 @@ static void check_cancel_and_media(Pair *p) {
 static void check_audio_reserve(Pair *p) {
     test_logging = LOG_ACTIVE;
     assert(remote_connect(p, (VideoQuality){.smoothing=QUALITY_AUTO}) == WAIT && net.measure_lan);
+    assert(trace_enabled && net.trace == lanlog_video);
+    stats.recovery.dependency_rejections = 35;
+    stats.rx_present = true;
+    stats.rx_received = 4321;
     test_logging = LOG_OFF;
     connected(p);
+    assert(g_video.recovery.dependency_rejections==35 && g_video.core.rx_received==4321);
     /* No queued media in this fixture. Exercise the PCM path directly. */
     CoreAudioFormat header = {.channels=2, .rate=48000, .frames=480, .raw_pcm=true};
     int16_t block[480 * 2] = {0};
@@ -496,11 +509,15 @@ static void check_audio_reserve(Pair *p) {
     play_audio(VIDAA_AUDIO_FRAME, (uint8_t *)block, sizeof block, vidaa_time()-140);
     assert(g_video.audio == 1 && g_video.audio_skips == 2);
     stop_and_drain();
+    assert(!trace_enabled);
 }
 
 static void check_extra_seats(Pair *p) {
+    assert(!remote_go_home());
     assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
+    assert(!remote_go_home());
     connected(p);
+    assert(remote_go_home() && home_requests == 1);
     VidaaPad held = {.buttons=VIDAA_PAD_TOUCH | 1, .touch_down=true, .touch_x=53, .r2=220};
     mock_extra_connected[1] = true;
     mock_extra_pad[1] = held;
@@ -581,8 +598,28 @@ static void check_extra_seats(Pair *p) {
     mock_extra_connected[1] = false;
     remote_pad(&held, false);
     assert(remote_video_status().seats.joined == 1);
-    mock_user_count = 0;
+    /* A profile switch with an already connected controller must not
+     * rejoin the prior player until a fresh press on that controller. */
+    remote_wait_for_extra_input();
+    mock_extra_connected[1] = true;
+    mock_extra_pad[1] = held;
+    remote_pad(&held, false);
+    assert(seat_adds == 6);
+    mock_extra_pad[1] = (VidaaPad){.rx=25,.motion=true};
+    remote_pad(&held, false);
+    assert(seat_adds == 6);
+    mock_extra_pad[1] = held;
+    remote_pad(&held, false);
+    assert(seat_adds == 7);
+    net.seat_event(1, true, 0, net_token);
+    remote_pad(&held, false);
+    assert(seat_inputs[1].buttons);
+    unsigned removes = seat_removes;
     stop_and_drain();
+    assert(!remote_go_home() && home_requests == 1);
+    assert(seat_removes == removes+1 && !seat_inputs[1].buttons && !input.buttons);
+    mock_extra_connected[1] = false;
+    mock_user_count = 0;
     /* PS4 joins by controller number and never borrows a saved PSN account. */
     remote_set_ps4(true);
     assert(remote_connect(p, (VideoQuality){.smoothing=2}) == WAIT);
@@ -592,7 +629,7 @@ static void check_extra_seats(Pair *p) {
         mock_extra_pad[i] = (VidaaPad){.r2 = i};
     }
     remote_pad(&held, false);
-    assert(seat_adds == 9 && !remote_seat_needs_account());
+    assert(seat_adds == 10 && !remote_seat_needs_account());
     assert(!remote_video_status().seats.refused && !remote_video_status().seats.inputs[2]);
     for (unsigned i = 1; i < VIDAA_MAX_PADS; ++i) {
         assert(!seat_account[i]);
@@ -606,7 +643,9 @@ static void check_extra_seats(Pair *p) {
         assert(!seat_inputs[i].r2);
         mock_extra_connected[i] = false;
     }
+    removes = seat_removes;
     stop_and_drain();
+    assert(seat_removes == removes+3);
     remote_set_ps4(false);
 }
 

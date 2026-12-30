@@ -1,0 +1,73 @@
+--- a/src/core/net/protocol/remote_play/stream/active_session.cpp
++++ b/src/core/net/protocol/remote_play/stream/active_session.cpp
+@@ -23,5 +23,20 @@
+ extern "C" void vidaa_rx_frame(std::uint16_t) __attribute__((weak));
+ 
++// Optional VIDAA diagnostic sink. Numeric event IDs match recovery.h.
++extern "C" void vidaa_recovery(unsigned, std::uint16_t, std::uint32_t)
++    __attribute__((weak));
++
+ namespace libchiaking::net::protocol::remote_play {
++namespace {
++enum class RecoveryEvent : unsigned {
++  lost = 5, fec_failure, idr_queued, idr_failed, idr_retry,
++  rejected, resumed, overflow, repaired
++};
++void trace_recovery(RecoveryEvent event, std::uint16_t frame = 0,
++                    std::uint32_t detail = 0) noexcept {
++  if (vidaa_recovery)
++    vidaa_recovery(static_cast<unsigned>(event), frame, detail);
++}
++}  // namespace
+ 
+ auto ActiveSession::inbound_activity(const takion::Event& event) noexcept
+@@ -505,6 +520,8 @@
+   if (sent && sent.value()) {
+     idr_sent_us_ = now_us_;
++    trace_recovery(RecoveryEvent::idr_queued);
+     return {};
+   }
++  trace_recovery(RecoveryEvent::idr_failed);
+   dependencies_.cancel_idr();
+   if (!sent) return unexpected(sent.error());
+@@ -537,4 +554,8 @@
+   if (accepted) {
+     refusals_ = 0;
++    if (waiting && !dependencies_.waiting_for_idr())
++      trace_recovery(RecoveryEvent::resumed, video.frame_index);
++    if (accepted.repaired)
++      trace_recovery(RecoveryEvent::repaired, video.frame_index);
+     if (accepted.repaired) ++diagnostics_.repaired_frames;
+     video.frames_lost = frames_lost_;
+@@ -549,4 +570,5 @@
+   ++rejected_units_;
+   ++diagnostics_.dependency_rejections;
++  trace_recovery(RecoveryEvent::rejected, video.frame_index, waiting);
+   return false;
+ }
+@@ -555,4 +577,5 @@
+     -> Expected<void, ActiveSessionError> {
+   for (const auto& loss : events_.push(std::move(event))) {
++    trace_recovery(RecoveryEvent::overflow, loss.first, loss.last);
+     auto reported = report_lost_range(loss.first, loss.last);
+     if (!reported) return reported;
+@@ -625,4 +648,5 @@
+   if (events_.video_overflows(video.bytes.size())) {
+     if (const auto dropped = events_.drop_video()) {
++      trace_recovery(RecoveryEvent::overflow, dropped->first, dropped->last);
+       auto reported = report_lost_frames(dropped->first, dropped->last);
+       if (!reported) return reported;
+@@ -668,4 +692,5 @@
+       now_us - idr_sent_us_ >= idr_retry_interval_us) {
+     dependencies_.cancel_idr();
++    trace_recovery(RecoveryEvent::idr_retry);
+     auto resent = send_idr();
+     if (!resent) return resent;
+@@ -742,4 +767,7 @@
+   diagnostics_.video_large_unrepaired = assembly_.large_unrepaired_frames();
+   while (auto lost = assembly_.take_video_loss()) {
++    trace_recovery(lost->fec_failure ? RecoveryEvent::fec_failure
++                                     : RecoveryEvent::lost,
++                   lost->first, lost->last);
+     ++diagnostics_.lost_ranges;
+     if (lost->fec_failure) ++diagnostics_.unrepaired_ranges;

@@ -1,5 +1,9 @@
 /* Explicit LAN diagnostics. No discovery, files, raw logs or console input. */
 #include "lanlog.h"
+#include "freeze.h"
+#include "rx_metrics.h"
+#include <pthread.h>
+#include <stdatomic.h>
 #include "runtime.h"
 #include "version.h"
 #include <arpa/inet.h>
@@ -11,8 +15,55 @@
 
 enum {
     SESSION_MS = 120 * 60 * 1000, TRANSFER_MS = 2000, ATTEMPTS = 3,
-    QUEUE_SIZE = 8, BODY_SIZE = LAN_REPORT_SIZE + 32, TOKEN_SIZE = 32
+    QUEUE_SIZE = 8, BODY_SIZE = 28672, TOKEN_SIZE = 32
 };
+_Static_assert(LAN_REPORT_SIZE + 64 + (TRACE_CAP + 1) * 31 <= BODY_SIZE, "T11 body");
+
+/* A separate lock protects only bounded memory operations, never formatting,
+ * the HTTP queue, disk I/O, or any Core/decoder calls. */
+static pthread_mutex_t trace_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool capturing;
+static FreezeTrace history;
+
+void lanlog_capture(bool enable) {
+    pthread_mutex_lock(&trace_lock);
+    memset(&history, 0, sizeof history);
+    atomic_store(&capturing, enable);
+    pthread_mutex_unlock(&trace_lock);
+}
+
+void lanlog_capture_end(uint32_t now) {
+    pthread_mutex_lock(&trace_lock);
+    if (atomic_exchange(&capturing, false)) {
+        trace_watch(&history, now);
+        if (history.recording) trace_commit(&history, (TraceEvent){now, 0, TRACE_END, 0}, true);
+    }
+    pthread_mutex_unlock(&trace_lock);
+}
+
+void lanlog_video(uint32_t ms, unsigned kind, uint16_t frame, uint32_t detail) {
+    if (!atomic_load(&capturing) || !kind || kind > TRACE_LOCAL_IDR) return;
+    pthread_mutex_lock(&trace_lock);
+    if (atomic_load(&capturing))
+        trace_record(&history, (TraceEvent){ms, detail, (uint16_t)kind, frame});
+    pthread_mutex_unlock(&trace_lock);
+}
+
+static void append_trace(char *body) {
+    static TraceEvent batch[TRACE_CAP + 1]; /* UI thread only */
+    pthread_mutex_lock(&trace_lock);
+    unsigned count = trace_take(&history, batch);
+    pthread_mutex_unlock(&trace_lock);
+    if (!count) return;
+    size_t used = strlen(body);
+    used += snprintf(body + used, BODY_SIZE - used, "\nTRACE %u", count);
+    for (unsigned i = 0; i < count; ++i) {
+        TraceEvent e = batch[i];
+        used += snprintf(body + used, BODY_SIZE - used, " %u %u %u %u",
+                         e.ms, (unsigned)e.kind, (unsigned)e.frame, e.detail);
+    }
+    OPENSSL_cleanse(batch, count * sizeof *batch);
+}
 
 static struct {
     LanlogState state;
@@ -42,6 +93,7 @@ static void release_request(void) {
 }
 
 void lanlog_stop(void) {
+    lanlog_capture(false);
     release_request();
     OPENSSL_cleanse(&sender, sizeof sender);
 }
@@ -135,9 +187,10 @@ bool lanlog_begin(const char *ip, uint32_t now) {
  * reject URLs, key/value input, control characters and extra lines. */
 static bool metrics(const char *line) {
     static const struct { const char *tag; unsigned fields; } rows[] = {
-        {"T10", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
+        {"T11", 6}, {"W", 18}, {"AV", 7}, {"MI2", 9}, {"SPS", 9}, {"PAD", 6},
         {"RX4", 4}, {"OUT3", 8}, {"DS3", 8}, {"CORE", 24},
-        {"UDP", 13}, {"EDGE", 12}, {"BATCH", 4}, {"PIPE", 14}, {"PLAY", 10},
+        {"UDP", 13}, {"EDGE", 12}, {"BATCH", 4}, {"PIPE", 14}, {"REC", 8},
+        {"CLOCK", 2}, {"GAPS", 1}, {"PLAY", 10},
         {"HDRCAP", 2}
     };
     for (unsigned i = 0; i < sizeof rows / sizeof *rows; ++i) {
@@ -147,7 +200,9 @@ static bool metrics(const char *line) {
         bool play = !strcmp(rows[i].tag, "PLAY");
         bool panel = !strcmp(rows[i].tag, "HDRCAP");
         line += n;
-        for (unsigned j = 0; j < rows[i].fields; ++j) {
+        bool gaps = !strcmp(rows[i].tag, "GAPS");
+        unsigned fields = rows[i].fields;
+        for (unsigned j = 0; j < fields; ++j) {
             if (*line++ != ' ' || *line < '0' || *line > '9') return false;
             if (*line == '0' && line[1] >= '0' && line[1] <= '9') return false;
             uint32_t v = 0;
@@ -157,6 +212,11 @@ static bool metrics(const char *line) {
                 v = v * 10u + digit;
             }
             if (play && j < 4 && v > 15) return false;
+            if (gaps && !j) {
+                if (v > RX_CLOCK_CAP) return false;
+                fields += 7 * v;
+            }
+            if (gaps && j % 7 == 3 && v > 7) return false;
             if (!j && !strcmp(rows[i].tag, "UDP") && v > 31) return false;
             if (j == 2 && !strcmp(rows[i].tag, "EDGE") && v > 1) return false;
             if (panel && v > (j == 0 ? 2u : 255u)) return false;
@@ -190,9 +250,11 @@ void lanlog_send(const char *report, uint32_t now) {
     /* Preserve the in-flight body across retries. Under load coalesce only
      * the newest pending snapshot, which also includes recent history. */
     if (sender.queued < QUEUE_SIZE) ++sender.queued;
+    else if (strstr(sender.events[(sender.head + QUEUE_SIZE - 1) % QUEUE_SIZE], "\nTRACE ")) return;
     unsigned slot = (sender.head + sender.queued - 1) % QUEUE_SIZE;
     snprintf(sender.events[slot], BODY_SIZE, "%" PRIu32 " %" PRIu32 "\n%s",
              sender.acknowledged + sender.queued, now - sender.started, report);
+    append_trace(sender.events[slot]);
 }
 
 static void complete(CURLcode result, long status, uint32_t now) {
@@ -219,6 +281,7 @@ static void complete(CURLcode result, long status, uint32_t now) {
             sender.state = LOG_CONNECTING;
             sender.reconnecting = true;
             sender.reconnect_at = now + 5000;
+            lanlog_capture(atomic_load(&capturing));
             sender.attempts = sender.head = sender.queued = sender.acknowledged = 0;
             OPENSSL_cleanse(sender.token, sizeof sender.token);
             OPENSSL_cleanse(sender.events, sizeof sender.events);
@@ -230,6 +293,11 @@ static void complete(CURLcode result, long status, uint32_t now) {
 
 void lanlog_tick(uint32_t now) {
     if (!enabled(now)) return;
+    if (atomic_load(&capturing)) {
+        pthread_mutex_lock(&trace_lock);
+        trace_watch(&history, now);
+        pthread_mutex_unlock(&trace_lock);
+    }
     if (!sender.easy) {
         if (sender.state == LOG_ACTIVE && !sender.queued) return;
         if (sender.reconnecting && (int32_t)(now - sender.reconnect_at) < 0) return;

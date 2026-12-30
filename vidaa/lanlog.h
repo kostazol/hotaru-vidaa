@@ -7,9 +7,12 @@
 typedef enum { LOG_OFF, LOG_CONNECTING, LOG_ACTIVE, LOG_FAILED } LanlogState;
 
 bool lanlog_begin(const char *ip, uint32_t now);
-/* Includes NUL. Keep the receiver's 2336-byte limit including the sequence
- * and time prefix. Only LAN reports carry the 16 numeric rows of T10. */
-enum { LAN_REPORT_SIZE = 2304 };
+/* T11 rows including NUL. The sender alone adds the optional trace. */
+enum { LAN_REPORT_SIZE = 3584 };
+void lanlog_capture(bool enable);
+void lanlog_capture_end(uint32_t now);
+/* Only this numeric callback is also called by media and network workers. */
+void lanlog_video(uint32_t ms, unsigned kind, uint16_t frame, uint32_t detail);
 void lanlog_send(const char *report, uint32_t now);
 void lanlog_tick(uint32_t now);
 void lanlog_stop(void);

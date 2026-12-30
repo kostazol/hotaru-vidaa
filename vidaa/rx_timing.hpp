@@ -3,6 +3,7 @@
  * as the TOS ancillary data used for the console's video metrics. */
 #pragma once
 #include "rx_metrics.h"
+#include "recovery.h"
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -63,6 +64,78 @@ inline RxTime rx_message(const msghdr& message) {
     return t;
 }
 
+/* The transport passes one borrowed datagram directly to Core. Match the
+ * parsed header at most once before the next socket read. Never dereference
+ * the identity or save packet contents. A missing header breaks adjacency. */
+class SenderClock {
+    struct Header { uint32_t us{}, counter{}; bool seen{}; } prev_, current_;
+    const void *pending_{};
+    size_t size_{};
+    int64_t first_{};
+    uint32_t start_{};
+    RxClockGap batch_{};
+
+    void finish(RxMetrics& out) {
+        if (out.clock_count < RX_CLOCK_CAP) out.clocks[out.clock_count++] = batch_;
+        else ++out.omitted;
+        first_ = 0;
+        batch_ = {};
+    }
+public:
+    void receive(RxMetrics& out, int64_t stamp, uint32_t at, uint32_t wire,
+                 const void *buffer, size_t size) {
+        if (first_) {
+            if (!stamp || !current_.seen) {
+                batch_.flags &= ~RX_BURST;
+                batch_.span_us = 0;
+            }
+            if (!stamp || stamp - first_ >= 5000) finish(out);
+        }
+        prev_ = current_;
+        current_ = {};
+        pending_ = stamp && size ? buffer : nullptr;
+        size_ = size;
+        if (wire >= 50000) {
+            first_ = stamp;
+            batch_.at = at;
+            batch_.gap_us = wire;
+        }
+        if (first_) ++batch_.packets;
+    }
+
+    void parsed(RxMetrics& out, const void *buffer, size_t size, uint32_t us, uint32_t counter) {
+        if (!pending_) return;
+        bool match = pending_ == buffer && size == size_;
+        pending_ = nullptr;
+        if (!match) return;
+        current_ = {us, counter, true};
+        ++out.headers;
+        if (!first_) return;
+        // Both sender fields wrap modulo 2^32. Do not equate their epoch
+        // with Linux time or treat reordering/loss as a sender pause.
+        uint32_t step = counter - prev_.counter, delta = us - prev_.us;
+        bool adjacent = prev_.seen && step == 1 && delta <= 10000000;
+        if (batch_.packets == 1) {
+            start_ = us;
+            batch_.flags = RX_BURST;
+            if (prev_.seen) {
+                batch_.flags |= RX_PAIR;
+                batch_.step = step;
+                if (adjacent) {
+                    batch_.flags |= RX_ADJACENT;
+                    batch_.delta_us = delta;
+                }
+            }
+        } else if (batch_.flags & RX_BURST) {
+            if (adjacent && us - start_ <= 10000000) batch_.span_us = us - start_;
+            else {
+                batch_.flags &= ~RX_BURST;
+                batch_.span_us = 0;
+            }
+        }
+    }
+};
+
 class RxIntervals {
     struct Batch {
         int64_t first{};
@@ -84,6 +157,7 @@ class RxIntervals {
     int64_t last_wire_{}, last_read_{}, last_video_{}, last_sound_{}, video_read_{};
     int64_t last_offset_{}, last_frame_{};
     RxMetrics w_{};
+    SenderClock clock_{};
 
     static uint32_t gap(int64_t now, int64_t& prev) {
         auto us = prev && now >= prev ? now-prev : 0;
@@ -101,7 +175,7 @@ class RxIntervals {
 public:
     void enable(uint32_t flags) { flags_ = flags; }
 
-    void packet(const RxTime& p, unsigned family) {
+    uint32_t packet(const RxTime& p, unsigned family, const void *buffer = nullptr, size_t size = 0) {
         ++w_.packets;
         if (p.overflow) {
             w_.drops += p.dropped - drops_;
@@ -154,7 +228,13 @@ public:
             w_.before_us = pair ? last_age_ : 0;
             w_.after_us = pair ? age : 0;
         }
+        clock_.receive(w_, valid ? p.stamp : 0, uint32_t((p.mono-age)/1000), wire, buffer, size);
         last_age_ = age;
+        return wire;
+    }
+
+    void parsed(const void *buffer, size_t size, uint32_t us, uint32_t counter) {
+        clock_.parsed(w_, buffer, size, us, counter);
     }
 
     void assembled(uint16_t index, int64_t now) {
@@ -186,6 +266,7 @@ class RxMonitor {
     uint32_t peer_{};
     bool attached_{};
     std::atomic<bool> enabled_{false};
+    VideoTrace trace_{};
     bool accepts(const void *src) const {
         if (!src) return false;
         sockaddr_in from{};
@@ -194,10 +275,11 @@ class RxMonitor {
                from.sin_addr.s_addr == peer_;
     }
 public:
-    void reset(const char *ip) {
+    void reset(const char *ip, VideoTrace trace = nullptr) {
         enabled_ = false;
         std::lock_guard<std::mutex> guard(lock_);
         data_ = {};
+        trace_ = trace;
         attached_ = false;
         peer_ = 0;
         if (ip && inet_pton(AF_INET, ip, &peer_) == 1) {
@@ -220,19 +302,46 @@ public:
         return true;
     }
 
-    void observe(const msghdr& msg, unsigned family) {
-        if (!enabled_ || msg.msg_namelen < sizeof(sockaddr_in) || !accepts(msg.msg_name)) return;
+    void observe(const msghdr& msg, unsigned family, size_t size) {
+        if (!enabled_) return;
+        if (msg.msg_namelen < sizeof(sockaddr_in) || !accepts(msg.msg_name)) {
+            std::lock_guard<std::mutex> guard(lock_);
+            data_.parsed(nullptr, 0, 0, 0); // invalidate an unconsumed match
+            return;
+        }
+        const void *buffer = msg.msg_iovlen == 1 && msg.msg_iov &&
+            !(msg.msg_flags & MSG_TRUNC) && size <= msg.msg_iov[0].iov_len
+            ? msg.msg_iov[0].iov_base : nullptr;
         auto sample = rx_message(msg);
+        uint32_t wire;
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            wire = data_.packet(sample, family, buffer, size);
+        }
+        if (trace_ && wire >= 50000)
+            trace_(uint32_t((sample.mono - (sample.wall - sample.stamp))/1000), TRACE_UDP, 0, wire);
+    }
+
+    void parsed(const void *buffer, size_t size, uint32_t us, uint32_t counter) {
+        if (!enabled_) return;
         std::lock_guard<std::mutex> guard(lock_);
-        data_.packet(sample, family);
+        data_.parsed(buffer, size, us, counter);
     }
 
     void frame(uint16_t index, bool delivery) {
         if (!enabled_) return;
         auto now = rx_clock(CLOCK_MONOTONIC);
-        std::lock_guard<std::mutex> guard(lock_);
-        if (delivery) data_.delivered(index, now);
-        else data_.assembled(index, now);
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            if (delivery) data_.delivered(index, now);
+            else data_.assembled(index, now);
+        }
+        if (trace_) trace_(uint32_t(now/1000), delivery ? TRACE_DELIVERED : TRACE_ASSEMBLED, index, 0);
+    }
+
+    void recovery(unsigned event, uint16_t frame, uint32_t detail) {
+        if (enabled_ && trace_)
+            trace_(uint32_t(rx_clock(CLOCK_MONOTONIC)/1000), event, frame, detail);
     }
 
     RxMetrics take() {

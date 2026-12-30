@@ -7,7 +7,7 @@ build="$work/build-$sha"
 source_dir="$work/src-$sha"
 source "$(cat out/vidaa-deps/work-dir)/env.sh"
 export ZIG_GLOBAL_CACHE_DIR="$work/global-cache" ZIG_LOCAL_CACHE_DIR="$work/local-cache"
-for unit in buttons fec network; do
+for unit in buttons fec network recovery; do
     "$work/bin/zig-c++" -std=c++23 -O2 -I"$source_dir" -isystem "$source_dir/include" \
         -isystem "$source_dir/src/lib" -isystem "$build/generated" \
         -isystem "$source_dir/src/lib/jerasure/include" -isystem "$source_dir/src/lib/gf-complete/include" \

@@ -128,8 +128,19 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
     const MediaStats *d = &v->media;
     const AnnexBInfo *a = &v->info;
     const RxMetrics *r = &w->rx;
+    if (r->clock_count > RX_CLOCK_CAP) return false;
+    char gaps[16 + RX_CLOCK_CAP * 7 * 11];
+    int used = snprintf(gaps, sizeof gaps, "GAPS %u", r->clock_count);
+    if (used < 0 || (size_t)used >= sizeof gaps) return false;
+    for (unsigned i = 0; i < r->clock_count; ++i) {
+        const RxClockGap *g = &r->clocks[i];
+        int len = snprintf(gaps + used, sizeof gaps - used, " %u %u %u %u %u %u %u",
+                           g->at, g->gap_us, g->flags, g->step, g->delta_us, g->packets, g->span_us);
+        if (len < 0 || (size_t)len >= sizeof gaps - used) return false;
+        used += len;
+    }
     int n = snprintf(out, LAN_REPORT_SIZE,
-        "%s\nT10 %u %u %u %u %u %u\n"
+        "%s\nT11 %u %u %u %u %u %u\n"
         "W %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "AV %u %u %u %u %u %u %u\n"
         "MI2 %u %u %u %u %u %u %u %u %u\n"
@@ -143,6 +154,8 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         "EDGE %u %u %u %u %u %u %u %u %u %u %u %u\n"
         "BATCH %u %u %u %u\n"
         "PIPE %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n"
+        "REC %u %u %u %u %u %u %u %u\n"
+        "CLOCK %u %u\n%s\n"
         "PLAY %u %u %u %u %u %u %u %u %u %u\n"
         "HDRCAP %u %u",
         m->report, v->rcvbuf_before, v->rcvbuf_target, v->rcvbuf_after, (unsigned)v->rcvbuf_set,
@@ -179,6 +192,10 @@ static bool wire_report(Model *m, char out[LAN_REPORT_SIZE]) {
         w->end_ms, w->number ? m->last_report - w->end_ms : 0u,
         r->assembled, r->assembly_us, r->assembly_at, r->matched, r->delivery_us, r->delivery_at,
         w->frame_at, w->sound_blocks, w->sound_gap_ms, w->sound_at, w->submit_at, w->poll_ms,
+        v->core.rx_received, v->recovery.rejected_packets, v->recovery.dependency_rejections,
+        v->recovery.assembly_rejections, v->recovery.stale, v->recovery.invalid,
+        v->recovery.duplicate, v->recovery.decoder_rejections,
+        r->headers, r->omitted, gaps,
         m->pad_mask, v->seats.joined, v->seats.pin, v->seats.missing, v->seats.refused,
         d->pcm_underruns, v->seats.inputs[0], v->seats.inputs[1], v->seats.inputs[2], v->seats.inputs[3],
         (unsigned)m->panel_hdr.state, (unsigned)m->panel_hdr.flags);

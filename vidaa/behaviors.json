@@ -12,8 +12,8 @@
       "tests": ["test_pacer.c","test_remote.c","test_model.c","test_storage.c"], "tv": "pending"
     },
     {
-      "id": "socket", "status": "adapted", "behavior": "Core-managed UDP buffer, opt-in packet arrival, receive backlog and socket drop diagnostics",
-      "source": ["src/chiaki/session_real.c"], "adapters": ["core_bridge.cpp","remote.c","rx_metrics.h","rx_timing.hpp","patches/core/02-udp-timing.patch"],
+      "id": "socket", "status": "adapted", "behavior": "Core-managed UDP buffer, opt-in matched sender and ingress intervals, receive backlog and socket drop diagnostics",
+      "source": ["src/chiaki/session_real.c"], "adapters": ["core_bridge.cpp","remote.c","rx_metrics.h","rx_timing.hpp","patches/core/02-udp-timing.patch","patches/core/04-sender-clock.patch"],
       "tests": ["test_rx.cpp","test_core_bridge.c","test_remote.c"], "tv": "pending"
     },
     {
@@ -37,9 +37,9 @@
       "tests": ["test_annexb.c","test_media.c","test_model.c","test_panel.c","test_panel_edid.c","test_lanlog.c"], "tv": "pending"
     },
     {
-      "id": "recovery", "status": "adapted", "behavior": "Retry rejected headers, report the rejected frame index, and signal MI or DirectFB presentation in order",
-      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","core_bridge.cpp","hotaru_queue.c","display.c"],
-      "tests": ["test_remote.c","test_hotaru_queue.c","test_display.c","test_core_bridge.c"], "tv": "pending"
+      "id": "recovery", "status": "adapted", "behavior": "Retry rejected headers, report rejected frames and presentation in order, trace FEC failures and keyframe recovery without changing policy",
+      "source": ["chiaki-ng","src/chiaki/session_real.c"], "adapters": ["remote.c","core_bridge.cpp","hotaru_queue.c","display.c","recovery.h","patches/core/03-recovery.patch"],
+      "tests": ["test_remote.c","test_hotaru_queue.c","test_display.c","test_core_bridge.c","test_core_recovery.cpp"], "tv": "pending"
     },
     {
       "id": "cpu", "status": "adapted", "behavior": "AVC fallback through temporary busy state without changing HEVC",
@@ -47,8 +47,8 @@
       "tests": ["test_remote.c","test_software.c"], "tv": "pending"
     },
     {
-      "id": "menu", "status": "adapted", "behavior": "Use console cards, switch profiles on Play, navigate by remote, open the overlay, change pacing, select live statistics in any corner, restart or request rest",
-      "source": ["src/ui/stream_menu.c","src/app.c"], "adapters": ["draw.c","model.c","display.c","main.c","hotaru.h"],
+      "id": "menu", "status": "adapted", "behavior": "Separate Profiles and Consoles, edit names from the player picker, switch profiles on Play and after disconnect, use the same header and remote hints on all full screens, open the transparent game menu, change pacing, select live statistics in any corner, restart or request rest",
+      "source": ["src/ui/stream_menu.c","src/app.c"], "adapters": ["directory.h","draw.c","model.c","display.c","main.c","hotaru.h"],
       "tests": ["test_draw.c","test_model.c","test_display.c"], "tv": "pending"
     },
     {
@@ -67,12 +67,12 @@
       "tests": ["test_model.c","test_core_bridge.c"], "tv": "pending"
     },
     {
-      "id": "home-status", "status": "adapted", "behavior": "Choose a console on cards before HOME only for multiple hardware IDs, switch users directly on Play, show its profiles and power state, add consoles from Settings > Profiles and consoles and restore focus on Back",
-      "source": ["src/app.c"], "adapters": ["hotaru.h","model.c","draw.c","search.c","main.c"],
+      "id": "home-status", "status": "adapted", "behavior": "Choose a console on cards before HOME only for multiple hardware IDs, switch users directly on Play, show its profiles, power state and wake countdown, choose a player on that console, add consoles from Settings > Consoles and restore focus on Back",
+      "source": ["src/app.c"], "adapters": ["directory.h","hotaru.h","model.c","draw.c","search.c","main.c"],
       "tests": ["test_model.c","test_draw.c","test_core_bridge.c"], "tv": "pending"
     },
     {
-      "id": "home-rest", "status": "adapted", "behavior": "Put a ready PS5 into rest mode from HOME via a control-only session with confirmation and standby check",
+      "id": "home-rest", "status": "adapted", "behavior": "Put a ready PS5 into rest mode from HOME via a control-only session with confirmation and a countdown during standby verification, optionally wake the same verified PS5 for the new player",
       "source": ["src/app.c","src/ui/stream_menu.c"], "adapters": ["model.c","draw.c","remote.c","core_bridge.cpp"],
       "tests": ["test_model.c","test_draw.c","test_remote.c","test_core_bridge.c"], "tv": "pending"
     },
@@ -112,9 +112,9 @@
       "adapters": ["pad.c","main.c"], "tests": ["test_pad.c"], "tv": "pending"
     },
     {
-      "id": "pad-selection", "status": "adapted", "behavior": "Prefer DualSense, navigate with the primary pad and manage extra seats, second-player selection, PIN cancellation and reconnect",
+      "id": "pad-selection", "status": "adapted", "behavior": "Prefer DualSense, navigate with the primary pad and manage extra seats, second-player selection, PIN cancellation, seat removal, fresh extra pad input after a primary change and PS5 home requests",
       "source": ["src/input/gamepad.c","src/ui/stream_menu.c","tests/host/harness.c"],
-      "adapters": ["pad.c","model.c","remote.c","main.c"], "tests": ["test_pad.c","test_model.c","test_remote.c"], "tv": "pending"
+      "adapters": ["pad.c","model.c","remote.c","main.c","core_bridge.cpp","core_bridge.h","draw.c"], "tests": ["test_pad.c","test_model.c","test_remote.c","test_core_bridge.c","test_draw.c"], "tv": "pending"
     },
     {
       "id": "pad-options", "status": "adapted", "behavior": "Allow disabling the touchpad and vibration, warn about a measured low battery",
@@ -128,9 +128,9 @@
       "adapters": ["display.c","model.c","pad.c"], "tests": ["test_display.c","test_model.c"], "tv": "pending"
     },
     {
-      "id": "verify-address", "status": "adapted", "behavior": "Confirm the paired host before adopting a changed address or reusing its address to add another profile",
+      "id": "verify-address", "status": "adapted", "behavior": "Verify the selected hardware ID before changing its address or linking a saved account with a new PIN, without copying keys or switching the active pairing",
       "source": ["src/app.c","src/chiaki/session_real.c","tests/host/harness.c"],
-      "adapters": ["model.c","search.c"], "tests": ["test_model.c"], "tv": "pending"
+      "adapters": ["directory.h","model.c","search.c"], "tests": ["test_model.c"], "tv": "pending"
     },
     {
       "id": "live-save", "status": "adapted", "behavior": "Coalesce live writes including the stats corner and avoid restarting after an unchanged stream configuration",
@@ -158,18 +158,18 @@
       "tests": ["test_remote.c"], "tv": "pending"
     },
     {
-      "id": "psn", "status": "adapted", "behavior": "Sony device login, saved PSN sessions, account lookup and local sign-out preserving LAN pairs",
-      "source": ["src/chiaki/session_real.c","src/ui/register.c","chiaki-ng"], "adapters": ["psn.c","lookup.c","resources.py","core_bridge.cpp","core_stores.hpp","draw.c","model.c","remote.c"],
+      "id": "psn", "status": "adapted", "behavior": "Sony device login, saved PSN sessions, masked decimal account IDs, confirmed online ID lookup against saved accounts and local sign-out preserving LAN pairs",
+      "source": ["src/chiaki/session_real.c","src/ui/register.c","chiaki-ng"], "adapters": ["directory.h","psn.c","lookup.c","resources.py","core_bridge.cpp","core_stores.hpp","draw.c","model.c","remote.c"],
       "tests": ["test_psn.c","test_lookup.c","test_core_bridge.c","test_model.c","test_draw.c"], "tv": "pending"
     },
     {
-      "id": "qr", "status": "direct", "behavior": "Encode phone, Sony and diagnostic QR payloads",
+      "id": "qr", "status": "direct", "behavior": "Encode phone, Sony and diagnostic QR payloads and keep a four-module quiet zone at both TV resolutions",
       "source": ["src/vendor/qrcodegen.c","src/vendor/qrcodegen.h"], "adapters": ["draw.c","phone.c"],
       "tests": ["test_draw.c","test_phone.c"], "tv": "pending"
     },
     {
-      "id": "storage", "status": "adapted", "behavior": "Read HT01-06, persist explicit choices and stats corner in HT07, store TV-only names by console and account, keep the selected pair together, prefer a sibling after removal and preserve profiles on invalid addresses or failed writes",
-      "source": ["src/config/config.c","src/app.c"], "adapters": ["settings.c","model.c","main.c","remote.c","remote.h","core_bridge.cpp","core_stores.hpp"],
+      "id": "storage", "status": "adapted", "behavior": "Read HT01-06, persist explicit choices and stats corner in HT07, share TV player aliases by account across consoles, retain console aliases by hardware ID, read legacy names, keep the selected pair together, prefer a sibling after removal and preserve profiles on invalid addresses or failed writes",
+      "source": ["src/config/config.c","src/app.c"], "adapters": ["directory.h","settings.c","model.c","main.c","remote.c","remote.h","core_bridge.cpp","core_stores.hpp"],
       "tests": ["test_storage.c","test_model.c","test_core_bridge.c","test_remote.c"], "tv": "pending"
     },
     {
@@ -178,9 +178,9 @@
       "tests": ["test_lifecycle.cpp","test_model.c","test_display.c","test_lanlog.c","test_remote.c","test_pad.c"], "tv": "pending"
     },
     {
-      "id": "telemetry", "status": "adapted", "behavior": "Opt-in T10 playback, HDR, network, audio and seat counters",
-      "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["diagnostics.c","lanlog.c","lanlog.h","remote.c","remote.h","media.c","core_bridge.cpp","core_bridge.h","core_network_health.hpp","main.c","pad.c","panel.c","panel.h"],
-      "tests": ["test_lanlog.c","test_metrics.inc","test_remote.c","test_core_network.cpp","test_media.c","test_pad.c","test_panel.c"], "tv": "pending"
+      "id": "telemetry", "status": "adapted", "behavior": "Keep the 12-row QR, export T11 sender intervals, recovery counters and a bounded one-second context on each side of a local output stall",
+      "source": ["src/chiaki/session_real.c","src/ui/log_view.c","chiaki-ng"], "adapters": ["draw.c","diagnostics.c","lanlog.c","lanlog.h","remote.c","remote.h","media.c","core_bridge.cpp","core_bridge.h","core_network_health.hpp","main.c","pad.c","panel.c","panel.h","rx_timing.hpp","recovery.h","freeze.h"],
+      "tests": ["test_draw.c","test_lanlog.c","test_metrics.inc","test_remote.c","test_core_network.cpp","test_rx.cpp","test_media.c","test_pad.c","test_panel.c"], "tv": "pending"
     },
     {
       "id": "dualsense-output", "status": "adapted", "behavior": "Optional matched DualSense USB or Bluetooth trigger, waveform, intensity, lightbar and player LED output",

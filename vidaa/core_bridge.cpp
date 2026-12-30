@@ -24,11 +24,17 @@ static hotaru_vidaa::RxMonitor rx_monitor;
 extern "C" bool vidaa_rx_open(int fd, const sockaddr_storage *src) {
     return rx_monitor.attach(fd, src);
 }
-extern "C" void vidaa_rx_packet(const msghdr *message, unsigned family, size_t) {
-    rx_monitor.observe(*message, family);
+extern "C" void vidaa_rx_packet(const msghdr *message, unsigned family, size_t size) {
+    rx_monitor.observe(*message, family, size);
+}
+extern "C" void vidaa_sender_clock(const void *buffer, size_t size, uint32_t us, uint32_t counter) {
+    rx_monitor.parsed(buffer, size, us, counter);
 }
 extern "C" void vidaa_rx_frame(uint16_t index) {
     rx_monitor.frame(index, false);
+}
+extern "C" void vidaa_recovery(unsigned event, uint16_t frame, uint32_t detail) {
+    rx_monitor.recovery(event, frame, detail);
 }
 
 #define CORE_EXPORT extern "C" __attribute__((visibility("default")))
@@ -827,7 +833,7 @@ CORE_EXPORT Result core_start(const Pair *pair, unsigned height, unsigned fps, u
     if (active || !pair || !cb || codec > 2) return IO_ERROR;
     try {
         auto attempt = std::make_unique<Attempt>(*cb, token);
-        rx_monitor.reset(cb->measure_lan ? pair->ip : nullptr);
+        rx_monitor.reset(cb->measure_lan ? pair->ip : nullptr, cb->trace);
         if (!attempt->context.open(MediaHealthPlatform::Route::local)) return IO_ERROR;
         auto player = attempt->context.player(*pair);
         auto console = attempt->context.restore(*pair);
@@ -966,6 +972,13 @@ CORE_EXPORT void core_input(const VidaaPad *pad) { core_input_seat(0, pad); }
 CORE_EXPORT void core_input_seat(unsigned seat, const VidaaPad *pad) {
     if (active && pad) try { active->pad(seat, *pad); } catch (...) {}
 }
+CORE_EXPORT bool core_go_home(void) {
+    if (!active || active->headless_rest) return false;
+    try {
+        auto session = active->session_handle();
+        return session && static_cast<bool>(session->go_home());
+    } catch (...) { return false; }
+}
 CORE_EXPORT bool core_seat_add(unsigned seat, bool dualsense, const uint8_t *account) {
     if (!active || seat == 0 || seat >= controllers::SeatNumber::count) return false;
     auto target = controllers::SeatNumber::create(seat);
@@ -1056,6 +1069,12 @@ CORE_EXPORT CoreStats core_stats(void) {
         result.keyframes = stats.video.keyframe_requests;
         result.assembled_video = stats.link.assembled_video;
         result.fec_repaired = stats.link.fec_repaired_frames;
+        result.recovery = {
+            clamp32(stats.link.rejected_packets), clamp32(stats.link.dependency_rejections),
+            clamp32(stats.link.assembly_rejections), clamp32(stats.link.video_stale),
+            clamp32(stats.link.video_invalid), clamp32(stats.link.video_duplicate),
+            clamp32(stats.video.decoder_rejections)
+        };
         result.dropped_posts = stats.link.dropped_posts;
         result.reorder_skipped = stats.link.reorder_skipped;
         result.reorder_dropped = stats.link.reorder_dropped;

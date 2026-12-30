@@ -67,6 +67,55 @@ static void intervals() {
     assert(mixed.take().delivery_us == 30000);
 }
 
+static void sender_clock() {
+    RxIntervals data;
+    char reused[8]{}, other[8]{};
+    auto packet = [&](int64_t read, uint32_t us, uint32_t id) {
+        data.packet(event(read), 2, reused, sizeof reused);
+        data.parsed(reused, sizeof reused, us, id);
+        data.parsed(reused, sizeof reused, 0, 0); // already consumed
+    };
+    packet(100000, UINT32_MAX-999, UINT32_MAX);
+    packet(180000, 250, 0);
+    auto w = data.take();
+    assert(w.headers == 2 && !w.clock_count);
+    packet(181000, 45000, 1);
+    packet(184999, 79500, 2);
+    packet(185000, 80000, 3);
+    w = data.take();
+    const auto& g = w.clocks[0];
+    assert(w.clock_count == 1 && w.headers == 3 && g.at == 179 && g.gap_us == 80000);
+    assert(g.flags == 7 && g.step == 1 && g.delta_us == 1250);
+    assert(g.packets == 3 && g.span_us == 79250);
+    packet(265000, 160000, 4); // sender also paused
+    packet(266000, 160100, 6); // missing packet inside burst
+    packet(271000, 161000, 7);
+    packet(351000, 241000, 9); // missing packet across gap
+    packet(357000, 242000, 10);
+    packet(437000, 150000, 11); // backwards sender clock
+    packet(442000, 151000, 12);
+    w = data.take();
+    assert(w.clock_count == 3 && w.clocks[0].flags == 3 && w.clocks[0].delta_us == 80000);
+    assert(!w.clocks[0].span_us && w.clocks[1].flags == 5 && w.clocks[1].step == 2);
+    assert(!w.clocks[1].delta_us && w.clocks[2].flags == 5 && !w.clocks[2].delta_us);
+    data.packet(event(443000), 3, reused, 8);
+    data.parsed(other, 8, 151500, 13);
+    data.parsed(reused, 8, 151500, 13);
+    packet(523000, 152500, 14);
+    data.packet(event(524000), 3, reused, 8);
+    data.parsed(reused, 7, 152600, 15);
+    packet(529000, 155000, 16);
+    data.packet({530000,0,0}, 3, reused, 8);
+    data.parsed(reused, 8, 155500, 17);
+    packet(609000, 156000, 18);
+    w = data.take();
+    assert(w.headers == 3 && w.clock_count == 1 && !w.clocks[0].flags && !w.clocks[0].span_us);
+    for (unsigned i = 0; i < RX_CLOCK_CAP + 3; ++i)
+        packet(690000 + i*80000, 157000 + i*1000, 19+i);
+    w = data.take();
+    assert(w.clock_count == RX_CLOCK_CAP && w.omitted == 2);
+}
+
 static void timestamps() {
     alignas(cmsghdr) unsigned char cbuf[CMSG_SPACE(16)]{};
     msghdr m{};
@@ -135,7 +184,7 @@ static void loopback() {
         msg.msg_iov = &vec;
         msg.msg_iovlen = 1;
         assert(recvmsg(rx, &msg, 0) == 1 && ch == 'x');
-        m.observe(msg, 2);
+        m.observe(msg, 2, 1);
         bool tos = false;
         for (auto c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c))
             if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_TOS) tos = true;
@@ -161,8 +210,25 @@ static void loopback() {
 }
 #endif
 
+static unsigned events[TRACE_END+1];
+static void collect(uint32_t, unsigned event, uint16_t index, uint32_t) {
+    assert(index==65535 && event<=TRACE_END);
+    ++events[event];
+}
+
 int main() {
+    RxMonitor m;
+    m.reset(nullptr, collect);
+    m.frame(65535, true);
+    m.recovery(TRACE_DEPENDENCY, 65535, 1);
+    assert(!events[TRACE_DELIVERED] && !events[TRACE_DEPENDENCY]);
+    m.reset("127.0.0.1", collect);
+    m.frame(65535, false);
+    m.recovery(TRACE_DEPENDENCY, 65535, 1);
+    m.frame(65535, true);
+    assert(events[TRACE_ASSEMBLED]==1 && events[TRACE_DELIVERED]==1 && events[TRACE_DEPENDENCY]==1);
     intervals();
+    sender_clock();
     timestamps();
 #if !defined(__arm__)
     loopback();

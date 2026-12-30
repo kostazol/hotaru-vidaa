@@ -13,7 +13,7 @@ extern "C" bool vidaa_rx_open(int fd, const sockaddr_storage *src) {
 }
 extern "C" void vidaa_rx_packet(const msghdr *msg, unsigned family, size_t size) {
     assert(size == 2);
-    monitor.observe(*msg, family);
+    monitor.observe(*msg, family, size);
 }
 
 namespace {

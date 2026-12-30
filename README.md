@@ -1,6 +1,6 @@
 # PS Remote Play for VIDAA
 
-Version 0.2.6 uses [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core). The maintained release is `tv.kraster.hotaru` (AppId 99010404) on `vidaa-platform`. The separate Beta has been retired. On startup, the app imports an existing PS5 pairing from its own private storage. Former Beta users need to pair again if they only registered the console in Beta. Saving settings writes a new format that 0.1.10 cannot read.
+Version 0.2.7 uses [Chiaki-ng Core](https://github.com/chiaki-ng/chiaki-ng-core). The maintained release is `tv.kraster.hotaru` (AppId 99010404) on `vidaa-platform`. The separate Beta has been retired. On startup, the app imports an existing PS5 pairing from its own private storage. Former Beta users need to pair again if they only registered the console in Beta. Saving settings writes a new format that 0.1.10 cannot read.
 
 An independent, experimental PS5 and PS4 Remote Play client for Hisense VIDAA TVs. Local play is the default. Internet play requires a PSN session for the paired account. The project is unaffiliated with Sony Interactive Entertainment and Hisense.
 
@@ -14,7 +14,7 @@ An independent, experimental PS5 and PS4 Remote Play client for Hisense VIDAA TV
 - Start with your PSN online ID. Type on the TV or scan **Use phone keyboard (QR)** on the same home network, then confirm the name on the TV. **Find** sends just the name to FlipScreen for public account lookup.
 - For private profiles or lookup outages, select **Sign in to PSN (QR)** and approve the code on Sony's site. The TV stores the PSN session even if you cancel pairing. Sign out on the TV to remove saved sessions. **Numeric Account ID** skips both online services.
 - Finish pairing with the separate eight-digit Remote Play code shown by the PS5.
-- Navigate English or Russian menus with the TV remote at 720p or 1080p. Use **Settings → Profiles and consoles** to add consoles and players and give profiles local names on the TV. The console picker appears at startup if you have multiple consoles.
+- Navigate English or Russian menus with the TV remote at 720p or 1080p. Use **Settings → Profiles** for TV names, PSN details and pairing a saved profile to another console by code. **Settings → Consoles** manages names, addresses and new consoles. With several consoles, choose the console first, then a player. Press Right on a player to edit their profile.
 - Save the console and language between launches. Select **Forget console** before uninstalling to clear the local pairing.
 - Select **Play** to follow a paired PS5 across local address changes and wake it from rest. **Change IP address** lets you verify a new address without repeating registration.
 - Choose H.264, H.265 or H.265 HDR at 360p to 1080p, 30 or 60 fps, with a target of 2 to 50 Mbps and optional smoothing. Both H.265 modes require the hardware decoder. H.264 also has a software fallback capped at 540p30.

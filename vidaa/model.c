@@ -1,5 +1,5 @@
 /* vidaa/model.c - console selection, discovery, pairing and play. */
-#include "hotaru.h"
+#include "directory.h"
 #include "lookup.h"
 #include "phone.h"
 #include "psn.h"
@@ -11,17 +11,34 @@ static void flush_settings(Model *m);
 static void home_probe_stop(Model *m);
 static void home_probe_start(Model *m, bool force);
 static void connect_failed(Model *m, Result result, bool setup);
+static void begin_connection(Model *m);
 
 enum {
-    RETRY_LIMIT = 10, RETRY_MS = 2000, WAKE_MS = 25000, CLOSE_MS = 30000,
-    HOME_PROBE_MS = 3200, HOME_REFRESH_MS = 15000, REST_CONFIRM_MS = 25000
+    RETRY_LIMIT = 10, RETRY_MS = 2000, CLOSE_MS = 30000,
+    HOME_PROBE_MS = 3200, HOME_REFRESH_MS = 15000
 };
 
 static void focus_home_action(Model *m, HomeAction action) {
-    /* A failed host check points at the menu containing Change IP. */
-    if (m->page == HOME && action == HOME_CHANGE_IP) action = HOME_SETTINGS;
     int idx = vidaa_home_index(m, action);
     m->focus = idx >= 0 ? idx : 0;
+}
+
+static bool changing_player(const Model *m) {
+    const Pair *p = &m->settings.pair;
+    return m->played_ps5 && !m->pair_ps4 && m->settings.paired &&
+           !memcmp(m->played_mac, p->mac, sizeof p->mac) &&
+           memcmp(m->played_account, p->account, sizeof p->account);
+}
+
+static const Pair *previous_player(const Model *m) {
+    if (!changing_player(m)) return NULL;
+    for (size_t i = 0; i < m->console_count; ++i) {
+        const SavedConsoleInfo *entry = &m->consoles[i];
+        if (!entry->ps4 && vidaa_same_console(&m->settings.pair, &entry->pair) &&
+            !memcmp(m->played_account, entry->pair.account, sizeof m->played_account))
+            return &entry->pair;
+    }
+    return NULL;
 }
 
 static void set_console_state(Model *m, ConsoleState next, uint32_t now) {
@@ -86,6 +103,8 @@ static void page(Model *m, Page next, Notice note) {
         if (vidaa_home_menu(next) && note == HINT && m->dirty) note = NO_STORE;
         m->low_battery = m->battery_warned = m->display_blocked = false;
     }
+    m->reveal_id = false;
+    m->panel = m->linked_offset = 0;
     diagnostic_event(m, next, note);
     if (m->page == PHONE_QR) phone_close();
     if (m->page == SONY_QR && m->core_qr) {
@@ -106,12 +125,17 @@ static void page(Model *m, Page next, Notice note) {
     home_probe_stop(m);
     if (vidaa_home_menu(next)) {
         memset(&m->target, 0, sizeof m->target);
+        m->depth = 0;
+        m->device = m->active_console;
+        m->identify = m->reuse = m->offered = false;
         m->initial_picker = m->adding_profile = false;
         m->profile_origin = HOME;
         m->target_ps4 = false;
         search_set_ps4(m->pair_ps4);
         remote_set_ps4(m->pair_ps4);
         m->stream_menu = m->rest_confirm = false;
+        m->play_after_pick = false;
+        m->player_switch = SWITCH_NONE;
         m->stream_focus = 0;
         m->login_seat = 0;
         m->restarting = m->check_only = m->rest_from_home = m->rest_sent = m->rest_saw_ready = false;
@@ -122,13 +146,16 @@ static void page(Model *m, Page next, Notice note) {
         memset(m->nickname, 0, sizeof m->nickname);
         m->account_method = NICKNAME;
     }
-    if (m->checking) {
+    /* Keep a manual-address generation probe alive if a saved account
+     * is chosen before the PS4/PS5 reply arrives. */
+    if (m->checking && next != REUSE_PROFILE && next != NICKNAME && next != PIN) {
         search_end();
         m->checking = false;
     }
     m->page = next;
     m->notice = note;
     m->started = vidaa_time();
+    m->wait_seconds = next == WAKING ? power_seconds_left(0) : 0;
     memset(m->digits, 0, sizeof m->digits);
     m->focus = 0;
     m->redraw = true;
@@ -162,7 +189,7 @@ void vidaa_foreground(Model *m) {
 }
 
 void vidaa_suspend(Model *m) {
-    bool picking = m->initial_picker;
+    bool picking = m->initial_picker && m->page == PICK_CONSOLE;
     int focus = m->focus;
     bool interrupted = vidaa_streaming(m) || m->page == VERIFYING || m->page == CONNECTING ||
                        m->page == LOGIN || m->page == RETRYING || m->page == RELOCATING ||
@@ -241,6 +268,7 @@ static void open_picker(Model *m, Page picker, bool initial) {
         if (initial && count && !m->settings.paired) select_profile(m, rows[0]);
         return;
     }
+    m->device = m->active_console;
     page(m, picker, HINT);
     m->initial_picker = initial;
     for (int i = 0; i < count; ++i)
@@ -261,59 +289,79 @@ void vidaa_load_profiles(Model *m) {
     remote_set_ps4(m->pair_ps4);
 }
 
-static void home(Model *m, VidaaKey key);
+/* Only directory pages push a parent. Transient network and keyboard
+ * steps share that parent so repeated retries cannot accumulate history. */
+static void enter(Model *m, Page next) {
+    if (m->depth >= sizeof m->trail / sizeof m->trail[0]) return;
+    unsigned d = m->depth++;
+    m->trail[d].page = m->page;
+    m->trail[d].focus = m->focus;
+    m->trail[d].person = m->person;
+    m->trail[d].device = m->device;
+    page(m, next, HINT);
+}
+
+static void go_back(Model *m) {
+    if (!m->depth) {
+        return_to_menu(m, HOME, m->page == PICK_CONSOLE ? HOME_SWITCH_CONSOLE : HOME_SWITCH_PROFILE);
+        return;
+    }
+    unsigned d = --m->depth;
+    m->person = m->trail[d].person;
+    m->device = m->trail[d].device;
+    page(m, m->trail[d].page, HINT);
+    m->focus = m->trail[d].focus;
+}
+
+static void edit_name(Model *m, size_t index, bool player) {
+    const SavedConsoleInfo *e = &m->consoles[index];
+    m->rename_user = player;
+    strcpy(m->alias, player ? e->user_alias : e->console_alias);
+    m->name_russian = !m->settings.english;
+    enter(m, EDIT_NAME);
+    m->replace_alias = *m->alias != 0;
+    m->uppercase = true;
+}
 
 static void name_key(Model *m, VidaaKey key) {
-    size_t rows[VIDAA_MAX_CONSOLES];
-    int count = vidaa_choices(m, PICK_PROFILE, rows);
     m->redraw = true;
-    if (!count || m->active_console >= m->console_count) {
-        return_to_menu(m, MANAGE, HOME_NAMES);
-        return;
-    }
-    if (m->page == LOCAL_NAMES) {
-        if (key == VIDAA_BACK) {
-            return_to_menu(m, MANAGE, HOME_NAMES);
-            return;
-        }
-        if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus+count) % (count+1);
-        if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus+1) % (count+1);
-        if (key != VIDAA_OK) return;
-        m->name_row = m->focus;
-        const SavedConsoleInfo *e = &m->consoles[m->name_row ? rows[m->name_row-1] : m->active_console];
-        strcpy(m->alias, m->name_row ? e->user_alias : e->console_alias);
-        m->name_russian = !m->settings.english;
-        page(m, EDIT_NAME, HINT);
-        m->uppercase = !*m->alias;
-        return;
-    }
     if (key == VIDAA_BACK || (key == VIDAA_OK && m->focus == NAME_SAVE)) {
         if (key != VIDAA_BACK) {
-            size_t index = m->name_row ? rows[m->name_row-1] : m->active_console;
+            size_t index = m->rename_user ? m->person : m->device;
             size_t len = strlen(m->alias);
             while (len && m->alias[len-1] == ' ') m->alias[--len] = 0;
-            if (!vidaa_save_name(&m->consoles[index].pair, !m->name_row, m->alias)) {
+            if (index >= m->console_count ||
+                !vidaa_save_name(&m->consoles[index].pair, !m->rename_user, m->alias)) {
                 m->notice = CANNOT_SAVE;
                 return;
             }
             vidaa_load_names(m->consoles, m->console_count);
         }
         memset(m->alias, 0, sizeof m->alias);
-        page(m, LOCAL_NAMES, HINT);
-        m->focus = m->name_row;
+        go_back(m);
         return;
     }
     int f = m->focus;
     if (key == VIDAA_LEFT || key == VIDAA_RIGHT) {
-        int n = f < NAME_KEYS ? 10 : 5;
-        m->focus = f-f%n+(f%n+(key == VIDAA_LEFT ? n-1 : 1))%n;
-    } else if (key == VIDAA_UP) {
-        m->focus = f < 10 ? NAME_KEYS+f/2 : f < NAME_KEYS ? f-10 : 40+2*(f-NAME_KEYS);
-    } else if (key == VIDAA_DOWN) {
-        m->focus = f < 40 ? f+10 : f < NAME_KEYS ? NAME_KEYS+f%10/2 : 2*(f-NAME_KEYS);
+        int n = f < NAME_KEYS ? 10 : NAME_ACTIONS;
+        int base = f < NAME_KEYS ? f-f%10 : NAME_KEYS;
+        m->focus = base+(f-base+(key == VIDAA_LEFT ? n-1 : 1))%n;
+    } else if (key == VIDAA_UP || key == VIDAA_DOWN) {
+        bool up = key == VIDAA_UP;
+        if (f >= NAME_KEYS)
+            m->focus = (up ? 40 : 0) + ((f-NAME_KEYS)*10+5)/NAME_ACTIONS;
+        else if (up ? f < 10 : f >= 40)
+            m->focus = NAME_KEYS + ((f%10)*2+1)*NAME_ACTIONS/20;
+        else m->focus = f + (up ? -10 : 10);
     } else if (key == VIDAA_OK && f == NAME_LANG) m->name_russian = !m->name_russian;
     else if (key == VIDAA_OK && f == NAME_CASE) m->uppercase = !m->uppercase;
-    else if (key == VIDAA_OK && f == NAME_ERASE) {
+    else if (key == VIDAA_OK && f == NAME_CLEAR) {
+        memset(m->alias, 0, sizeof m->alias);
+        m->replace_alias = false;
+        m->uppercase = true;
+        m->notice = HINT;
+    } else if (key == VIDAA_OK && f == NAME_ERASE) {
+        m->replace_alias = false;
         size_t len = strlen(m->alias);
         if (len) {
             do { --len; } while (len && ((unsigned char)m->alias[len] & 0xc0) == 0x80);
@@ -325,42 +373,20 @@ static void name_key(Model *m, VidaaKey key) {
         if (key != VIDAA_OK) glyph[0] = '0'+key-VIDAA_0;
         else if (f == NAME_SPACE) glyph[0] = ' ';
         else name_letter(f, m->name_russian, m->uppercase, glyph);
-        size_t n = strlen(m->alias), characters = 0;
+        size_t n = m->replace_alias ? 0 : strlen(m->alias);
         if (*glyph == ' ' && (!n || m->alias[n-1] == ' ')) return;
-        for (size_t i = 0; i < n; ++i)
-            characters += ((unsigned char)m->alias[i] & 0xc0) != 0x80;
-        if (characters >= NAME_CHARS || n+strlen(glyph) >= sizeof m->alias) {
+        if ((n && name_length(m->alias) >= NAME_CHARS) || n+strlen(glyph) >= sizeof m->alias) {
             m->notice = INVALID;
             return;
         }
+        m->replace_alias = false;
         strcpy(m->alias+n, glyph);
         if (!n) m->uppercase = false;
         m->notice = HINT;
     }
 }
 
-static void picker_key(Model *m, VidaaKey key) {
-    if (key == VIDAA_BACK) {
-        HomeAction previous = m->page == PICK_PROFILE ? HOME_SWITCH_PROFILE : HOME_SWITCH_CONSOLE;
-        return_to_menu(m, m->profile_origin, previous);
-        return;
-    }
-    size_t rows[VIDAA_MAX_CONSOLES];
-    int count = vidaa_choices(m, m->page, rows);
-    if (!count) return;
-    bool can_add = m->page == PICK_PROFILE && m->console_count < VIDAA_MAX_CONSOLES;
-    if (can_add) ++count;
-    if (m->focus < 0 || m->focus >= count) m->focus = 0;
-    if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus + count - 1) % count;
-    if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus + 1) % count;
-    m->redraw = true;
-    if (key != VIDAA_OK) return;
-    if (can_add && m->focus == count-1) {
-        return_to_menu(m, MANAGE, HOME_ADD_PROFILE);
-        home(m, VIDAA_OK);
-        return;
-    }
-    size_t index = rows[m->focus];
+static void choose_player(Model *m, size_t index) {
     if (index != m->active_console) {
         if (m->address_pending && !save_settings(m)) {
             page(m, HOME, NO_STORE);
@@ -372,7 +398,12 @@ static void picker_key(Model *m, VidaaKey key) {
     m->console_state = CONSOLE_UNKNOWN;
     m->console_checked_at = 0;
     m->console_stale = true;
+    bool play = m->play_after_pick && m->page == PICK_PROFILE;
     page(m, HOME, m->storage_error ? NO_STORE : HINT);
+    if (play && !m->storage_error) {
+        if (remote_closing()) page(m, RETRYING, WAIT_DECODER);
+        else begin_connection(m);
+    }
 }
 
 /* DHCP changes affect the console, including all of its other accounts. */
@@ -389,7 +420,26 @@ static bool remember_address(Model *m, const char *address) {
     return save_settings(m);
 }
 
+static void clear_unused_names(const Model *m, const Pair *old) {
+    bool user = false, device = false;
+    for (size_t i = 0; i < m->console_count; ++i) {
+        const Pair *p = &m->consoles[i].pair;
+        user |= same_account(p, old);
+        device |= vidaa_same_console(p, old);
+    }
+    if (!user) (void)vidaa_save_name(old, false, "");
+    if (!device) (void)vidaa_save_name(old, true, "");
+}
+
 static bool forget_pair(Model *m) {
+    if (m->person >= m->console_count) return false;
+    Pair old = m->consoles[m->person].pair;
+    if (!same_pair(&old, &m->settings.pair)) {
+        if (!remote_remove_console(&old)) return false;
+        reload_profiles(m);
+        clear_unused_names(m, &old);
+        return true;
+    }
     Profile next = m->settings;
     next.paired = false;
     next.pair = (Pair){0};
@@ -410,13 +460,11 @@ static bool forget_pair(Model *m) {
         save_profile(m, &m->settings);
         return false;
     }
-    (void)vidaa_save_name(&m->settings.pair, false, "");
-    if (!next.paired || !vidaa_same_console(&m->settings.pair, &next.pair))
-        (void)vidaa_save_name(&m->settings.pair, true, "");
     m->settings = next;
     m->address_pending = false;
     m->pair_ps4 = next_ps4;
     reload_profiles(m);
+    clear_unused_names(m, &old);
     m->video = (VideoStatus){0};
     m->console_state = CONSOLE_UNKNOWN;
     m->console_checked_at = 0;
@@ -460,6 +508,217 @@ static void edit_ip(Model *m, Page next, const char *address) {
     }
 }
 
+static void focus_current(Model *m) {
+    DirectoryRow rows[DIRECTORY_MAX];
+    int count = directory_rows(m, m->page, rows);
+    for (int i = 0; i < count; ++i) {
+        size_t index = rows[i].index;
+        if (rows[i].kind == ROW_DEVICE && index == m->active_console) m->focus = i;
+        if (rows[i].kind == ROW_PLAYER) {
+            if (m->page == PROFILES ? same_account(&m->consoles[index].pair, &m->settings.pair) :
+                index == (m->page == REUSE_PROFILE ? m->person : m->active_console)) m->focus = i;
+        }
+    }
+}
+
+static void start_add(Model *m, size_t device, bool reuse) {
+    const SavedConsoleInfo *e = device < m->console_count ? &m->consoles[device] : NULL;
+    if (m->address_pending && !save_settings(m)) { m->notice = NO_STORE; return; }
+    home_probe_stop(m);
+    search_set_ps4(e ? e->ps4 : m->pair_ps4);
+    if (!search_begin(e ? e->pair.ip : m->settings.pair.ip)) {
+        search_set_ps4(m->pair_ps4);
+        m->notice = NETWORK;
+        return;
+    }
+    m->profile_origin = m->page;
+    enter(m, VERIFYING);
+    m->device = device;
+    m->adding_profile = m->check_only = true;
+    m->reuse = reuse;
+    m->target_ps4 = e ? e->ps4 : m->pair_ps4;
+    m->target = (Pair){0};
+    memset(m->nickname, 0, sizeof m->nickname);
+}
+
+static void cancel_add(Model *m) {
+    search_end();
+    m->checking = m->adding_profile = m->check_only = false;
+    m->offered = m->reuse = m->relocated = m->saw_other = false;
+    m->target = (Pair){0};
+    m->target_ps4 = false;
+    memset(m->nickname, 0, sizeof m->nickname);
+    search_set_ps4(m->pair_ps4);
+    remote_set_ps4(m->pair_ps4);
+    m->profile_origin = HOME;
+    go_back(m);
+}
+
+static void reuse_player(Model *m, size_t index) {
+    /* Only the account travels. The target gets its own registration and keys. */
+    memcpy(m->target.account, m->consoles[index].pair.account, sizeof m->target.account);
+    m->person = index;
+    m->reuse = true;
+    m->account_method = REUSE_PROFILE;
+    page(m, PIN, HINT);
+}
+
+static void offer_players(Model *m, Notice note) {
+    DirectoryRow rows[DIRECTORY_MAX];
+    m->offered = directory_rows(m, REUSE_PROFILE, rows) > 1;
+    page(m, m->offered ? REUSE_PROFILE : NICKNAME, note);
+}
+
+static void end_lookup(Model *m, Notice result) {
+    size_t match = m->person;
+    m->identify = false;
+    memset(m->nickname, 0, sizeof m->nickname);
+    m->target = (Pair){0};
+    go_back(m);
+    if (result == ID_SAVED) {
+        if (m->page == PROFILE_DETAIL) m->person = match;
+        if (m->page == PROFILES) {
+            DirectoryRow rows[DIRECTORY_MAX];
+            int n = directory_rows(m, PROFILES, rows);
+            for (int i = 0; i < n; ++i)
+                if (rows[i].kind == ROW_PLAYER && rows[i].index == match) m->focus = i;
+        }
+    }
+    m->notice = result;
+}
+
+static void profile_panel_key(Model *m, VidaaKey key, size_t index) {
+    bool lookup = !*m->consoles[index].user;
+    int links = 0;
+    for (size_t i = 0; i < m->console_count; ++i)
+        links += same_account(&m->consoles[index].pair, &m->consoles[i].pair);
+    if (key == VIDAA_BACK || key == VIDAA_LEFT) {
+        m->panel = m->linked_offset = 0;
+        m->reveal_id = false;
+    } else if (key == VIDAA_UP || key == VIDAA_DOWN) {
+        if (m->panel == PANEL_DEVICES && key == VIDAA_DOWN && m->linked_offset+2 < links)
+            ++m->linked_offset;
+        else if (m->panel == PANEL_DEVICES && key == VIDAA_UP && m->linked_offset)
+            --m->linked_offset;
+        else if (key == VIDAA_UP)
+            m->panel = m->panel == PANEL_DEVICES && lookup ? PANEL_LOOKUP : PANEL_ID;
+        else if (m->panel == PANEL_ID && lookup) m->panel = PANEL_LOOKUP;
+        else if (links > 2) m->panel = PANEL_DEVICES;
+        m->reveal_id = false;
+    } else if (key == VIDAA_OK && m->panel == PANEL_ID) {
+        m->reveal_id = !m->reveal_id;
+    } else if (key == VIDAA_OK && m->panel == PANEL_LOOKUP) {
+        enter(m, NICKNAME);
+        m->identify = true;
+        m->target = (Pair){0};
+        memset(m->nickname, 0, sizeof m->nickname);
+    }
+}
+
+static void directory_key(Model *m, VidaaKey key) {
+    DirectoryRow rows[DIRECTORY_MAX];
+    int count = 0;
+    m->redraw = true;
+    if (m->page == PICK_CONSOLE) {
+        size_t devices[VIDAA_MAX_CONSOLES];
+        count = vidaa_choices(m, PICK_CONSOLE, devices);
+        for (int i = 0; i < count; ++i) rows[i] = (DirectoryRow){ROW_DEVICE, devices[i]};
+    } else count = directory_rows(m, m->page, rows);
+    if (!count) { go_back(m); return; }
+    if (m->focus < 0 || m->focus >= count) m->focus = 0;
+    DirectoryRow row = rows[m->focus];
+    size_t index = row.index;
+    if (m->panel) {
+        profile_panel_key(m, key, m->page == PROFILE_DETAIL ? m->person : index);
+        return;
+    }
+    if (key == VIDAA_BACK) {
+        if (m->page == REUSE_PROFILE) {
+            if (m->adding_profile) cancel_add(m);
+            else if (m->profile_origin == SCANNING) return_to_menu(m, ADD_CONSOLE, HOME_FIND);
+            else edit_ip(m, ADDRESS, m->target.ip);
+        } else if (m->page == CONFIRM_ID) end_lookup(m, HINT);
+        else go_back(m);
+        return;
+    }
+    if (key == VIDAA_RIGHT && (m->page == PROFILE_DETAIL || (m->page == PROFILES && row.kind == ROW_PLAYER))) {
+        m->panel = PANEL_ID;
+        return;
+    }
+    if (key == VIDAA_RIGHT && m->page == PICK_PROFILE && row.kind == ROW_PLAYER) {
+        enter(m, PROFILE_DETAIL);
+        m->person = index;
+        return;
+    }
+    if (key == VIDAA_UP || key == VIDAA_LEFT) m->focus = (m->focus+count-1)%count;
+    if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = (m->focus+1)%count;
+    if (key != VIDAA_OK) return;
+    switch (row.kind) {
+        case ROW_PLAYER:
+            if (m->page == PICK_PROFILE) choose_player(m, index);
+            else if (m->page == REUSE_PROFILE) reuse_player(m, index);
+            else {
+                enter(m, m->page == UNLINK_PROFILE ? FORGET : PROFILE_DETAIL);
+                m->person = index;
+            }
+            break;
+        case ROW_DEVICE:
+            if (m->page == PICK_CONSOLE) {
+                m->device = index;
+                if (directory_rows(m, UNLINK_PROFILE, rows) > 1) {
+                    enter(m, PICK_PROFILE);
+                    focus_current(m);
+                } else choose_player(m, index);
+            } else if (m->page == CONSOLES) {
+                enter(m, CONSOLE_DETAIL);
+                m->device = index;
+            } else start_add(m, index, m->page == LINK_TARGET);
+            break;
+        case ROW_ADD_PLAYER:
+            if (m->page == PROFILES) {
+                if (directory_rows(m, ADD_TARGET, rows) > 1) {
+                    enter(m, ADD_TARGET);
+                    focus_current(m);
+                } else start_add(m, rows[0].index, false);
+            } else start_add(m, m->device, false);
+            break;
+        case ROW_ADD_DEVICE: page(m, ADD_CONSOLE, HINT); break;
+        case ROW_NEW_PLAYER:
+            memset(m->target.account, 0, sizeof m->target.account);
+            page(m, NICKNAME, HINT);
+            break;
+        case ROW_RENAME: edit_name(m, index, m->page == PROFILE_DETAIL); break;
+        case ROW_LINK:
+            if (index < m->console_count) start_add(m, index, true);
+            else enter(m, LINK_TARGET);
+            break;
+        case ROW_ADDRESS:
+            enter(m, CHANGE_IP);
+            search_set_ps4(m->consoles[index].ps4);
+            strcpy(m->digits, m->consoles[index].pair.ip);
+            m->replace_ip = true;
+            m->focus = 12;
+            break;
+        case ROW_REMOVE:
+            if (directory_rows(m, UNLINK_PROFILE, rows) > 1) {
+                enter(m, UNLINK_PROFILE);
+                focus_current(m);
+            } else {
+                enter(m, FORGET);
+                m->person = index;
+            }
+            break;
+        case ROW_ACCEPT:
+            if (!remote_save_home_user(m->target.account, m->nickname)) { m->notice = CANNOT_SAVE; break; }
+            for (size_t i = 0; i < m->console_count; ++i)
+                if (same_account(&m->target, &m->consoles[i].pair))
+                    strcpy(m->consoles[i].user, m->nickname);
+            end_lookup(m, ID_SAVED);
+            break;
+        case ROW_CANCEL: end_lookup(m, HINT); break;
+    }
+}
+
 static void submit(Model *m) {
     const char *s = m->digits;
     size_t n = strlen(s);
@@ -484,7 +743,8 @@ static void submit(Model *m) {
         memset(&m->target, 0, sizeof m->target);
         m->target_ps4 = false;
         strcpy(m->target.ip, s);
-        page(m, NICKNAME, HINT);
+        m->profile_origin = ADDRESS;
+        offer_players(m, HINT);
         /* An address can still pair if discovery replies are filtered by the LAN. */
         search_set_dual(true);
         m->checking = search_begin(m->target.ip);
@@ -492,6 +752,10 @@ static void submit(Model *m) {
         m->account_method = ACCOUNT;
         page(m, PIN, HINT);
     } else if (m->page == PIN && n == 8) {
+        if (m->adding_profile && linked(m, &m->target, directory_device(m))) {
+            m->notice = ALREADY_LINKED;
+            return;
+        }
         if (remote_closing()) m->notice = WAIT_DECODER;
         else {
             remote_set_ps4(m->target_ps4);
@@ -559,6 +823,7 @@ static void keyboard(Model *m, VidaaKey key) {
 /* 8 columns, then submit. The first column also leads left to the other methods. */
 static void text_input(Model *m, VidaaKey key) {
     bool nickname = m->page == NICKNAME;
+    bool methods = nickname && !m->identify;
     if (!nickname) m->started = vidaa_time();
     int f = m->focus;
     char *s = nickname ? m->nickname : m->code;
@@ -571,11 +836,11 @@ static void text_input(Model *m, VidaaKey key) {
         } else if (f == 40) {
             if (key == VIDAA_UP) m->focus = 32;
             if (key == VIDAA_DOWN || key == VIDAA_RIGHT) m->focus = 0;
-            if (key == VIDAA_LEFT) m->focus = nickname ? 43 : 39;
+            if (key == VIDAA_LEFT) m->focus = methods ? 43 : 39;
         } else {
             if (key == VIDAA_DOWN) m->focus = f >= 32 ? 40 : f+8;
             if (key == VIDAA_UP) m->focus = f < 8 ? 40 : f-8;
-            if (key == VIDAA_LEFT) m->focus = f%8 ? f-1 : nickname ? 41+f/16 : f+7;
+            if (key == VIDAA_LEFT) m->focus = f%8 ? f-1 : methods ? 41+f/16 : f+7;
             if (key == VIDAA_RIGHT) m->focus = f%8 == 7 ? f-7 : f+1;
         }
         return;
@@ -606,7 +871,7 @@ static void text_input(Model *m, VidaaKey key) {
         if (started) page(m, RESOLVING, HINT);
         else {
             page(m, NICKNAME, nickname ? LOOKUP_FAILED : SIGNIN_FAILED);
-            m->focus = 42;
+            m->focus = m->identify ? 40 : 42;
         }
     } else if (key == VIDAA_OK && f == 38) {
         m->uppercase = !m->uppercase;
@@ -721,6 +986,8 @@ static void home(Model *m, VidaaKey key) {
             m->focus = 0;
             break;
         case HOME_ADD_PROFILE:
+            start_add(m, m->active_console, false);
+            break;
         case HOME_CHECK:
             home_probe_stop(m);
             search_set_ps4(m->pair_ps4);
@@ -728,7 +995,6 @@ static void home(Model *m, VidaaKey key) {
                 m->profile_origin = m->page;
                 page(m, VERIFYING, HINT);
                 m->check_only = true;
-                m->adding_profile = action == HOME_ADD_PROFILE;
             } else {
                 set_console_state(m, CONSOLE_OFFLINE, vidaa_time());
                 m->notice = NETWORK;
@@ -742,11 +1008,15 @@ static void home(Model *m, VidaaKey key) {
         case HOME_SETTINGS:
             page(m, SETTINGS, HINT);
             break;
-        case HOME_MANAGE:
-            page(m, MANAGE, HINT);
-            break;
-        case HOME_ADD_CONSOLE:
-            page(m, ADD_CONSOLE, HINT);
+        case HOME_PROFILES:
+        case HOME_CONSOLES:
+            /* A temporary pairing may be the only copy when storage failed. */
+            if (m->active_console >= m->console_count && m->console_count < VIDAA_MAX_CONSOLES) {
+                m->device = m->active_console = m->console_count++;
+                m->consoles[m->device] = (SavedConsoleInfo){.pair = m->settings.pair, .ps4 = m->pair_ps4};
+            }
+            enter(m, action == HOME_PROFILES ? PROFILES : CONSOLES);
+            focus_current(m);
             break;
         case HOME_FIND:
             memset(&m->target, 0, sizeof m->target);
@@ -766,17 +1036,8 @@ static void home(Model *m, VidaaKey key) {
             m->settings.english = !m->settings.english;
             m->notice = save_settings(m) ? HINT : NO_STORE;
             break;
-        case HOME_NAMES:
-            page(m, LOCAL_NAMES, HINT);
-            break;
-        case HOME_FORGET:
-            page(m, FORGET, HINT);
-            break;
         case HOME_SIGN_OUT:
             page(m, SIGN_OUT, HINT);
-            break;
-        case HOME_CHANGE_IP:
-            edit_ip(m, CHANGE_IP, m->settings.pair.ip);
             break;
         case HOME_QUALITY:
             open_quality(m);
@@ -890,7 +1151,8 @@ static void stream_key(Model *m, VidaaKey key) {
         size_t rows[VIDAA_MAX_CONSOLES+1];
         int step = key == VIDAA_UP ? MENU_COUNT-1 : 1;
         m->stream_focus = (m->stream_focus + step) % MENU_COUNT;
-        if (m->stream_focus == MENU_SECOND && vidaa_second_choices(m, rows) < 2)
+        if ((m->stream_focus == MENU_SECOND || m->stream_focus == MENU_SWITCH) &&
+            vidaa_second_choices(m, rows) < 2)
             m->stream_focus = (m->stream_focus + step) % MENU_COUNT;
         m->second_preview = m->second_choice;
         m->second_busy = false;
@@ -927,6 +1189,14 @@ static void stream_key(Model *m, VidaaKey key) {
             case MENU_QUALITY: open_quality(m); break;
             case MENU_RESTART: restart_stream(m); break;
             case MENU_DISCONNECT: finish(m, HINT); break;
+            case MENU_SWITCH: {
+                size_t rows[VIDAA_MAX_CONSOLES+1];
+                if (vidaa_second_choices(m, rows) < 2) break;
+                finish(m, HINT);
+                open_picker(m, PICK_PROFILE, false);
+                m->play_after_pick = m->page == PICK_PROFILE;
+                break;
+            }
             case MENU_REST: m->rest_confirm = true; m->focus = 0; break;
         }
     }
@@ -938,43 +1208,76 @@ void vidaa_key(Model *m, VidaaKey key) {
         if (m->page != QUALITY && (m->page != PLAYING || !m->stream_menu || m->rest_confirm)) return;
         key = key == VIDAA_L1 ? VIDAA_LEFT : VIDAA_RIGHT;
     }
-    if (key == VIDAA_HOME || (key == VIDAA_BACK && (m->initial_picker || (m->page == HOME && !m->rest_confirm)))) {
+    if (key == VIDAA_HOME || (key == VIDAA_BACK && ((m->initial_picker && m->page == PICK_CONSOLE) || (m->page == HOME && !m->rest_confirm)))) {
         finish(m, HINT);
         m->quit = true;
         return;
     }
-    if (m->page == LOCAL_NAMES || m->page == EDIT_NAME) {
+    if (m->page == EDIT_NAME) {
         name_key(m, key);
         return;
     }
-    if (m->page == PICK_CONSOLE || m->page == PICK_PROFILE) {
-        picker_key(m, key);
+    if (m->page == PICK_CONSOLE || directory_page(m->page)) {
+        directory_key(m, key);
         return;
     }
     if (m->page == PLAYING) {
         stream_key(m, key);
         return;
     }
+    if (m->page == SWITCH_PLAYER) {
+        if (key == VIDAA_BACK) page(m, HOME, HINT);
+        else if (key >= VIDAA_UP && key <= VIDAA_RIGHT) {
+            m->focus ^= 1;
+            m->redraw = true;
+        } else if (key == VIDAA_OK) {
+            /* Verify the host again. Never act on an address cached while
+             * the user was reading the power warning. */
+            m->player_switch = m->focus ? SWITCH_REST : SWITCH_HOME;
+            m->rest_from_home = m->player_switch == SWITCH_REST;
+            diagnostic_record(m, m->rest_from_home ? "switch via rest" : "switch via home");
+            begin_connection(m);
+        }
+        return;
+    }
     if (key == VIDAA_BACK || (key == VIDAA_OK && !m->focus && (m->page == FORGET || m->page == SIGN_OUT))) {
         if (m->page == SETTINGS) {
             return_to_menu(m, HOME, HOME_SETTINGS);
-        } else if (m->page == MANAGE) {
-            return_to_menu(m, SETTINGS, HOME_MANAGE);
         } else if (m->page == ADD_CONSOLE) {
-            return_to_menu(m, MANAGE, HOME_ADD_CONSOLE);
+            return_to_menu(m, SETTINGS, HOME_CONSOLES);
+            enter(m, CONSOLES);
+            DirectoryRow rows[DIRECTORY_MAX];
+            m->focus = directory_rows(m, CONSOLES, rows)-1;
+        } else if (m->identify && m->page == NICKNAME) {
+            end_lookup(m, HINT);
+        } else if (m->page == PIN && m->reuse) {
+            if (m->profile_origin == PROFILE_DETAIL || m->profile_origin == LINK_TARGET)
+                cancel_add(m);
+            else {
+                m->reuse = false;
+                page(m, REUSE_PROFILE, HINT);
+                focus_current(m);
+            }
+        } else if (m->page == NICKNAME && m->offered) {
+            page(m, REUSE_PROFILE, HINT);
+            DirectoryRow rows[DIRECTORY_MAX];
+            m->focus = directory_rows(m, REUSE_PROFILE, rows)-1;
         } else if (m->page == SCANNING || (m->page == NICKNAME && m->profile_origin == SCANNING)) {
             search_end();
             return_to_menu(m, m->settings.paired ? ADD_CONSOLE : HOME, HOME_FIND);
         } else if (m->page == ADDRESS) {
             return_to_menu(m, m->settings.paired ? ADD_CONSOLE : HOME, HOME_MANUAL_IP);
         } else if (m->page == CHANGE_IP) {
-            return_to_menu(m, MANAGE, HOME_CHANGE_IP);
+            search_set_ps4(m->pair_ps4);
+            go_back(m);
         } else if (m->page == VERIFYING && m->changing_ip) {
             search_end();
             m->changing_ip = false;
             edit_ip(m, CHANGE_IP, m->target.ip);
-        } else if (m->page == FORGET || m->page == SIGN_OUT) {
-            return_to_menu(m, m->settings.paired ? MANAGE : HOME, m->page == FORGET ? HOME_FORGET : HOME_SIGN_OUT);
+        } else if (m->page == FORGET) {
+            go_back(m);
+        } else if (m->page == SIGN_OUT) {
+            return_to_menu(m, m->settings.paired ? SETTINGS : HOME, HOME_SIGN_OUT);
         } else if (m->page == QUALITY) {
             close_quality(m, false);
         } else if (m->page == LOG_ADDRESS) {
@@ -996,8 +1299,7 @@ void vidaa_key(Model *m, VidaaKey key) {
             m->login_seat = 0;
             page(m, PLAYING, HINT);
         } else if (m->adding_profile && (m->page == NICKNAME || m->page == VERIFYING || m->page == RELOCATING)) {
-            search_end();
-            return_to_menu(m, m->profile_origin, HOME_ADD_PROFILE);
+            cancel_add(m);
         } else if (m->page == NICKNAME) {
             edit_ip(m, ADDRESS, m->target.ip);
         } else finish(m, m->page == RESTING && (!m->rest_from_home || m->rest_sent) ? REST_SENT : HINT);
@@ -1081,7 +1383,7 @@ static void connect_verified(Model *m) {
 
 static void wake_tick(Model *m, uint32_t elapsed) {
     const Pair *p = &m->settings.pair;
-    if (elapsed >= WAKE_MS) {
+    if (elapsed >= POWER_WAIT_MS) {
         search_end();
         uint32_t now = vidaa_time();
         if (now - m->console_checked_at >= HOME_PROBE_MS)
@@ -1097,7 +1399,7 @@ static void wake_tick(Model *m, uint32_t elapsed) {
             search_end();
             set_console_state(m, CONSOLE_WRONG_HOST, now);
             page(m, HOME, WRONG_HOST);
-            focus_home_action(m, HOME_CHANGE_IP);
+            focus_home_action(m, HOME_SETTINGS);
             return;
         }
         if (r == READY) {
@@ -1129,12 +1431,28 @@ static void search_progress(Model *m) {
     m->searched = sent;
 }
 
+static const Pair *verification_target(const Model *m) {
+    return m->adding_profile || m->changing_ip ? directory_device(m) : &m->settings.pair;
+}
+
+static void verification_failed(Model *m, Notice note, uint32_t now) {
+    if (vidaa_same_console(verification_target(m), &m->settings.pair))
+        set_console_state(m, m->saw_other ? CONSOLE_WRONG_HOST : CONSOLE_OFFLINE, now);
+    if (m->adding_profile && m->profile_origin != HOME) {
+        cancel_add(m);
+        m->notice = note;
+        return;
+    }
+    page(m, HOME, note);
+    focus_home_action(m, HOME_SETTINGS);
+}
+
 static void relocate_tick(Model *m, uint32_t elapsed) {
     char reply[16];
     Result r = elapsed < 4800 ? search_poll(reply) : WAIT;
     search_progress(m);
     if (r == READY || r == STANDBY) {
-        if (!search_matches(m->settings.pair.mac)) return;
+        if (!search_matches(verification_target(m)->mac)) return;
         /* Treat an automatic reply as a candidate. Confirm identity again with
          * a directed query before persisting a change or using the saved keys. */
         m->relocated = true;
@@ -1149,9 +1467,7 @@ static void relocate_tick(Model *m, uint32_t elapsed) {
     } else if (elapsed >= 4800 || r == IO_ERROR) {
         search_end();
         if (try_internet(m)) return;
-        set_console_state(m, m->saw_other ? CONSOLE_WRONG_HOST : CONSOLE_OFFLINE, vidaa_time());
-        page(m, HOME, m->saw_other ? WRONG_HOST : r == IO_ERROR ? NETWORK : OFFLINE);
-        focus_home_action(m, HOME_CHANGE_IP);
+        verification_failed(m, m->saw_other ? WRONG_HOST : r == IO_ERROR ? NETWORK : OFFLINE, vidaa_time());
     }
 }
 
@@ -1192,6 +1508,7 @@ static void start_rest_confirm(Model *m) {
     if (search_begin(m->settings.pair.ip)) {
         page(m, RESTING, REST_SENT);
         m->rest_sent = true;
+        m->wait_seconds = power_seconds_left(0);
         m->rest_saw_ready = false;
         m->last_probe = now;
     } else {
@@ -1206,7 +1523,7 @@ static void verify_tick(Model *m, uint32_t elapsed) {
     if (r == WAIT && elapsed < HOME_PROBE_MS) return;
     search_end();
     uint32_t now = vidaa_time();
-    Pair *p = &m->settings.pair;
+    const Pair *p = verification_target(m);
     bool answered = r == READY || r == STANDBY;
     if (!answered || !search_matches(p->mac)) {
         m->saw_other |= answered;
@@ -1219,29 +1536,47 @@ static void verify_tick(Model *m, uint32_t elapsed) {
             m->check_only = check_only;
         } else {
             if (try_internet(m)) return;
-            set_console_state(m, m->saw_other ? CONSOLE_WRONG_HOST : CONSOLE_OFFLINE, now);
-            page(m, HOME, m->saw_other ? WRONG_HOST : r == IO_ERROR ? NETWORK : OFFLINE);
-            focus_home_action(m, HOME_CHANGE_IP);
+            verification_failed(m, m->saw_other ? WRONG_HOST : r == IO_ERROR ? NETWORK : OFFLINE, now);
         }
         return;
     }
-    remember_address(m, reply);
-    set_console_state(m, r == READY ? CONSOLE_READY : CONSOLE_STANDBY, now);
+    if (vidaa_same_console(p, &m->settings.pair)) {
+        remember_address(m, reply);
+        set_console_state(m, r == READY ? CONSOLE_READY : CONSOLE_STANDBY, now);
+    } else if (strcmp(p->ip, reply)) {
+        Pair moved = *p;
+        strcpy(moved.ip, reply);
+        if (!remote_update_console_address(&moved, m->consoles[m->device].ps4)) {
+            page(m, HOME, CANNOT_SAVE);
+            return;
+        }
+        for (size_t i = 0; i < m->console_count; ++i)
+            if (vidaa_same_console(p, &m->consoles[i].pair)) strcpy(m->consoles[i].pair.ip, reply);
+    }
     if (m->changing_ip) {
         page(m, HOME, m->storage_error ? NO_STORE : ADDRESS_UPDATED);
     } else if (m->adding_profile) {
-        m->target = (Pair){0};
         strcpy(m->target.ip, reply);
-        m->target_ps4 = m->pair_ps4;
-        page(m, NICKNAME, r == READY ? FOUND : ASLEEP);
+        if (m->reuse) reuse_player(m, m->person);
+        else offer_players(m, r == READY ? FOUND : ASLEEP);
     } else if (m->check_only) {
         page(m, HOME, m->storage_error ? NO_STORE : HINT);
-    } else if (m->rest_from_home) {
+    } else if (m->rest_from_home && !(r == STANDBY && m->player_switch == SWITCH_REST)) {
         if (r == STANDBY) {
             page(m, HOME, REST_CONFIRMED);
             return;
         }
-        Result started = remote_rest_console(p);
+        Pair control = *p;
+        if (m->player_switch == SWITCH_REST) {
+            const Pair *old = previous_player(m);
+            if (!old) {
+                page(m, HOME, CHECK_PAIR);
+                return;
+            }
+            control = *old;
+            strcpy(control.ip, p->ip);
+        }
+        Result started = remote_rest_console(&control);
         if (started == WAIT) {
             page(m, RESTING, HINT);
             m->rest_from_home = true;
@@ -1250,15 +1585,23 @@ static void verify_tick(Model *m, uint32_t elapsed) {
             page(m, HOME, note);
         }
     } else if (r == READY) {
-        connect_verified(m);
-    } else if (!remote_wake(p)) {
-        page(m, HOME, NETWORK);
-        focus_home_action(m, HOME_PLAY);
-    } else if (!search_begin(p->ip)) {
-        page(m, HOME, NETWORK);
+        if (m->player_switch == SWITCH_NONE && previous_player(m))
+            page(m, SWITCH_PLAYER, HINT);
+        else connect_verified(m);
+        return;
     } else {
-        page(m, WAKING, HINT);
-        m->last_probe = m->last_wake = m->started;
+        /* Already asleep, including a console put to rest during the prompt. */
+        m->rest_from_home = false;
+        if (changing_player(m)) m->player_switch = SWITCH_WAKE;
+        if (!remote_wake(p)) {
+            page(m, HOME, NETWORK);
+            focus_home_action(m, HOME_PLAY);
+        } else if (!search_begin(p->ip)) {
+            page(m, HOME, NETWORK);
+        } else {
+            page(m, WAKING, HINT);
+            m->last_probe = m->last_wake = m->started;
+        }
     }
 }
 
@@ -1281,6 +1624,13 @@ static void update_overlay(Model *m, uint32_t now) {
 void vidaa_tick(Model *m) {
     uint32_t now = vidaa_time();
     uint32_t elapsed = now - m->started;
+    if (m->page == WAKING || (m->page == RESTING && m->rest_sent)) {
+        unsigned left = power_seconds_left(elapsed);
+        if (m->wait_seconds != left) {
+            m->wait_seconds = left;
+            m->redraw = true;
+        }
+    }
     if (m->settings_pending && now - m->settings_changed >= 800) flush_settings(m);
     if (m->page == HOME) home_probe_tick(m, now);
     else if (m->page == VERIFYING) verify_tick(m, elapsed);
@@ -1349,14 +1699,25 @@ void vidaa_tick(Model *m) {
     } else if (m->page == RESOLVING) {
         LookupResult r = m->sony ? psn_poll(m->target.account) : lookup_poll(m->target.account);
         if (r == LOOKUP_WAIT && elapsed < 30000) return;
-        if (r == LOOKUP_OK) {
+        if (m->identify) {
+            if (r == LOOKUP_OK) {
+                for (size_t i = 0; i < m->console_count; ++i) {
+                    if (!same_account(&m->target, &m->consoles[i].pair)) continue;
+                    m->person = i;
+                    page(m, CONFIRM_ID, HINT);
+                    return;
+                }
+            }
+            page(m, NICKNAME, r == LOOKUP_OK ? UNKNOWN_ACCOUNT : r == LOOKUP_MISSING ? NO_NAME : LOOKUP_FAILED);
+            m->focus = 40;
+        } else if (r == LOOKUP_OK) {
             m->account_method = m->sony ? SONY_QR : NICKNAME;
             page(m, PIN, HINT);
         } else {
             page(m, NICKNAME, m->sony ? SIGNIN_FAILED : r == LOOKUP_MISSING ? NO_NAME : LOOKUP_FAILED);
             m->focus = m->sony || r != LOOKUP_MISSING ? 42 : 40;
         }
-    } else if (m->page == NICKNAME && m->checking) {
+    } else if ((m->page == NICKNAME || m->page == REUSE_PROFILE || m->page == PIN) && m->checking) {
         char reply[16];
         Result r = search_poll(reply);
         if (r == WAIT && elapsed < 3200) return;
@@ -1364,8 +1725,9 @@ void vidaa_tick(Model *m) {
         m->checking = false;
         if (r == READY || r == STANDBY) {
             m->target_ps4 = search_last_ps4();
+            m->redraw = true;
         }
-        if (m->notice == HINT) {
+        if (m->notice == HINT && m->page != PIN) {
             if (r == STANDBY) m->notice = ASLEEP;
             if (r == READY) m->notice = FOUND;
             m->redraw = true;
@@ -1391,14 +1753,14 @@ void vidaa_tick(Model *m) {
         search_end();
         if (*m->target.ip) {
             m->profile_origin = SCANNING;
-            page(m, NICKNAME, r == READY ? FOUND : ASLEEP);
+            offer_players(m, r == READY ? FOUND : ASLEEP);
         } else {
             page(m, m->settings.paired ? ADD_CONSOLE : HOME, r == IO_ERROR ? NETWORK : NO_REPLY);
             focus_home_action(m, HOME_MANUAL_IP);
         }
     } else if (m->page == RESTING) {
         if (m->rest_sent) {
-            if (elapsed >= REST_CONFIRM_MS) {
+            if (elapsed >= POWER_WAIT_MS) {
                 search_end();
                 /* Keep the last observed state instead of flashing "checking". */
                 set_console_state(m, m->rest_saw_ready ? CONSOLE_READY : CONSOLE_OFFLINE, now);
@@ -1410,6 +1772,14 @@ void vidaa_tick(Model *m) {
             if (r == STANDBY && search_matches(m->settings.pair.mac)) {
                 search_end();
                 set_console_state(m, CONSOLE_STANDBY, now);
+                if (m->player_switch == SWITCH_REST) {
+                    diagnostic_record(m, "switch rest ready");
+                    m->player_switch = SWITCH_WAKE;
+                    m->rest_from_home = m->rest_sent = false;
+                    m->restarting = true;
+                    retry(m);
+                    return;
+                }
                 page(m, HOME, REST_CONFIRMED);
                 return;
             }
@@ -1469,14 +1839,43 @@ void vidaa_tick(Model *m) {
         if (r == WAIT && (vidaa_streaming(m) || elapsed < (m->page == LOGIN ? 60000u : 30000u))) return;
         if (r == PAIRED) {
             remote_stop();
+            if (m->adding_profile && !vidaa_same_console(&m->target, directory_device(m))) {
+                page(m, HOME, WRONG_HOST);
+                return;
+            }
+            /* Core has already persisted the new pairing. Do not overwrite
+             * a known nickname with a placeholder on PIN-only registration. */
+            bool known = false;
+            for (size_t i = 0; i < m->console_count; ++i)
+                if (same_account(&m->target, &m->consoles[i].pair)) known = true;
+            bool named = m->account_method == NICKNAME && m->nickname[0];
+            bool user_saved = (known && !named) || remote_save_home_user(m->target.account,
+                                                    named ? m->nickname : "Local player");
+            if (m->settings.paired && m->profile_origin != HOME && m->profile_origin != PICK_PROFILE &&
+                (m->adding_profile || m->reuse)) {
+                Pair added = m->target;
+                reload_profiles(m);
+                page(m, SETTINGS, HINT);
+                enter(m, PROFILES);
+                DirectoryRow rows[DIRECTORY_MAX];
+                int n = directory_rows(m, PROFILES, rows);
+                for (int i = 0; i < n; ++i) {
+                    if (rows[i].kind != ROW_PLAYER ||
+                        !same_account(&added, &m->consoles[rows[i].index].pair)) continue;
+                    m->focus = i;
+                    enter(m, PROFILE_DETAIL);
+                    m->person = rows[i].index;
+                    m->notice = user_saved && linked(m, &added, &added) ? LINKED : CANNOT_SAVE;
+                    return;
+                }
+                page(m, HOME, CANNOT_SAVE);
+                return;
+            }
             m->settings.pair = m->target;
             m->address_pending = false;
             m->settings.paired = true;
             m->pair_ps4 = m->target_ps4;
-            memset(&m->target, 0, sizeof m->target);
             save_profile(m, &m->settings);
-            bool user_saved = remote_save_home_user(m->settings.pair.account,
-                    m->account_method == NICKNAME && m->nickname[0] ? m->nickname : "Local player");
             reload_profiles(m);
             m->video = (VideoStatus){0};
             m->console_state = CONSOLE_READY;
@@ -1484,6 +1883,15 @@ void vidaa_tick(Model *m) {
             page(m, HOME, m->storage_error ? LINK_TEMP : !user_saved ? CANNOT_SAVE : LINKED);
         } else if (r == LIVE) {
             m->restarting = false;
+            if (changing_player(m)) {
+                remote_wait_for_extra_input();
+                if (m->player_switch == SWITCH_WAKE) diagnostic_record(m, "switched after wake");
+                else diagnostic_record(m, remote_go_home() ? "PS5 home queued" : "PS5 home refused");
+            }
+            m->played_ps5 = !m->pair_ps4;
+            memcpy(m->played_mac, m->settings.pair.mac, sizeof m->played_mac);
+            memcpy(m->played_account, m->settings.pair.account, sizeof m->played_account);
+            m->player_switch = SWITCH_NONE;
             page(m, PLAYING, HINT);
         } else if (r == LOGIN_PIN || r == BAD_LOGIN_PIN) {
             m->restarting = false;
